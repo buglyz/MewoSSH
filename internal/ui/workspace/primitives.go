@@ -1,0 +1,407 @@
+package workspace
+
+import (
+	"fmt"
+
+	"mewossh/internal/ui/theme"
+
+	"github.com/egoist/mygo/ui"
+)
+
+type ToastKind string
+
+const (
+	ToastInfo    ToastKind = "info"
+	ToastLoading ToastKind = "loading"
+	ToastSuccess ToastKind = "success"
+	ToastError   ToastKind = "error"
+)
+
+type ToastNotice struct {
+	ID   string
+	Kind ToastKind
+	Text string
+}
+
+// applyPressMicro adds unified hover/color transition and subtle tactile press scale (0.975) to any button.
+func applyPressMicro(btn ui.Element) ui.Element {
+	btn.Transition(theme.TransMicro())
+	targetScale := float32(1.0)
+	if btn.Pressed() {
+		targetScale = 0.975
+	}
+	sc := btn.AnimateTo("press-scale", targetScale, theme.AnimMicro)
+	if sc != 1.0 && sc > 0.5 {
+		btn.Scale(sc, sc)
+	}
+	return btn
+}
+
+func renderBraunTrayNavRow(c *ui.Context, p theme.Palette, key string, icon *ui.SVG, label, badge string, active bool, onClick func()) {
+	row := ui.ButtonBase(c.Key(key)).
+		Height(31).Padding(0, 8, 0, 0).Radius(8).FillWidth().AlignItems(ui.Center)
+	applyPressMicro(row)
+	if active {
+		row.Background(p.TrayActive)
+	} else if row.Hovered() {
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		tickCol := ui.Transparent
+		if active {
+			tickCol = p.Vermilion
+		}
+		ui.Box(c).Size(2.5, 14).Radius(2).Background(tickCol).Transition(theme.TransMicro()).MarginRight(5.5)
+
+		col := p.TextSecondary
+		if active {
+			col = p.TextPrimary
+		}
+		if icon != nil {
+			ui.Icon(c, icon).FontSize(13).TextColor(col).MarginRight(7)
+		}
+		txt := ui.Text(c, label).FontSize(12.5).TextColor(col).Grow(1).SingleLine()
+		if active {
+			txt.FontWeight(500)
+		}
+		if badge != "" {
+			ui.Text(c, badge).Font(theme.MonoFont).FontSize(10.5).TextColor(p.TextMuted).
+				ContentTransition(ui.ContentTransition{Numeric: true}).SingleLine()
+		}
+	})
+	if row.Clicked() && onClick != nil {
+		onClick()
+	}
+}
+
+func renderSegmentedPills(c *ui.Context, p theme.Palette, keyPrefix string, items []string, activeIdx int, onSelect func(int)) {
+	ui.Row(c).Padding(2).Gap(2).Radius(8).Background(p.SubSheet).Border(1, p.BorderSubtle).Transition(theme.TransSurface()).Children(func() {
+		for i, label := range items {
+			idx := i
+			active := idx == activeIdx
+			seg := ui.ButtonBase(c.Key(fmt.Sprintf("%s-%d", keyPrefix, idx))).
+				Height(25).Padding(0, 11).Radius(6).AlignItems(ui.Center)
+			applyPressMicro(seg)
+			if active {
+				seg.Background(p.Dock)
+			} else if seg.Hovered() {
+				seg.Background(p.Hover)
+			}
+			seg.Children(func() {
+				col := p.TextSecondary
+				if active {
+					col = p.TextPrimary
+				}
+				txt := ui.Text(c, label).FontSize(11.5).TextColor(col).SingleLine()
+				if active {
+					txt.FontWeight(600)
+				}
+			})
+			if seg.Clicked() {
+				onSelect(idx)
+			}
+		}
+	})
+}
+
+func renderModalShell(c *ui.Context, p theme.Palette, open *bool, width float32, build func()) {
+	ui.DialogBase(c, open, func(backdrop ui.Element, panel ui.Element) {
+		backdrop.Transition(theme.TransModalBackdrop())
+		if p.Dark {
+			backdrop.Background(ui.RGBA(8, 8, 10, 0.64))
+		} else {
+			backdrop.Background(ui.RGBA(24, 24, 27, 0.32))
+		}
+
+		panel.Width(width).MaxHeight(740).Radius(14).Clip().
+			Background(p.Island).Border(1, p.BorderStrong).
+			Transition(theme.TransModalPanel())
+		if p.Dark {
+			panel.Shadow(0, 24, 60, 0, ui.RGBA(0, 0, 0, 0.58))
+		} else {
+			panel.Shadow(0, 16, 44, 0, ui.RGBA(24, 24, 27, 0.16))
+		}
+
+		panel.Children(build)
+	})
+}
+
+func renderFormInputRow(c *ui.Context, p theme.Palette, key, label, placeholder string, val *string, mono bool) {
+	ui.Column(c).Gap(5).FillWidth().Children(func() {
+		ui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
+		box := ui.Row(c).Height(36).Padding(0, 11).Radius(8).
+			Background(p.SubSheet).Border(1, p.BorderStrong).AlignItems(ui.Center).
+			Transition(theme.TransMicro())
+		box.Children(func() {
+			inp := ui.TextInputBase(c.Key(key), val).
+				Placeholder(placeholder).PlaceholderColor(p.TextMuted).Grow(1)
+			if mono {
+				inp.Font(theme.MonoFont).FontSize(12)
+			}
+		})
+	})
+}
+
+func renderContextMenuItem(c *ui.Context, m ui.MenuParts, p theme.Palette, icon *ui.SVG, label, shortcut string, danger bool, fn func()) {
+	item := m.Item().Height(30).Padding(0, 10).Gap(8).Radius(6).FillWidth().AlignItems(ui.Center)
+	item.Transition(theme.TransMicro())
+	if item.Hovered() || item.Focused() {
+		if danger {
+			item.Background(p.VermilionSoft)
+		} else {
+			item.Background(p.Hover)
+		}
+	}
+	item.Children(func() {
+		col := p.TextPrimary
+		icCol := p.TextSecondary
+		if danger {
+			col = p.Vermilion
+			icCol = p.Vermilion
+		}
+		if icon != nil {
+			ui.Icon(c, icon).FontSize(13).TextColor(icCol)
+		}
+		ui.Text(c, label).FontSize(12).TextColor(col).Grow(1).SingleLine()
+		if shortcut != "" {
+			ui.Text(c, shortcut).Font(theme.MonoFont).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
+		}
+	})
+	if item.Clicked() && fn != nil {
+		fn()
+	}
+}
+
+func renderCheckSquare(c *ui.Context, p theme.Palette, checked bool, accent ui.Color) {
+	box := ui.Row(c).Size(14, 14).Radius(4).Justify(ui.Center).AlignItems(ui.Center).Transition(theme.TransMicro())
+	if checked {
+		box.Background(accent)
+		box.Children(func() {
+			ui.Icon(c, theme.IconCheck).FontSize(10).TextColor(ui.Hex("#FFFFFF"))
+		})
+	} else {
+		box.Border(1.2, p.BorderStrong)
+	}
+}
+
+func renderQuietKeyVal(c *ui.Context, p theme.Palette, k, v string) {
+	ui.Row(c).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, k).FontSize(12).TextColor(p.TextSecondary).Grow(1)
+		ui.Text(c, v).Font(theme.MonoFont).FontSize(11).TextColor(p.TextMuted).
+			ContentTransition(ui.ContentTransition{Numeric: true})
+	})
+}
+
+func renderThinTrack(c *ui.Context, track, fill ui.Color, pct float32, h float32) {
+	clamped := min(max(pct, 0), 1)
+	bar := ui.Row(c).Height(h).FillWidth().Radius(99).Background(track).Transition(theme.TransSurface())
+	animPct := bar.AnimateTo("track-pct", clamped*100, theme.AnimNormal)
+	bar.Children(func() {
+		if animPct > 0.2 {
+			ui.Box(c).WidthPercent(min(max(animPct, 0), 100)).FillHeight().Radius(99).Background(fill).Transition(theme.TransSurface())
+		}
+	})
+}
+
+// renderToggleSwitch draws a precision GPU stadium switch with an elevated white thumb,
+// subtle inner border sheen, Oklab track blending, and springy tactile press stretch.
+func renderToggleSwitch(c *ui.Context, p theme.Palette, on, hovered, pressed bool) {
+	renderStyledSwitch(c, p, on, hovered, pressed, 38, 21, 2.0)
+}
+
+func renderMicroPillSwitch(c *ui.Context, p theme.Palette, on bool) {
+	renderStyledSwitch(c, p, on, false, false, 28, 16, 2.0)
+}
+
+func renderStyledSwitch(c *ui.Context, p theme.Palette, on, hovered, pressed bool, w, h, inset float32) {
+	targetPos := float32(0)
+	if on {
+		targetPos = 1
+	}
+	targetPress := float32(0)
+	if pressed {
+		targetPress = 1
+	}
+
+	sw := ui.Box(c).Size(w, h).Radius(h / 2).Shrink(0)
+	pos := sw.AnimateTo("sw-pos", targetPos, theme.AnimMicro)
+	pressAmt := sw.AnimateTo("sw-press", targetPress, theme.AnimMicro)
+
+	var offCol, onCol, rimOff, rimOn, thumbOff ui.Color
+	if p.Dark {
+		offCol = ui.Hex("#2A2A33")
+		onCol = ui.Hex("#14B8A6")
+		if hovered {
+			offCol = ui.Hex("#353540")
+			onCol = ui.Hex("#20C9B5")
+		}
+		rimOff = ui.RGBA(255, 255, 255, 0.11)
+		rimOn = ui.RGBA(255, 255, 255, 0.20)
+		thumbOff = ui.Hex("#E4E4EA")
+		if hovered {
+			thumbOff = ui.Hex("#F4F4F6")
+		}
+	} else {
+		offCol = ui.Hex("#D4D2CA")
+		onCol = ui.Hex("#0F766E")
+		if hovered {
+			offCol = ui.Hex("#C5C2B8")
+			onCol = ui.Hex("#0D9488")
+		}
+		rimOff = ui.RGBA(24, 24, 27, 0.10)
+		rimOn = ui.RGBA(255, 255, 255, 0.22)
+		thumbOff = ui.Hex("#FFFFFF")
+	}
+
+	clampedPos := min(max(pos, 0), 1)
+	trackCol := offCol.Mix(onCol, clampedPos)
+	rimCol := rimOff.Mix(rimOn, clampedPos)
+	thumbCol := thumbOff.Mix(ui.Hex("#FFFFFF"), clampedPos)
+
+	sw.Background(trackCol).Border(1, rimCol)
+	sw.Draw(func(pt *ui.Painter, r ui.Rect) {
+		d := r.H - 2*inset
+		stretch := min(max(pressAmt, 0), 1) * (d * 0.16)
+		kw := d + stretch
+		travel := max(0, r.W-2*inset-kw)
+		kx := r.X + inset + clampedPos*travel
+		knob := ui.Rect{X: kx, Y: r.Y + inset, W: kw, H: d}
+
+		pt.Shadow(knob, d/2, 0, 1.2, 3.2, 0, ui.RGBA(0, 0, 0, 0.28))
+		pt.Fill(knob, thumbCol, d/2)
+	})
+}
+
+// renderHelpPopoverBtn tucks secondary help tips into an on-demand animated '?' popover, keeping main views clean.
+func renderHelpPopoverBtn(c *ui.Context, p theme.Palette, key string, open *bool, title string, lines []string) {
+	btn := ui.ButtonBase(c.Key(key)).Size(26, 26).Radius(7).Justify(ui.Center).AlignItems(ui.Center).Tooltip("查看说明")
+	applyPressMicro(btn)
+	if *open || btn.Hovered() {
+		btn.Background(p.Hover)
+	}
+	btn.Children(func() {
+		ui.Icon(c, theme.IconHelp).FontSize(13.5).TextColor(p.TextMuted)
+	})
+	if btn.Clicked() {
+		*open = !*open
+	}
+
+	ui.PopoverBase(c, btn, open, func(panel ui.Element) {
+		panel.AttachTo(btn, ui.AnchorBottomRight, ui.AnchorTopRight).MarginTop(6).
+			Width(310).Padding(12, 14).Gap(6).Radius(11).
+			Background(p.Dock).Border(1, p.BorderStrong).
+			Transition(theme.TransPopover())
+		if p.Dark {
+			panel.Shadow(0, 14, 34, 0, ui.RGBA(0, 0, 0, 0.42))
+		} else {
+			panel.Shadow(0, 10, 26, 0, ui.RGBA(24, 24, 27, 0.12))
+		}
+		panel.Children(func() {
+			ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(p.TextPrimary)
+			for _, ln := range lines {
+				ui.Text(c, "· "+ln).FontSize(11.5).TextColor(p.TextSecondary)
+			}
+		})
+	})
+}
+
+// renderPullRefreshBar provides both pull-down gesture & loading spinner indicator for scrollable lists.
+func renderPullRefreshBar(c *ui.Context, p theme.Palette, key string, refreshing bool, pullOffset *ui.Point, onRefresh func()) {
+	dragZone := ui.Row(c.Key(key + "-pull")).FillWidth().Height(6).Draggable(pullOffset, ui.DraggableOptions{})
+	dy := dragZone.DragOffset().Y
+	if _, endedY, ended := dragZone.DragEnded(); ended {
+		*pullOffset = ui.Point{}
+		if endedY > 28 && !refreshing && onRefresh != nil {
+			onRefresh()
+		}
+	}
+
+	showStrip := refreshing || dy > 8
+	if showStrip {
+		ui.Row(c.Key(key + "-ind")).Height(30).FillWidth().Gap(8).Justify(ui.Center).AlignItems(ui.Center).
+			Background(p.SubSheet).Radius(8).Transition(theme.TransCollapseVertical()).
+			Children(func() {
+				if refreshing {
+					ui.Spinner(c).FontSize(12.5).TextColor(p.Live)
+					ui.Text(c, "正在刷新列表...").FontSize(11.5).TextColor(p.Live)
+				} else {
+					label := "继续下拉刷新"
+					if dy > 28 {
+						label = "松开立即刷新"
+					}
+					ui.Icon(c, theme.IconRefresh).FontSize(12).TextColor(p.TextSecondary).
+						Transform(ui.Rotation(min(dy*3.5, 180)))
+					ui.Text(c, label).FontSize(11.5).TextColor(p.TextSecondary)
+				}
+			})
+	}
+}
+
+// renderToastOverlay renders animated loading/success/error feedback pills in the top-right corner of the stage.
+func renderToastOverlay(c *ui.Context, p theme.Palette, toasts []ToastNotice, onDismiss func(string)) {
+	if len(toasts) == 0 {
+		return
+	}
+	ui.Column(c).Absolute().Right(20).Top(54).ZIndex(50).Gap(6).AlignItems(ui.End).Children(func() {
+		limit := min(len(toasts), 4)
+		for i := 0; i < limit; i++ {
+			tn := toasts[i]
+			borderCol := p.BorderStrong
+			accentCol := p.TextPrimary
+			switch tn.Kind {
+			case ToastSuccess:
+				borderCol = p.Live
+				accentCol = p.Live
+			case ToastError:
+				borderCol = p.Vermilion
+				accentCol = p.Vermilion
+			case ToastLoading:
+				accentCol = p.Live
+			}
+
+			card := ui.Row(c.Key("toast-" + tn.ID)).Height(34).Padding(0, 12).Gap(8).Radius(9).
+				Background(p.Dock).Border(1, borderCol).AlignItems(ui.Center).
+				Transition(theme.TransCollapseVertical())
+			if p.Dark {
+				card.Shadow(0, 8, 22, 0, ui.RGBA(0, 0, 0, 0.36))
+			} else {
+				card.Shadow(0, 6, 18, 0, ui.RGBA(24, 24, 27, 0.10))
+			}
+			card.Children(func() {
+				switch tn.Kind {
+				case ToastLoading:
+					ui.Spinner(c).FontSize(12.5).TextColor(accentCol)
+				case ToastSuccess:
+					ui.Icon(c, theme.IconCheck).FontSize(13).TextColor(accentCol)
+				case ToastError:
+					ui.Icon(c, theme.IconAlert).FontSize(13).TextColor(accentCol)
+				default:
+					ui.Icon(c, theme.IconZap).FontSize(12.5).TextColor(p.TextSecondary)
+				}
+				ui.Text(c, tn.Text).FontSize(12).FontWeight(500).TextColor(p.TextPrimary).SingleLine()
+
+				xBtn := ui.ButtonBase(c.Key("toast-x-" + tn.ID)).Padding(3).Radius(4)
+				xBtn.Children(func() { ui.Icon(c, theme.IconClose).FontSize(10.5).TextColor(p.TextMuted) })
+				if xBtn.Clicked() && onDismiss != nil {
+					onDismiss(tn.ID)
+				}
+			})
+		}
+	})
+}
+
+func renderTopologyArrow(c *ui.Context, col ui.Color, width float32) {
+	ui.Box(c).Size(width, 10).Draw(func(pt *ui.Painter, r ui.Rect) {
+		midY := r.Y + r.H/2
+		var line ui.Path
+		line.MoveTo(r.X, midY)
+		line.LineTo(r.X+r.W-2, midY)
+		pt.StrokePath(&line, 1.2, col)
+
+		var head ui.Path
+		head.MoveTo(r.X+r.W-4.5, midY-2.6)
+		head.LineTo(r.X+r.W-1, midY)
+		head.LineTo(r.X+r.W-4.5, midY+2.6)
+		pt.StrokePath(&head, 1.2, col)
+	})
+}
