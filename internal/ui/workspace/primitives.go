@@ -8,6 +8,22 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const compactControlSize float32 = 44
+
+// Width is measured after the user's interface zoom, so magnifying a narrow
+// window gets the same single-pane layout as resizing it.
+func compactWorkspace(u *ui.Context) bool {
+	w, _ := u.Size()
+	return w <= 600
+}
+
+func controlSize(u *ui.Context, desktop float32) float32 {
+	if compactWorkspace(u) {
+		return max(desktop, compactControlSize)
+	}
+	return desktop
+}
+
 type ToastKind string
 
 const (
@@ -38,7 +54,8 @@ func applyPressMicro(btn ui.Element) ui.Element {
 }
 
 func closeButton(c *ui.Context, p theme.Palette, key, label string, size float32) ui.Element {
-	btn := applyPressMicro(ui.ButtonBase(c.Key(key)).Size(size, size).Radius(6).
+	hit := controlSize(c, size)
+	btn := applyPressMicro(ui.ButtonBase(c.Key(key)).Size(hit, hit).Shrink(0).Radius(6).
 		Label(label).Tooltip(label).FocusRingColor(p.Accent))
 	ink, bg, border := p.TextSecondary, p.SubSheet, p.BorderSubtle
 	switch {
@@ -48,14 +65,14 @@ func closeButton(c *ui.Context, p theme.Palette, key, label string, size float32
 		ink, bg, border = p.TextPrimary, p.Dock, p.BorderStrong
 	}
 	btn.Background(bg).Border(1, border).Children(func() {
-		ui.Icon(c, theme.IconClose).FontSize(min(15, size*0.57)).TextColor(ink)
+		ui.Icon(c, theme.IconClose).FontSize(min(16, max(13, size*0.57))).TextColor(ink)
 	})
 	return btn
 }
 
 func renderBraunTrayNavRow(c *ui.Context, p theme.Palette, key string, icon *ui.SVG, label, badge string, active bool, onClick func()) {
-	row := ui.ButtonBase(c.Key(key)).
-		Height(31).Padding(0, 8, 0, 0).Radius(8).FillWidth().AlignItems(ui.Center)
+	row := ui.ButtonBase(c.Key(key)).Label(label).Selected(active).
+		Height(controlSize(c, 31)).Padding(0, 8, 0, 0).Radius(8).FillWidth().AlignItems(ui.Center)
 	applyPressMicro(row)
 	if row.Pressed() {
 		row.Background(p.RowSelect)
@@ -78,7 +95,7 @@ func renderBraunTrayNavRow(c *ui.Context, p theme.Palette, key string, icon *ui.
 		if icon != nil {
 			ui.Icon(c, icon).FontSize(13).TextColor(col).MarginRight(7)
 		}
-		txt := ui.Text(c, label).FontSize(12.5).TextColor(col).Grow(1).SingleLine()
+		txt := ui.Text(c, label).FontSize(12.5).TextColor(col).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
 		if active {
 			txt.FontWeight(500)
 		}
@@ -93,12 +110,16 @@ func renderBraunTrayNavRow(c *ui.Context, p theme.Palette, key string, icon *ui.
 }
 
 func renderSegmentedPills(c *ui.Context, p theme.Palette, keyPrefix string, items []string, activeIdx int, onSelect func(int)) {
-	ui.Row(c).Padding(2).Gap(2).Radius(theme.RadiusGroup).Background(p.SubSheet).Border(1, p.BorderSubtle).Transition(theme.TransSurface()).Children(func() {
+	group := ui.Row(c).Padding(2).Gap(2).Radius(theme.RadiusGroup).Background(p.SubSheet).Border(1, p.BorderSubtle).Transition(theme.TransSurface())
+	if compactWorkspace(c) {
+		group.Wrap().FillWidth().MinWidth(0)
+	}
+	group.Children(func() {
 		for i, label := range items {
 			idx := i
 			active := idx == activeIdx
-			seg := ui.ButtonBase(c.Key(fmt.Sprintf("%s-%d", keyPrefix, idx))).
-				Height(25).Padding(0, 11).Radius(6).AlignItems(ui.Center)
+			seg := ui.ButtonBase(c.Key(fmt.Sprintf("%s-%d", keyPrefix, idx))).Label(label).Selected(active).
+				MinWidth(controlSize(c, 0)).Height(controlSize(c, 25)).Padding(0, 11).Radius(6).AlignItems(ui.Center)
 			applyPressMicro(seg)
 			if seg.Pressed() {
 				seg.Background(p.TrayActive)
@@ -124,7 +145,7 @@ func renderSegmentedPills(c *ui.Context, p theme.Palette, keyPrefix string, item
 	})
 }
 
-func renderModalShell(c *ui.Context, p theme.Palette, open *bool, width float32, build func()) {
+func renderModalShell(c *ui.Context, p theme.Palette, open *bool, width float32, build func(), labels ...string) {
 	ui.DialogBase(c, open, func(backdrop ui.Element, panel ui.Element) {
 		backdrop.Transition(theme.TransModalBackdrop())
 		if p.Dark {
@@ -134,7 +155,17 @@ func renderModalShell(c *ui.Context, p theme.Palette, open *bool, width float32,
 		}
 
 		w, h := c.Size()
-		panel.Width(min(width, w-24)).MaxHeight(min(740, h-24)).Radius(theme.RadiusSurface).Clip().
+		inset := float32(24)
+		if compactWorkspace(c) {
+			inset = 12
+		}
+		if len(labels) > 0 {
+			panel.Label(labels[0])
+		}
+		if panel.Shortcut(0, ui.KeyEscape) {
+			*open = false
+		}
+		panel.Width(min(width, w-inset)).MaxHeight(min(740, h-inset)).Radius(theme.RadiusSurface).Clip().
 			Background(p.Island).Border(1, p.BorderStrong).
 			Transition(theme.TransModalPanel())
 		if p.Dark {
@@ -147,15 +178,23 @@ func renderModalShell(c *ui.Context, p theme.Palette, open *bool, width float32,
 	})
 }
 
+// The caller supplies its pinned header and footer height in reserved. Keeping
+// the body as the only scroll region leaves both actions reachable as height shrinks.
+func renderDialogBody(c *ui.Context, key string, reserved float32, build func()) {
+	_, h := c.Size()
+	ui.Scroll(c.Key(key)).FillWidth().MinHeight(0).
+		MaxHeight(max(32, min(740, h-24)-reserved-2)).Children(build)
+}
+
 func renderFormInputRow(c *ui.Context, p theme.Palette, key, label, placeholder string, val *string, mono bool) {
 	ui.Column(c).Gap(5).FillWidth().Children(func() {
 		ui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
-		box := ui.Row(c).Height(36).Padding(0, 11).Radius(8).
+		box := ui.Row(c).Height(controlSize(c, 36)).Padding(0, 11).Radius(8).
 			Background(p.SubSheet).Border(1, p.BorderStrong).AlignItems(ui.Center).
 			Transition(theme.TransMicro())
 		box.Children(func() {
 			inp := ui.TextInputBase(c.Key(key), val).
-				Placeholder(placeholder).PlaceholderColor(p.TextMuted).Grow(1)
+				Label(label).Placeholder(placeholder).PlaceholderColor(p.TextMuted).Grow(1).MinWidth(0)
 			if mono {
 				inp.Font(theme.ContextMono(c)).FontSize(12)
 			}
@@ -164,7 +203,7 @@ func renderFormInputRow(c *ui.Context, p theme.Palette, key, label, placeholder 
 }
 
 func renderContextMenuItem(c *ui.Context, m ui.MenuParts, p theme.Palette, icon *ui.SVG, label, shortcut string, danger bool, fn func()) {
-	item := m.Item().Height(30).Padding(0, 10).Gap(8).Radius(6).FillWidth().AlignItems(ui.Center)
+	item := m.Item().Height(controlSize(c, 30)).Label(label).Padding(0, 10).Gap(8).Radius(6).FillWidth().AlignItems(ui.Center)
 	item.Transition(theme.TransMicro())
 	if item.Hovered() || item.Focused() {
 		if danger {

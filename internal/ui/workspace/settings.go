@@ -32,17 +32,27 @@ func (c *Controller) OpenSettings() {
 }
 
 func (c *Controller) renderSettingsModal(u *ui.Context, p theme.Palette) {
-	renderModalShell(u, p, &c.SettingsOpen, 690, func() {
+	compact := compactWorkspace(u)
+	renderModalShell(u.Key("settings-modal"), p, &c.SettingsOpen, 690, func() {
 		_, h := u.Size()
-		ui.Column(u).FillWidth().Height(min(410, h-26)).Children(func() {
-			ui.Row(u).Height(54).Shrink(0).Padding(0, 16).Gap(12).AlignItems(ui.Center).
+		sheetHeight := min(410, h-26)
+		if compact {
+			sheetHeight = min(538, h-14)
+		}
+		ui.Column(u).FillWidth().Height(sheetHeight).Children(func() {
+			ui.Row(u).Height(54).Shrink(0).Padding(0, 10, 0, 16).Gap(8).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
 				ui.Icon(u, theme.IconSettings).FontSize(15).TextColor(p.Accent)
-				ui.Text(u, "设置").FontSize(15).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-				ui.Row(u).Width(184).Height(30).Padding(0, 8).Gap(6).Radius(7).
+				ui.Text(u, "设置").FontSize(15).FontWeight(600).TextColor(p.TextPrimary).Grow(1).SingleLine()
+				searchW := float32(184)
+				if compact {
+					w, _ := u.Size()
+					searchW = min(searchW, w/2)
+				}
+				ui.Row(u).Width(searchW).Height(controlSize(u, 30)).Padding(0, 4, 0, 8).Gap(4).Radius(7).
 					Background(p.SubSheet).Border(1, p.BorderSubtle).AlignItems(ui.Center).Children(func() {
 					ui.Icon(u, theme.IconSearch).FontSize(12).TextColor(p.TextSecondary)
-					ui.TextInputBase(u.Key("settings-search"), &c.SettingsQuery).Grow(1).Label("搜索设置").
+					ui.TextInputBase(u.Key("settings-search"), &c.SettingsQuery).Grow(1).MinWidth(0).Label("搜索设置").
 						Placeholder("搜索设置").PlaceholderColor(p.TextMuted)
 					if c.SettingsQuery != "" && closeButton(u, p, "settings-clear", "清除设置搜索", 20).Clicked() {
 						c.SettingsQuery = ""
@@ -53,6 +63,23 @@ func (c *Controller) renderSettingsModal(u *ui.Context, p theme.Palette) {
 				}
 			})
 
+			if compact {
+				ui.Row(u).FillWidth().Shrink(0).Padding(5, 10).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
+					pages := make([]string, 0, len(settingsPages))
+					for _, page := range settingsPages {
+						pages = append(pages, page.title)
+					}
+					active := c.SettingsPage
+					if c.SettingsQuery != "" {
+						active = -1
+					}
+					renderSegmentedPills(u, p, "settings-compact-nav", pages, active, func(i int) {
+						c.SettingsPage, c.SettingsQuery = i, ""
+					})
+				})
+				c.renderSettingsContent(u, p, 14, 14)
+				return
+			}
 			ui.Row(u).Grow(1).FillWidth().AlignItems(ui.Stretch).Children(func() {
 				ui.Column(u).Width(137).Shrink(0).FillHeight().Padding(12, 8).Gap(3).
 					Background(p.SubSheet).BorderWidth(0, 1, 0, 0).BorderColor(p.BorderSubtle).Children(func() {
@@ -66,36 +93,67 @@ func (c *Controller) renderSettingsModal(u *ui.Context, p theme.Palette) {
 							})
 					}
 				})
-				q := strings.ToLower(strings.TrimSpace(c.SettingsQuery))
-				ui.Scroll(u.Key(fmt.Sprintf("settings-content-%d", c.SettingsPage))).Grow(1).FillHeight().Children(func() {
-					ui.Column(u).FillWidth().Padding(20, 22).Gap(21).Children(func() {
-						found := false
-						for i, page := range settingsPages {
-							if q == "" && c.SettingsPage != i ||
-								q != "" && !strings.Contains(strings.ToLower(page.title+" "+page.keywords), q) {
-								continue
-							}
-							found = true
-							ui.Column(u).FillWidth().Gap(7).Children(func() {
-								ui.Text(u, page.title).FontSize(16).FontWeight(600).TextColor(p.TextPrimary).MarginBottom(5)
-								c.renderSettingsPage(u, p, i)
-							})
-						}
-						if !found {
-							ui.Text(u, "未找到匹配的设置").FontSize(13).TextColor(p.TextSecondary)
-						}
-					})
-				})
+				c.renderSettingsContent(u, p, 20, 22)
 			})
+		})
+	}, "设置")
+}
+
+func (c *Controller) renderSettingsContent(u *ui.Context, p theme.Palette, padY, padX float32) {
+	q := strings.ToLower(strings.TrimSpace(c.SettingsQuery))
+	view := ui.Scroll(u.Key(fmt.Sprintf("settings-content-%d", c.SettingsPage))).Grow(1).MinHeight(0).MinWidth(0)
+	if compactWorkspace(u) {
+		view.FillWidth()
+	} else {
+		view.FillHeight()
+	}
+	view.Children(func() {
+		ui.Column(u).FillWidth().Padding(padY, padX).Gap(21).Children(func() {
+			found := false
+			for i, page := range settingsPages {
+				if q == "" && c.SettingsPage != i ||
+					q != "" && !strings.Contains(strings.ToLower(page.title+" "+page.keywords), q) {
+					continue
+				}
+				found = true
+				ui.Column(u).FillWidth().Gap(7).Children(func() {
+					ui.Text(u, page.title).FontSize(16).FontWeight(600).TextColor(p.TextPrimary).MarginBottom(5)
+					c.renderSettingsPage(u, p, i)
+				})
+			}
+			if !found {
+				ui.Text(u, "未找到匹配的设置").FontSize(13).TextColor(p.TextSecondary)
+			}
 		})
 	})
 }
 
 func settingChoice(u *ui.Context, p theme.Palette, key, title string, labels []string, index int, change func(int)) {
-	ui.Row(u).FillWidth().MinHeight(39).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(u, title).Grow(1).FontSize(12.5).TextColor(p.TextPrimary).SingleLine()
+	settingChoiceRow(u, p, title, func() {
 		renderSegmentedPills(u, p, key, labels, index, change)
 	})
+}
+
+func settingChoiceRow(u *ui.Context, p theme.Palette, title string, options func()) {
+	if compactWorkspace(u) {
+		ui.Column(u).FillWidth().Gap(5).MarginBottom(7).Children(func() {
+			ui.Text(u, title).FontSize(12.5).TextColor(p.TextPrimary)
+			options()
+		})
+		return
+	}
+	ui.Row(u).FillWidth().MinHeight(39).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(u, title).Grow(1).FontSize(12.5).TextColor(p.TextPrimary).SingleLine()
+		options()
+	})
+}
+
+func settingsPaletteOptions(u *ui.Context, content func()) {
+	if compactWorkspace(u) {
+		ui.Row(u).FillWidth().Wrap().Gap(6).Children(content)
+	} else {
+		content()
+	}
 }
 
 func (c *Controller) renderSettingsPage(u *ui.Context, p theme.Palette, page int) {
@@ -108,35 +166,36 @@ func (c *Controller) renderSettingsPage(u *ui.Context, p theme.Palette, page int
 		settingChoice(u, p, "pref-ui-dark", "界面主题", []string{"深色", "浅色"}, mode, func(i int) {
 			c.SetAppearance(i == 0, c.PrivacyMask)
 		})
-		ui.Row(u).FillWidth().MinHeight(39).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(u, "工作台配色").Grow(1).FontSize(12.5).TextColor(p.TextPrimary)
-			choices := [...]struct {
-				name string
-				id   theme.ColorScheme
-			}{{"青玉", theme.SchemeJade}, {"冰川", theme.SchemeGlacier}, {"鸢尾", theme.SchemeIris}}
-			for _, choice := range choices {
-				selected := p.Accent == theme.WorkspacePalette(p.Dark, choice.id).Accent
-				btn := applyPressMicro(ui.ButtonBase(u.Key("pref-palette-"+string(choice.id))).
-					Height(29).Padding(0, 8).Gap(6).Radius(7).Label(choice.name).AlignItems(ui.Center))
-				switch {
-				case btn.Pressed():
-					btn.Background(p.RowSelect).Border(1, p.Accent)
-				case selected:
-					btn.Background(p.AccentSoft).Border(1, p.Accent)
-				case btn.Hovered():
-					btn.Background(p.Dock).Border(1, p.BorderStrong)
-				default:
-					btn.Background(p.SubSheet).Border(1, p.BorderSubtle)
+		settingChoiceRow(u, p, "工作台配色", func() {
+			settingsPaletteOptions(u, func() {
+				choices := [...]struct {
+					name string
+					id   theme.ColorScheme
+				}{{"青玉", theme.SchemeJade}, {"冰川", theme.SchemeGlacier}, {"鸢尾", theme.SchemeIris}}
+				for _, choice := range choices {
+					selected := p.Accent == theme.WorkspacePalette(p.Dark, choice.id).Accent
+					btn := applyPressMicro(ui.ButtonBase(u.Key("pref-palette-"+string(choice.id))).
+						Height(controlSize(u, 29)).Padding(0, 8).Gap(6).Radius(7).Label(choice.name).Selected(selected).AlignItems(ui.Center))
+					switch {
+					case btn.Pressed():
+						btn.Background(p.RowSelect).Border(1, p.Accent)
+					case selected:
+						btn.Background(p.AccentSoft).Border(1, p.Accent)
+					case btn.Hovered():
+						btn.Background(p.Dock).Border(1, p.BorderStrong)
+					default:
+						btn.Background(p.SubSheet).Border(1, p.BorderSubtle)
+					}
+					btn.Children(func() {
+						ui.Box(u).Size(8, 8).Radius(99).Background(theme.WorkspacePalette(p.Dark, choice.id).Accent)
+						ui.Text(u, choice.name).FontSize(11.5).TextColor(p.TextPrimary)
+					})
+					if btn.Clicked() && !selected {
+						c.Prefs.ColorScheme = choice.id
+						c.ApplyTerminalPreferences()
+					}
 				}
-				btn.Children(func() {
-					ui.Box(u).Size(8, 8).Radius(99).Background(theme.WorkspacePalette(p.Dark, choice.id).Accent)
-					ui.Text(u, choice.name).FontSize(11.5).TextColor(p.TextPrimary)
-				})
-				if btn.Clicked() && !selected {
-					c.Prefs.ColorScheme = choice.id
-					c.ApplyTerminalPreferences()
-				}
-			}
+			})
 		})
 		fonts := []theme.FontChoice{theme.FontHarmony, theme.FontSystem, theme.FontCode}
 		settingChoice(u, p, "pref-ui-font", "全局字体", []string{"HarmonyOS Sans", "系统", "JetBrains Mono"},
@@ -191,7 +250,7 @@ func (c *Controller) renderSettingsPage(u *ui.Context, p theme.Palette, page int
 	case 3:
 		ui.Text(u, "数据文件").FontSize(12).TextColor(p.TextSecondary)
 		ui.Text(u, c.Store.Path()).Font(theme.ContextMono(u)).FontSize(12).TextColor(p.TextPrimary)
-		ui.Row(u).Gap(8).MarginTop(8).Children(func() {
+		ui.Row(u).FillWidth().Wrap().Gap(8).MarginTop(8).Children(func() {
 			if settingsAction(u, p, "pref-mwb-exp", "导出备份 (.mwb)", theme.IconArchive) {
 				c.BackupModal = BackupModalState{Open: true}
 			}
@@ -230,7 +289,7 @@ func (c *Controller) renderSettingsPage(u *ui.Context, p theme.Palette, page int
 }
 
 func settingsAction(u *ui.Context, p theme.Palette, key, title string, icon *ui.SVG) bool {
-	b := applyPressMicro(ui.ButtonBase(u.Key(key)).Height(34).Padding(0, 12).Gap(6).Radius(7).AlignItems(ui.Center))
+	b := applyPressMicro(ui.ButtonBase(u.Key(key)).Height(controlSize(u, 34)).Label(title).Padding(0, 12).Gap(6).Radius(7).AlignItems(ui.Center))
 	bg := p.SubSheet
 	if b.Pressed() {
 		bg = p.AccentSoft

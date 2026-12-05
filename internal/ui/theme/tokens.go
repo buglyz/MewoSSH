@@ -74,7 +74,7 @@ type Palette struct {
 
 	TextPrimary   ui.Color
 	TextSecondary ui.Color
-	TextMuted     ui.Color // Calibrated >= 4.1:1 against both Chassis and Island
+	TextMuted     ui.Color // Lower emphasis text that remains legible on workbench surfaces.
 
 	// High-contrast monochrome inverted primary CTA (Linear / Raycast style)
 	InvertBg ui.Color
@@ -104,10 +104,10 @@ func DarkPalette() Palette {
 		BorderStrong:  ui.RGBA(255, 255, 255, 0.14),
 		TextPrimary:   ui.Hex("#F4F4F5"),
 		TextSecondary: ui.Hex("#A1A1AA"),
-		TextMuted:     ui.Hex("#75757E"),
+		TextMuted:     ui.Hex("#9A9AA4"),
 		InvertBg:      ui.Hex("#F4F4F5"),
 		InvertFg:      ui.Hex("#111113"),
-		Vermilion:     ui.Hex("#E54D2E"),
+		Vermilion:     ui.Hex("#FF856A"),
 		VermilionSoft: ui.RGBA(229, 77, 46, 0.14),
 		Live:          ui.Hex("#2DD4BF"),
 		LiveSoft:      ui.RGBA(45, 212, 191, 0.13),
@@ -131,14 +131,14 @@ func LightPalette() Palette {
 		BorderStrong:  ui.RGBA(24, 24, 27, 0.16),
 		TextPrimary:   ui.Hex("#18181B"),
 		TextSecondary: ui.Hex("#52525B"),
-		TextMuted:     ui.Hex("#66666E"),
+		TextMuted:     ui.Hex("#575760"),
 		InvertBg:      ui.Hex("#18181B"),
 		InvertFg:      ui.Hex("#FAF9F5"),
-		Vermilion:     ui.Hex("#D94326"),
+		Vermilion:     ui.Hex("#A9321B"),
 		VermilionSoft: ui.RGBA(217, 67, 38, 0.11),
-		Live:          ui.Hex("#0F766E"),
+		Live:          ui.Hex("#0D655D"),
 		LiveSoft:      ui.RGBA(15, 118, 110, 0.11),
-		Accent:        ui.Hex("#0F766E"),
+		Accent:        ui.Hex("#0D655D"),
 		AccentSoft:    ui.RGBA(15, 118, 110, 0.11),
 	}
 }
@@ -190,7 +190,10 @@ func ApplyWorkspace(c *ui.Context, dark bool, scheme ColorScheme, font FontChoic
 	cp.Accent = p.Accent
 	cp.AccentHover = p.Accent
 	cp.AccentPressed = p.Accent
-	cp.AccentText = p.Chassis
+	cp.AccentText = p.InvertFg
+	if !dark {
+		cp.AccentText = p.Dock
+	}
 	cp.Selection = p.AccentSoft
 	cp.Focus = p.Accent
 	cp.Font = font.Family()
