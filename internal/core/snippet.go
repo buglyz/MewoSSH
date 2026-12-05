@@ -3,9 +3,11 @@ package core
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 var snippetVarRegex = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_-]+)(?:=([^}]*))?\s*\}\}`)
@@ -94,28 +96,43 @@ func ParseQuickConnect(input string) (Connection, error) {
 	for i := 0; i < len(fields); i++ {
 		tok := fields[i]
 		switch {
-		case (tok == "-p" || tok == "-P") && i+1 < len(fields):
-			if p, err := strconv.Atoi(fields[i+1]); err == nil && p > 0 && p <= 65535 {
-				port = p
+		case tok == "-p" || tok == "-P":
+			if i+1 == len(fields) {
+				return Connection{}, fmt.Errorf("请填写 SSH 端口")
 			}
-			i++
-		case strings.HasPrefix(tok, "-p") && len(tok) > 2:
-			if p, err := strconv.Atoi(tok[2:]); err == nil && p > 0 && p <= 65535 {
-				port = p
+			p, err := quickConnectPort(fields[i+1])
+			if err != nil {
+				return Connection{}, err
 			}
-		case tok == "-l" && i+1 < len(fields):
-			user = fields[i+1]
+			port = p
 			i++
-		case tok == "-J" && i+1 < len(fields):
-			for _, h := range strings.Split(fields[i+1], ",") {
-				if h = strings.TrimSpace(h); h != "" {
+		case strings.HasPrefix(tok, "-p") || strings.HasPrefix(tok, "-P"):
+			p, err := quickConnectPort(tok[2:])
+			if err != nil {
+				return Connection{}, err
+			}
+			port = p
+		case tok == "-l" || tok == "-J":
+			if i+1 == len(fields) || strings.HasPrefix(fields[i+1], "-") {
+				return Connection{}, fmt.Errorf("%s 缺少参数", tok)
+			}
+			if tok == "-l" {
+				user = fields[i+1]
+			} else {
+				for _, h := range strings.Split(fields[i+1], ",") {
+					if h == "" {
+						return Connection{}, fmt.Errorf("跳板地址不能为空")
+					}
 					jumps = append(jumps, h)
 				}
 			}
 			i++
 		case strings.HasPrefix(tok, "-"):
-			// skip unsupported flags cleanly
+			return Connection{}, fmt.Errorf("快捷连接支持 -p、-l 和 -J 参数")
 		default:
+			if target != "" {
+				return Connection{}, fmt.Errorf("请填写单个目标主机")
+			}
 			target = tok
 		}
 	}
@@ -125,23 +142,31 @@ func ParseQuickConnect(input string) (Connection, error) {
 	}
 
 	if at := strings.LastIndex(target, "@"); at >= 0 {
+		if at == 0 {
+			return Connection{}, fmt.Errorf("SSH 用户名不能为空")
+		}
 		if user == "" {
 			user = target[:at]
 		}
 		target = target[at+1:]
 	}
 
-	host := target
-	if h, pStr, err := net.SplitHostPort(target); err == nil {
+	host, candidate := target, target
+	if strings.HasPrefix(target, "[") && strings.HasSuffix(target, "]") {
+		candidate = target[1 : len(target)-1]
+	}
+	if parsed, err := netip.ParseAddr(candidate); err == nil && parsed.Is6() {
+		host = parsed.String()
+	} else if h, pStr, err := net.SplitHostPort(target); err == nil {
 		host = h
-		if p, err := strconv.Atoi(pStr); err == nil && p > 0 && p <= 65535 {
-			port = p
+		p, err := quickConnectPort(pStr)
+		if err != nil {
+			return Connection{}, err
 		}
-	} else {
-		host = strings.Trim(host, "[]")
+		port = p
 	}
 
-	if host == "" {
+	if !isQuickConnectHost(host) {
 		return Connection{}, fmt.Errorf("主机地址无效")
 	}
 	if user == "" {
@@ -159,4 +184,27 @@ func ParseQuickConnect(input string) (Connection, error) {
 		KeepAliveSec:   15,
 		MonitorEnabled: true,
 	}, nil
+}
+
+func quickConnectPort(input string) (int, error) {
+	p, err := strconv.Atoi(input)
+	if err != nil || p < 1 || p > 65535 {
+		return 0, fmt.Errorf("SSH 端口应为 1–65535")
+	}
+	return p, nil
+}
+
+func isQuickConnectHost(host string) bool {
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	if host == "" {
+		return false
+	}
+	for _, ch := range host {
+		if !unicode.IsLetter(ch) && !unicode.IsDigit(ch) && ch != '-' && ch != '_' && ch != '.' {
+			return false
+		}
+	}
+	return true
 }

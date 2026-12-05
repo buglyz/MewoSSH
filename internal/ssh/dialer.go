@@ -6,9 +6,12 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"mewossh/internal/core"
@@ -30,8 +33,8 @@ type ResolvedHop struct {
 }
 
 type DialResult struct {
-	Client   *gossh.Client
-	JumpClients []*gossh.Client
+	Client       *gossh.Client
+	JumpClients  []*gossh.Client
 	HandshakeRTT time.Duration
 }
 
@@ -72,35 +75,12 @@ func DialChain(ctx context.Context, chain []ResolvedHop, verifier *HostKeyVerifi
 		}
 	}
 
-	for idx, hop := range chain {
-		addr := net.JoinHostPort(hop.Conn.Host, fmt.Sprintf("%d", max(hop.Conn.Port, 22)))
-		cfg, hopCleanup, err := buildClientConfig(ctx, hop, verifier, interactiveFallback)
-		if hopCleanup != nil {
-			defer hopCleanup()
-		}
+	for _, hop := range chain {
+		nextClient, err := dialHop(ctx, currentClient, hop, verifier, interactiveFallback)
 		if err != nil {
 			cleanup()
-			return nil, fmt.Errorf("组装 %s 认证参数失败: %w", hop.Conn.Name, err)
+			return nil, err
 		}
-
-		var rawConn net.Conn
-		if idx == 0 {
-			rawConn, err = dialBaseTransport(ctx, addr, hop.Proxy, hop.ProxyPass)
-		} else {
-			rawConn, err = dialOverSSHClient(ctx, currentClient, addr)
-		}
-		if err != nil {
-			cleanup()
-			return nil, fmt.Errorf("连接 %s (%s) 网络层失败: %w", hop.Conn.Name, addr, err)
-		}
-
-		cConn, chans, reqs, err := gossh.NewClientConn(rawConn, addr, cfg)
-		if err != nil {
-			_ = rawConn.Close()
-			cleanup()
-			return nil, fmt.Errorf("SSH 握手 %s 失败: %w", hop.Conn.Name, err)
-		}
-		nextClient := gossh.NewClient(cConn, chans, reqs)
 		if currentClient != nil {
 			jumpClients = append(jumpClients, currentClient)
 		}
@@ -118,6 +98,55 @@ func DialChain(ctx context.Context, chain []ResolvedHop, verifier *HostKeyVerifi
 		JumpClients:  jumpClients,
 		HandshakeRTT: rtt,
 	}, nil
+}
+
+func hopAddress(conn core.Connection) (string, error) {
+	port := conn.Port
+	if port == 0 {
+		port = 22
+	}
+	if conn.Host == "" || port < 1 || port > 65535 {
+		return "", fmt.Errorf("主机 %s 的地址或端口无效", conn.Name)
+	}
+	return net.JoinHostPort(conn.Host, strconv.Itoa(port)), nil
+}
+
+func dialHop(parent context.Context, previous *gossh.Client, hop ResolvedHop, verifier *HostKeyVerifier, fallback func(host, q string, echo bool) (string, error)) (*gossh.Client, error) {
+	// Allow time for the user's host-key decision while bounding silent peers.
+	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
+	defer cancel()
+
+	addr, err := hopAddress(hop.Conn)
+	if err != nil {
+		return nil, err
+	}
+	cfg, closeAgent, err := buildClientConfig(ctx, hop, verifier, fallback)
+	if closeAgent != nil {
+		defer closeAgent()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("组装 %s 认证参数失败: %w", hop.Conn.Name, err)
+	}
+	var rawConn net.Conn
+	if previous == nil {
+		rawConn, err = dialBaseTransport(ctx, addr, hop.Proxy, hop.ProxyPass)
+	} else {
+		rawConn, err = previous.DialContext(ctx, "tcp", addr)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("连接 %s (%s) 网络层失败: %w", hop.Conn.Name, addr, err)
+	}
+	stopClose := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
+	sshConn, channels, requests, err := gossh.NewClientConn(rawConn, addr, cfg)
+	stopClose()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		_ = rawConn.Close()
+		return nil, fmt.Errorf("SSH 握手 %s 失败: %w", hop.Conn.Name, err)
+	}
+	return gossh.NewClient(sshConn, channels, requests), nil
 }
 
 func buildClientConfig(ctx context.Context, hop ResolvedHop, verifier *HostKeyVerifier, fallback func(host, q string, echo bool) (string, error)) (*gossh.ClientConfig, func(), error) {
@@ -185,7 +214,6 @@ func buildClientConfig(ctx context.Context, hop ResolvedHop, verifier *HostKeyVe
 		User:            hop.Conn.Username,
 		Auth:            methods,
 		HostKeyCallback: hkCallback,
-		Timeout:         15 * time.Second,
 	}
 
 	// Explicit per-host legacy device crypto opt-in (R-02 risk mitigation)
@@ -195,13 +223,7 @@ func buildClientConfig(ctx context.Context, hop ResolvedHop, verifier *HostKeyVe
 			"diffie-hellman-group14-sha1",
 			"diffie-hellman-group1-sha1",
 		)
-		cfg.HostKeyAlgorithms = append(cfg.HostKeyAlgorithms,
-			gossh.KeyAlgoED25519,
-			gossh.KeyAlgoECDSA256,
-			gossh.KeyAlgoRSASHA512,
-			gossh.KeyAlgoRSASHA256,
-			gossh.KeyAlgoRSA,
-		)
+		cfg.HostKeyAlgorithms = append(gossh.SupportedAlgorithms().HostKeys, gossh.KeyAlgoRSA)
 	}
 	return cfg, runCleanup, nil
 }
@@ -209,13 +231,16 @@ func buildClientConfig(ctx context.Context, hop ResolvedHop, verifier *HostKeyVe
 func dialBaseTransport(ctx context.Context, targetAddr string, prx *core.ProxyConfig, prxPass string) (net.Conn, error) {
 	var baseDialer net.Dialer
 	baseDialer.Timeout = 12 * time.Second
-	if prx == nil || prx.Host == "" {
+	if prx == nil {
 		return baseDialer.DialContext(ctx, "tcp", targetAddr)
 	}
+	if strings.TrimSpace(prx.Host) == "" || prx.Port < 1 || prx.Port > 65535 {
+		return nil, errors.New("出站代理地址或端口无效")
+	}
 
-	proxyAddr := net.JoinHostPort(prx.Host, fmt.Sprintf("%d", prx.Port))
-	switch prx.Protocol {
-	case "socks5", "SOCKS5":
+	proxyAddr := net.JoinHostPort(prx.Host, strconv.Itoa(prx.Port))
+	switch strings.ToLower(strings.TrimSpace(prx.Protocol)) {
+	case "socks5":
 		var auth *proxy.Auth
 		if prx.Username != "" {
 			auth = &proxy.Auth{User: prx.Username, Password: prxPass}
@@ -224,16 +249,16 @@ func dialBaseTransport(ctx context.Context, targetAddr string, prx *core.ProxyCo
 		if err != nil {
 			return nil, err
 		}
-		if cd, ok := sd.(proxy.ContextDialer); ok {
-			return cd.DialContext(ctx, "tcp", targetAddr)
-		}
-		return sd.Dial("tcp", targetAddr)
+		return sd.(proxy.ContextDialer).DialContext(ctx, "tcp", targetAddr)
 
-	case "http", "HTTP CONNECT":
+	case "http", "http connect":
 		conn, err := baseDialer.DialContext(ctx, "tcp", proxyAddr)
 		if err != nil {
 			return nil, err
 		}
+		stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		defer stopClose()
+		_ = conn.SetDeadline(time.Now().Add(baseDialer.Timeout))
 		req := &http.Request{
 			Method: http.MethodConnect,
 			URL:    &url.URL{Opaque: targetAddr},
@@ -246,42 +271,50 @@ func dialBaseTransport(ctx context.Context, targetAddr string, prx *core.ProxyCo
 		}
 		if err := req.Write(conn); err != nil {
 			_ = conn.Close()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, err
 		}
-		br := bufio.NewReader(conn)
+		br := bufio.NewReader(&io.LimitedReader{R: conn, N: 64 * 1024})
 		resp, err := http.ReadResponse(br, req)
 		if err != nil {
 			_ = conn.Close()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, err
 		}
-		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			_ = conn.Close()
-			return nil, fmt.Errorf("HTTP CONNECT 代理返回 %s", resp.Status)
+			return nil, fmt.Errorf("HTTP CONNECT 代理返回 %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+		}
+		stopClose()
+		if ctx.Err() != nil {
+			_ = conn.Close()
+			return nil, ctx.Err()
+		}
+		_ = conn.SetDeadline(time.Time{})
+		if br.Buffered() > 0 {
+			return &proxyBufferedConn{Conn: conn, greeting: br}, nil
 		}
 		return conn, nil
 
 	default:
-		return baseDialer.DialContext(ctx, "tcp", targetAddr)
+		return nil, errors.New("出站代理协议仅支持 SOCKS5 或 HTTP CONNECT")
 	}
 }
 
-func dialOverSSHClient(ctx context.Context, client *gossh.Client, addr string) (net.Conn, error) {
-	type res struct {
-		c   net.Conn
-		err error
+type proxyBufferedConn struct {
+	net.Conn
+	greeting *bufio.Reader
+}
+
+func (c *proxyBufferedConn) Read(p []byte) (int, error) {
+	if c.greeting.Buffered() > 0 {
+		return c.greeting.Read(p)
 	}
-	ch := make(chan res, 1)
-	go func() {
-		c, err := client.Dial("tcp", addr)
-		ch <- res{c, err}
-	}()
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case r := <-ch:
-		return r.c, r.err
-	}
+	return c.Conn.Read(p)
 }
 
 func runKeepAlive(client *gossh.Client, interval time.Duration) {

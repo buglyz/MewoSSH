@@ -35,6 +35,18 @@ func TestParseQuickConnect(t *testing.T) {
 	}
 }
 
+func TestQuickConnectRejectsInvalidOrAmbiguousTargets(t *testing.T) {
+	for _, input := range []string{"ssh -p abc user@host", "host:65536", "user@host `arg`", "ssh -J host,,bastion target", "http://host", "@host"} {
+		if _, err := ParseQuickConnect(input); err == nil {
+			t.Errorf("parsed malformed connection %q", input)
+		}
+	}
+	conn, err := ParseQuickConnect("ops@[2001:db8::1]:19")
+	if err != nil || conn.Host != "2001:db8::1" || conn.Port != 19 || conn.Username != "ops" {
+		t.Fatalf("failed to parse a valid IPv6 destination: %+v (%v)", conn, err)
+	}
+}
+
 func TestParseSSHConfigText(t *testing.T) {
 	cfg := `
 Host *

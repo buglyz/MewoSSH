@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +74,60 @@ func TestECDSAAndEncryptedPPKv2v3RoundTrip(t *testing.T) {
 	}
 	if _, _, gotFP, _, err := ParsePrivateKeyAny(ppkV3, pass); err != nil || gotFP != wantFP {
 		t.Fatalf("PPK v3 decrypt failed: fp=%s want=%s err=%v", gotFP, wantFP, err)
+	}
+}
+
+func TestPPKRequiresIntegrityMetadataInBothVersions(t *testing.T) {
+	pub, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := gossh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var privateBlob bytes.Buffer
+	writeSSHString(&privateBlob, private.Seed())
+	for _, version := range []int{2, 3} {
+		hashFunc := sha256.New
+		var macKey []byte
+		if version == 2 {
+			hashFunc = sha1.New
+			fixed := sha1.Sum([]byte("putty-private-key-file-mac-key"))
+			macKey = fixed[:]
+		}
+		makeFixture := func(mac func(func() hash.Hash, []byte, []byte) string) string {
+			publicBlob := public.Marshal()
+			line := fmt.Sprintf("PuTTY-User-Key-File-%d: ssh-ed25519\nEncryption: none\nComment: fixture\n", version) +
+				"Public-Lines: 1\n" + base64.StdEncoding.EncodeToString(publicBlob) + "\n" +
+				"Private-Lines: 1\n" + base64.StdEncoding.EncodeToString(privateBlob.Bytes()) + "\n"
+			if mac != nil {
+				line += "Private-MAC: " + mac(hashFunc, macKey, buildPPKMACInput(version, "ssh-ed25519", "none", "fixture", publicBlob, privateBlob.Bytes())) + "\n"
+			}
+			return line
+		}
+		signed := makeFixture(func(newHash func() hash.Hash, key, data []byte) string {
+			m := hmac.New(newHash, key)
+			_, _ = m.Write(data)
+			return hex.EncodeToString(m.Sum(nil))
+		})
+		if _, _, fp, _, err := ParsePrivateKeyAny([]byte(signed), nil); err != nil || fp != gossh.FingerprintSHA256(public) {
+			t.Fatalf("valid unencrypted PPK v%d failed: %q (%v)", version, fp, err)
+		}
+		if _, _, _, _, err := ParsePrivateKeyAny([]byte(makeFixture(nil)), nil); err == nil {
+			t.Fatalf("PPK v%d accepted a missing integrity field", version)
+		}
+		tampered := strings.Replace(signed, "Comment: fixture", "Comment: modified", 1)
+		if _, _, _, _, err := ParsePrivateKeyAny([]byte(tampered), nil); err == nil {
+			t.Fatalf("PPK v%d accepted corrupted integrity metadata", version)
+		}
+	}
+}
+
+func TestPPKDerivationBounds(t *testing.T) {
+	if !validPPKCost(8192, 34, 1) || validPPKCost(8192, 0, 1) || validPPKCost(8192, 3, 0) ||
+		validPPKCost(512*1024, 3, 1) || validPPKCost(256*1024, 40, 1) {
+		t.Fatal("unexpected PPK derivation limits")
 	}
 }
 

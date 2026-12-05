@@ -35,6 +35,7 @@ type HostKeyPromptFunc func(ctx context.Context, prompt HostKeyPrompt) (HostKeyD
 
 type inflightCheck struct {
 	done chan struct{}
+	pub  string
 	err  error
 }
 
@@ -61,29 +62,34 @@ func (v *HostKeyVerifier) Callback(parentCtx context.Context) gossh.HostKeyCallb
 		fp := gossh.FingerprintSHA256(key)
 		b64 := base64.StdEncoding.EncodeToString(key.Marshal())
 
-		v.mu.Lock()
-		if call, exists := v.inflight[hostPort]; exists {
+		for {
+			v.mu.Lock()
+			call := v.inflight[hostPort]
+			if call == nil {
+				call = &inflightCheck{done: make(chan struct{}), pub: b64}
+				v.inflight[hostPort] = call
+				v.mu.Unlock()
+
+				defer func() {
+					v.mu.Lock()
+					delete(v.inflight, hostPort)
+					close(call.done)
+					v.mu.Unlock()
+				}()
+				call.err = v.verifyOnce(parentCtx, hostPort, key.Type(), fp, b64)
+				return call.err
+			}
 			v.mu.Unlock()
 			select {
 			case <-call.done:
-				return call.err
+				if call.pub == b64 {
+					return call.err
+				}
+				// A different key must be checked against the committed decision.
 			case <-parentCtx.Done():
 				return parentCtx.Err()
 			}
 		}
-		call := &inflightCheck{done: make(chan struct{})}
-		v.inflight[hostPort] = call
-		v.mu.Unlock()
-
-		defer func() {
-			v.mu.Lock()
-			delete(v.inflight, hostPort)
-			close(call.done)
-			v.mu.Unlock()
-		}()
-
-		call.err = v.verifyOnce(parentCtx, hostPort, key.Type(), fp, b64)
-		return call.err
 	}
 }
 
@@ -111,7 +117,10 @@ func (v *HostKeyVerifier) verifyOnce(parentCtx context.Context, hostPort, keyTyp
 				OldFingerprint: rec.FingerprintSHA256,
 				Mismatch:       true,
 			})
-			if err != nil || dec == HostKeyReject {
+			if err != nil {
+				return err
+			}
+			if dec != HostKeyTrustOnce && dec != HostKeyTrustPersist {
 				return errors.New("用户已阻断异常变更的主机指纹握手")
 			}
 			if dec == HostKeyTrustPersist {
@@ -137,7 +146,10 @@ func (v *HostKeyVerifier) verifyOnce(parentCtx context.Context, hostPort, keyTyp
 		Fingerprint: fp,
 		Mismatch:    false,
 	})
-	if err != nil || dec == HostKeyReject {
+	if err != nil {
+		return err
+	}
+	if dec != HostKeyTrustOnce && dec != HostKeyTrustPersist {
 		return errors.New("已取消首次连接主机指纹授权")
 	}
 	if dec == HostKeyTrustPersist && v.store != nil {

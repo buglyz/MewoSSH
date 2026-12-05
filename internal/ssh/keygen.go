@@ -19,6 +19,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"hash"
 	"math/big"
 	"strconv"
 	"strings"
@@ -194,9 +195,8 @@ func parsePuTTYPPK(data, passphrase []byte) (gossh.Signer, int, error) {
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	var ppkVer int
 	var keyType, encryption, comment, kdfType, saltHex, privMACHex string
-	var argonMem uint32 = 8192
-	var argonPasses uint32 = 13
-	var argonParallel uint8 = 1
+	var argonMem, argonPasses uint32
+	var argonParallel uint8
 	var pubB64, privB64 strings.Builder
 
 	readLines := func(n int, out *strings.Builder) error {
@@ -233,32 +233,59 @@ func parsePuTTYPPK(data, passphrase []byte) (gossh.Signer, int, error) {
 		case k == "Key-Derivation":
 			kdfType = v
 		case k == "Argon2-Memory":
-			if n, err := strconv.ParseUint(v, 10, 32); err == nil {
-				argonMem = uint32(n)
+			n, err := strconv.ParseUint(v, 10, 32)
+			if err != nil {
+				return nil, 0, errors.New("ppk: Argon2 内存参数无效")
 			}
+			argonMem = uint32(n)
 		case k == "Argon2-Passes":
-			if n, err := strconv.ParseUint(v, 10, 32); err == nil {
-				argonPasses = uint32(n)
+			n, err := strconv.ParseUint(v, 10, 32)
+			if err != nil {
+				return nil, 0, errors.New("ppk: Argon2 次数无效")
 			}
+			argonPasses = uint32(n)
 		case k == "Argon2-Parallelism":
-			if n, err := strconv.ParseUint(v, 10, 8); err == nil {
-				argonParallel = uint8(n)
+			n, err := strconv.ParseUint(v, 10, 8)
+			if err != nil {
+				return nil, 0, errors.New("ppk: Argon2 并行度无效")
 			}
+			argonParallel = uint8(n)
 		case k == "Argon2-Salt":
 			saltHex = v
 		case k == "Public-Lines":
-			n, _ := strconv.Atoi(v)
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				return nil, 0, errors.New("ppk: Public-Lines 无效")
+			}
 			if err := readLines(n, &pubB64); err != nil {
 				return nil, 0, err
 			}
 		case k == "Private-Lines":
-			n, _ := strconv.Atoi(v)
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				return nil, 0, errors.New("ppk: Private-Lines 无效")
+			}
 			if err := readLines(n, &privB64); err != nil {
 				return nil, 0, err
 			}
 		case k == "Private-MAC":
 			privMACHex = v
 		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, 0, fmt.Errorf("读取 PPK 失败: %w", err)
+	}
+	if ppkVer == 0 || pubB64.Len() == 0 || privB64.Len() == 0 {
+		return nil, 0, errors.New("ppk: 私钥文件头或密钥数据不完整")
+	}
+
+	macHash := sha256.New
+	if ppkVer == 2 {
+		macHash = sha1.New
+	}
+	wantMAC, err := hex.DecodeString(privMACHex)
+	if err != nil || len(wantMAC) != macHash().Size() {
+		return nil, 0, errors.New("ppk: 私钥完整性校验字段缺失或无效")
 	}
 
 	pubBlob, err := base64.StdEncoding.DecodeString(pubB64.String())
@@ -271,40 +298,49 @@ func parsePuTTYPPK(data, passphrase []byte) (gossh.Signer, int, error) {
 	}
 	defer clear(privBlob)
 
-	switch encryption {
-	case "", "none":
-		// Unencrypted PPK: optionally verify MAC if present
-	case "aes256-cbc":
-		if len(passphrase) == 0 {
-			return nil, 0, ErrEncryptedKeyNeedsPass
+	var macKey []byte
+	defer func() { clear(macKey) }()
+	if ppkVer == 2 {
+		hash := sha1.New()
+		_, _ = hash.Write([]byte("putty-private-key-file-mac-key"))
+		if encryption == "aes256-cbc" {
+			_, _ = hash.Write(passphrase)
 		}
+		macKey = hash.Sum(nil)
+	}
+	switch encryption {
+	case "none":
+	case "aes256-cbc":
 		if len(privBlob) == 0 || len(privBlob)%aes.BlockSize != 0 {
 			return nil, 0, errors.New("ppk: 加密私钥块长度不是 16 字节整数倍")
+		}
+		var salt []byte
+		if ppkVer == 3 {
+			salt, err = hex.DecodeString(saltHex)
+			if err != nil || len(salt) < 8 {
+				return nil, 0, errors.New("ppk: Argon2 盐值缺失或无效")
+			}
+			if !validPPKCost(argonMem, argonPasses, argonParallel) {
+				return nil, 0, errors.New("ppk: Argon2 参数无效或超出导入范围，请将密钥另存为 OpenSSH 格式")
+			}
+		}
+		if len(passphrase) == 0 {
+			return nil, 0, ErrEncryptedKeyNeedsPass
 		}
 
 		var aesKey [32]byte
 		var iv [16]byte
-		var macKey []byte
 		defer func() {
 			clear(aesKey[:])
 			clear(iv[:])
-			clear(macKey)
 		}()
 
 		if ppkVer == 2 {
 			aesKey = derivePPKv2AESKey(passphrase)
-			h := sha1.New()
-			h.Write([]byte("putty-private-key-file-mac-key"))
-			h.Write(passphrase)
-			macKey = h.Sum(nil)
 		} else {
-			salt, err := hex.DecodeString(saltHex)
-			if err != nil {
-				return nil, 0, fmt.Errorf("ppk argon2 salt: %w", err)
-			}
 			var derived []byte
 			switch strings.ToLower(kdfType) {
-			case "", "argon2id":
+			case "argon2id":
 				derived = argon2.IDKey(passphrase, salt, argonPasses, argonMem, argonParallel, 80)
 			case "argon2i":
 				derived = argon2.Key(passphrase, salt, argonPasses, argonMem, argonParallel, 80)
@@ -321,35 +357,13 @@ func parsePuTTYPPK(data, passphrase []byte) (gossh.Signer, int, error) {
 		if err != nil {
 			return nil, 0, err
 		}
-		decrypted := make([]byte, len(privBlob))
-		defer clear(decrypted)
-		cipher.NewCBCDecrypter(block, iv[:]).CryptBlocks(decrypted, privBlob)
-
-		if privMACHex != "" {
-			wantMAC, err := hex.DecodeString(privMACHex)
-			if err != nil {
-				return nil, 0, ErrInvalidKeyPassphrase
-			}
-			macData := buildPPKMACInput(ppkVer, keyType, encryption, comment, pubBlob, decrypted)
-			var gotMAC []byte
-			if ppkVer == 2 {
-				m := hmac.New(sha1.New, macKey)
-				m.Write(macData)
-				gotMAC = m.Sum(nil)
-			} else {
-				m := hmac.New(sha256.New, macKey)
-				m.Write(macData)
-				gotMAC = m.Sum(nil)
-			}
-			clear(macData)
-			if !hmac.Equal(gotMAC, wantMAC) {
-				return nil, 0, ErrInvalidKeyPassphrase
-			}
-		}
-		privBlob = append(privBlob[:0], decrypted...)
+		cipher.NewCBCDecrypter(block, iv[:]).CryptBlocks(privBlob, privBlob)
 
 	default:
 		return nil, 0, fmt.Errorf("ppk: 不支持的加密算法 %s", encryption)
+	}
+	if !verifyPPKMAC(macHash, macKey, wantMAC, buildPPKMACInput(ppkVer, keyType, encryption, comment, pubBlob, privBlob)) {
+		return nil, 0, ErrInvalidKeyPassphrase
 	}
 
 	switch keyType {
@@ -390,15 +404,18 @@ func parsePuTTYPPK(data, passphrase []byte) (gossh.Signer, int, error) {
 		if !ok {
 			return nil, 0, errors.New("ppk: ecdsa 私钥标量读取失败")
 		}
-		ecPriv := &ecdsa.PrivateKey{
-			PublicKey: *ecPub,
-			D:         new(big.Int).SetBytes(dBytes),
+		d := new(big.Int).SetBytes(dBytes)
+		bits := ecPub.Curve.Params().BitSize
+		if d.Sign() == 0 || d.BitLen() > bits {
+			return nil, 0, errors.New("ppk: ECDSA 私钥标量无效")
+		}
+		raw := d.FillBytes(make([]byte, (bits+7)/8))
+		defer clear(raw)
+		ecPriv, err := ecdsa.ParseRawPrivateKey(ecPub.Curve, raw)
+		if err != nil || !ecPriv.PublicKey.Equal(ecPub) {
+			return nil, 0, errors.New("ppk: ECDSA 公钥和私钥不匹配")
 		}
 		s, err := gossh.NewSignerFromKey(ecPriv)
-		bits := 256
-		if keyType == "ecdsa-sha2-nistp384" {
-			bits = 384
-		}
 		return s, bits, err
 
 	case "ssh-rsa":
@@ -433,6 +450,9 @@ func parsePuTTYPPK(data, passphrase []byte) (gossh.Signer, int, error) {
 			D:         new(big.Int).SetBytes(dBytes),
 			Primes:    []*big.Int{new(big.Int).SetBytes(pBytes), new(big.Int).SetBytes(qBytes)},
 		}
+		if err := rsaPriv.Validate(); err != nil {
+			return nil, 0, fmt.Errorf("ppk: RSA 密钥无效: %w", err)
+		}
 		rsaPriv.Precompute()
 		s, err := gossh.NewSignerFromKey(rsaPriv)
 		return s, n.BitLen(), err
@@ -440,6 +460,20 @@ func parsePuTTYPPK(data, passphrase []byte) (gossh.Signer, int, error) {
 	default:
 		return nil, 0, fmt.Errorf("ppk: 暂不支持密钥类型 %s", keyType)
 	}
+}
+
+func validPPKCost(memory, passes uint32, parallel uint8) bool {
+	// PuTTY's customary 8 MiB profiles fit here; cap individual allocations
+	// and total work before running Argon2 on an imported file.
+	return parallel > 0 && parallel <= 16 && passes > 0 && memory >= 8*uint32(parallel) &&
+		memory <= 256*1024 && uint64(memory)*uint64(passes) <= 2*1024*1024
+}
+
+func verifyPPKMAC(newHash func() hash.Hash, key, want, input []byte) bool {
+	defer clear(input)
+	m := hmac.New(newHash, key)
+	_, _ = m.Write(input)
+	return hmac.Equal(m.Sum(nil), want)
 }
 
 func derivePPKv2AESKey(passphrase []byte) [32]byte {
