@@ -225,7 +225,9 @@ func (s *Store) migrate(ctx context.Context) error {
 
 	// Backup existing non-empty database file before running any incremental schema upgrade
 	if st, err := os.Stat(s.path); err == nil && st.Size() > 0 && curVer > 0 {
-		_ = copyFile(s.path, fmt.Sprintf("%s.bak.v%d", s.path, curVer))
+		if err := copyFile(s.path, fmt.Sprintf("%s.bak.v%d", s.path, curVer)); err != nil {
+			return fmt.Errorf("保存数据库升级前备份失败: %w", err)
+		}
 	}
 
 	now := time.Now().UnixMilli()
@@ -348,8 +350,10 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	defer out.Close()
-	_, err = io.Copy(out, in)
-	return err
+	if _, err = io.Copy(out, in); err != nil {
+		return err
+	}
+	return out.Sync()
 }
 
 func asString(v any) string {

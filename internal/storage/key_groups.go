@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"mewossh/internal/core"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 func (s *Store) ListSSHKeyGroups(ctx context.Context) ([]core.SSHKeyGroup, error) {
@@ -22,15 +24,26 @@ func (s *Store) ListSSHKeyGroups(ctx context.Context) ([]core.SSHKeyGroup, error
 }
 
 func (s *Store) SaveSSHKeyGroup(ctx context.Context, group core.SSHKeyGroup) (core.SSHKeyGroup, error) {
+	group, stmt, err := keyGroupStatement(group)
+	if err != nil {
+		return group, err
+	}
+	_, err = s.db.Execute(ctx, stmt.SQL, stmt.Args...)
+	return group, err
+}
+
+func keyGroupStatement(group core.SSHKeyGroup) (core.SSHKeyGroup, sqlite.Statement, error) {
 	group.Name = strings.TrimSpace(group.Name)
 	if group.Name == "" {
-		return group, errors.New("请输入分组名称")
+		return group, sqlite.Statement{}, errors.New("请输入分组名称")
 	}
 	if group.ID == "" {
 		group.ID = NewID("keygrp")
 	}
-	_, err := s.db.Execute(ctx, `INSERT INTO ssh_key_groups (id, name) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name`, group.ID, group.Name)
-	return group, err
+	return group, sqlite.Statement{
+		SQL:  `INSERT INTO ssh_key_groups (id, name) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name`,
+		Args: []any{group.ID, group.Name},
+	}, nil
 }
 
 // DeleteSSHKeyGroup leaves its keys, vault secrets and host references intact.

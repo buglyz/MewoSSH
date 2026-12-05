@@ -36,7 +36,7 @@ func TestEnvelopeVaultDeviceAndMasterPassword(t *testing.T) {
 	}
 
 	// Switch to Argon2id Master Password WITHOUT re-encrypting sec-001
-	pwMeta, err := v.SwitchToMasterPassword("Correct-Horse-Battery-99!", dir)
+	pwMeta, err := v.SwitchToMasterPassword("Correct-Horse-Battery-99!", dir, 0, func(Meta) error { return nil })
 	if err != nil {
 		t.Fatalf("SwitchToMasterPassword failed: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestVaultIdleTimeoutAndExponentialBackoff(t *testing.T) {
 	if _, err := v.InitDeviceMode(dir); err != nil {
 		t.Fatal(err)
 	}
-	meta, err := v.SwitchToMasterPassword("Master-Key-99!", dir)
+	meta, err := v.SwitchToMasterPassword("Master-Key-99!", dir, 0, func(Meta) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,11 +95,11 @@ func TestVaultIdleTimeoutAndExponentialBackoff(t *testing.T) {
 
 	// Idle auto-lock triggers after 5m
 	now = now.Add(4 * time.Minute)
-	if v.CheckIdleTimeout(5 * time.Minute) || v.IsLocked() {
+	if v.CheckIdleTimeout(5*time.Minute) || v.IsLocked() {
 		t.Fatalf("should not lock before idle timeout")
 	}
 	now = now.Add(2 * time.Minute)
-	if !v.CheckIdleTimeout(5 * time.Minute) || !v.IsLocked() {
+	if !v.CheckIdleTimeout(5*time.Minute) || !v.IsLocked() {
 		t.Fatalf("expected Vault to auto-lock after exceeding idle timeout")
 	}
 
@@ -107,7 +107,7 @@ func TestVaultIdleTimeoutAndExponentialBackoff(t *testing.T) {
 	metaFast, err := func() (Meta, error) {
 		v2 := New()
 		_, _ = v2.InitDeviceMode(t.TempDir())
-		return v2.SwitchToMasterPassword("Master-Key-99!", t.TempDir())
+		return v2.SwitchToMasterPassword("Master-Key-99!", t.TempDir(), 0, func(Meta) error { return nil })
 	}()
 	if err != nil {
 		t.Fatal(err)

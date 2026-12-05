@@ -1168,32 +1168,15 @@ func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette) {
 					})
 					ui.Text(u, "保险箱已锁定").FontSize(15).FontWeight(600).TextColor(p.TextPrimary)
 				})
-				renderFormInputRow(u, p, "vault-unlock-pw", "主密码", "输入主密码解锁...", &c.VaultPassInput, false)
+				if c.VaultCfg.Mode == vault.ModeMasterPassword {
+					renderVaultPasswordInput(u, p, "vault-unlock-pw", "主密码", &c.VaultPassInput)
+				}
 				if c.VaultErrorMsg != "" {
 					ui.Text(u, c.VaultErrorMsg).FontSize(11.5).TextColor(p.Vermilion)
 				}
 				ui.Row(u).Gap(8).Justify(ui.End).Children(func() {
-					unBtn := applyPressMicro(ui.ButtonBase(u.Key("vault-do-unlock")).Height(33).Padding(0, 16).Gap(6).Radius(8).
-						Background(p.InvertBg).AlignItems(ui.Center))
-					unBtn.Children(func() {
-						ui.Icon(u, theme.IconUnlock).FontSize(13).TextColor(p.InvertFg)
-						ui.Text(u, "解锁").FontSize(12).FontWeight(600).TextColor(p.InvertFg)
-					})
-					if unBtn.Clicked() {
-						var err error
-						if c.VaultCfg.Mode == vault.ModeDeviceSilent {
-							err = c.Vault.UnlockWithDevice(c.VaultCfg, c.DataDir)
-						} else {
-							err = c.Vault.UnlockWithPassword(c.VaultCfg, c.VaultPassInput)
-						}
-						if err != nil {
-							c.VaultErrorMsg = err.Error()
-						} else {
-							c.VaultPassInput = ""
-							c.VaultErrorMsg = ""
-							c.PushToast(ToastSuccess, "保险箱已解锁")
-							c.RefreshTrayMenu()
-						}
+					if assetAction(u, p, "vault-do-unlock", "解锁", true, false, c.VaultBusy).Clicked() {
+						c.unlockVault()
 					}
 				})
 			})
@@ -1215,7 +1198,7 @@ func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette) {
 				ui.Spacer(u)
 
 				lockBtn := applyPressMicro(ui.ButtonBase(u.Key("vault-lock-now")).Height(32).Padding(0, 12).Gap(6).Radius(7).
-					Border(1, p.BorderStrong).AlignItems(ui.Center))
+					Border(1, p.BorderStrong).AlignItems(ui.Center).Disabled(c.VaultBusy))
 				if lockBtn.Hovered() {
 					lockBtn.Background(p.Hover)
 				}
@@ -1415,17 +1398,9 @@ func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette) {
 					ui.Column(u).Padding(20, 22).Gap(14).Radius(11).Background(p.SubSheet).MaxWidth(540).Transition(theme.TransSurface()).Children(func() {
 						if c.VaultCfg.Mode == vault.ModeDeviceSilent {
 							renderQuietKeyVal(u, p, "保护模式", "系统级静默加密 (DPAPI)")
-							renderFormInputRow(u, p, "set-master-pw", "设置主密码", "输入新主密码...", &c.VaultNewPassInput, false)
-							btn := applyPressMicro(ui.ButtonBase(u.Key("apply-master-pw")).Height(32).Padding(0, 15).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
-							btn.Children(func() { ui.Text(u, "启用主密码").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
-							if btn.Clicked() && strings.TrimSpace(c.VaultNewPassInput) != "" {
-								if meta, err := c.Vault.SwitchToMasterPassword(c.VaultNewPassInput, c.DataDir); err == nil {
-									meta.LockTimeoutSec = c.VaultCfg.LockTimeoutSec
-									_ = c.Store.SaveVaultMeta(context.Background(), meta)
-									c.VaultCfg = meta
-									c.VaultNewPassInput = ""
-									c.PushToast(ToastSuccess, "已启用主密码保护")
-								}
+							renderVaultPasswordInput(u, p, "set-master-pw", "设置主密码", &c.VaultNewPassInput)
+							if assetAction(u, p, "apply-master-pw", "启用主密码", true, false, c.VaultBusy).Clicked() {
+								c.switchVaultMode(vault.ModeMasterPassword)
 							}
 						} else {
 							renderQuietKeyVal(u, p, "保护模式", "主密码保护 (Argon2id)")
@@ -1440,19 +1415,15 @@ func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette) {
 									}
 								}
 								renderSegmentedPills(u, p, "vault-idle-sec", labels, tIdx, func(idx int) {
-									c.VaultCfg.LockTimeoutSec = secs[idx]
-									_ = c.Store.SaveVaultMeta(context.Background(), c.VaultCfg)
+									c.saveVaultIdleTimeout(secs[idx])
 								})
 							})
-							btn := applyPressMicro(ui.ButtonBase(u.Key("revert-device-kek")).Height(32).Padding(0, 15).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
-							btn.Children(func() { ui.Text(u, "恢复静默加密").FontSize(12).TextColor(p.TextPrimary) })
-							if btn.Clicked() {
-								if meta, err := c.Vault.SwitchToDeviceMode(c.DataDir); err == nil {
-									_ = c.Store.SaveVaultMeta(context.Background(), meta)
-									c.VaultCfg = meta
-									c.PushToast(ToastSuccess, "已切换为系统静默加密")
-								}
+							if assetAction(u, p, "revert-device-kek", "恢复静默加密", true, false, c.VaultBusy).Clicked() {
+								c.switchVaultMode(vault.ModeDeviceSilent)
 							}
+						}
+						if c.VaultErrorMsg != "" {
+							ui.Text(u, c.VaultErrorMsg).FontSize(11.5).TextColor(p.Vermilion)
 						}
 					})
 				}

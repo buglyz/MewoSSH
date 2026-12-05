@@ -12,7 +12,6 @@ import (
 	"io"
 	"time"
 
-	"mewossh/internal/core"
 	"mewossh/internal/storage"
 	"mewossh/internal/vault"
 
@@ -33,17 +32,9 @@ const (
 )
 
 type BundlePayload struct {
-	ExportedAt   int64                           `json:"exported_at"`
-	AppVersion   string                          `json:"app_version"`
-	Folders      []core.Folder                   `json:"folders"`
-	Connections  []core.Connection               `json:"connections"`
-	SSHKeyGroups []core.SSHKeyGroup              `json:"ssh_key_groups"`
-	SSHKeys      []core.SSHKeyRecord             `json:"ssh_keys"`
-	KnownHosts   []core.KnownHostRecord          `json:"known_hosts"`
-	PortForwards []core.PortForwardRule          `json:"port_forwards"`
-	Proxies      []core.ProxyConfig              `json:"proxies"`
-	Snippets     []core.Snippet                  `json:"snippets"`
-	Secrets      []storage.DecryptedSecretRecord `json:"secrets"`
+	ExportedAt int64  `json:"exported_at"`
+	AppVersion string `json:"app_version"`
+	storage.BackupAssets
 }
 
 type ImportStats struct {
@@ -108,17 +99,12 @@ func ExportBundle(ctx context.Context, st *storage.Store, v *vault.EnvelopeVault
 	}()
 
 	payload := BundlePayload{
-		ExportedAt:   time.Now().UnixMilli(),
-		AppVersion:   "1.0.0",
-		Folders:      folders,
-		Connections:  conns,
-		SSHKeyGroups: keyGroups,
-		SSHKeys:      keys,
-		KnownHosts:   khs,
-		PortForwards: fwds,
-		Proxies:      prxs,
-		Snippets:     snips,
-		Secrets:      secs,
+		ExportedAt: time.Now().UnixMilli(),
+		AppVersion: "1.0.0",
+		BackupAssets: storage.BackupAssets{
+			Folders: folders, Connections: conns, SSHKeyGroups: keyGroups, SSHKeys: keys,
+			KnownHosts: khs, PortForwards: fwds, Proxies: prxs, Snippets: snips, Secrets: secs,
+		},
 	}
 
 	rawJSON, err := json.Marshal(payload)
@@ -200,67 +186,12 @@ func ImportBundle(ctx context.Context, st *storage.Store, v *vault.EnvelopeVault
 		}
 	}()
 
-	for _, sec := range payload.Secrets {
-		if _, err := st.PutSecret(ctx, v, sec.ID, sec.Kind, sec.Plaintext); err != nil {
-			return ImportStats{}, err
-		}
+	if err := st.RestoreBackup(ctx, v, payload.BackupAssets); err != nil {
+		return ImportStats{}, err
 	}
-
-	var stats ImportStats
-	for _, f := range payload.Folders {
-		if _, err := st.SaveFolder(ctx, f); err == nil {
-			stats.Folders++
-		}
-	}
-	for _, g := range payload.SSHKeyGroups {
-		if _, err := st.SaveSSHKeyGroup(ctx, g); err != nil {
-			return stats, fmt.Errorf("恢复密钥分组: %w", err)
-		}
-		stats.SSHKeyGroups++
-	}
-	// Backups created before groups have no group field. Preserve the local
-	// assignment when one of those backups refreshes an existing key.
-	var priorKeyGroups map[string]string
-	if payload.SSHKeyGroups == nil && len(payload.SSHKeys) > 0 {
-		existingKeys, err := st.ListSSHKeys(ctx)
-		if err != nil {
-			return stats, err
-		}
-		priorKeyGroups = make(map[string]string, len(existingKeys))
-		for _, key := range existingKeys {
-			priorKeyGroups[key.ID] = key.GroupID
-		}
-	}
-	for _, k := range payload.SSHKeys {
-		if priorKeyGroups != nil {
-			k.GroupID = priorKeyGroups[k.ID]
-		}
-		if _, err := st.SaveSSHKey(ctx, k); err == nil {
-			stats.SSHKeys++
-		}
-	}
-	for _, kh := range payload.KnownHosts {
-		_ = st.UpsertKnownHost(ctx, kh)
-	}
-	for _, p := range payload.Proxies {
-		if _, err := st.SaveProxy(ctx, p); err == nil {
-			stats.Proxies++
-		}
-	}
-	for _, c := range payload.Connections {
-		if _, err := st.SaveConnection(ctx, c); err == nil {
-			stats.Connections++
-		}
-	}
-	for _, pf := range payload.PortForwards {
-		if _, err := st.SavePortForward(ctx, pf); err == nil {
-			stats.PortForwards++
-		}
-	}
-	for _, sn := range payload.Snippets {
-		if _, err := st.SaveSnippet(ctx, sn); err == nil {
-			stats.Snippets++
-		}
-	}
-	return stats, nil
+	return ImportStats{
+		Folders: len(payload.Folders), SSHKeyGroups: len(payload.SSHKeyGroups), SSHKeys: len(payload.SSHKeys),
+		Proxies: len(payload.Proxies), Connections: len(payload.Connections),
+		PortForwards: len(payload.PortForwards), Snippets: len(payload.Snippets),
+	}, nil
 }

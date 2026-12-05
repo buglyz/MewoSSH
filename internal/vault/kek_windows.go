@@ -80,16 +80,24 @@ func deviceKEKPath(dir string) string {
 	return filepath.Join(dir, "device.kek.dpapi")
 }
 
-func loadOrCreateDeviceKEK(dir string) ([]byte, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+func loadDeviceKEK(dir string) ([]byte, error) {
+	enc, err := os.ReadFile(deviceKEKPath(dir))
+	if err != nil {
 		return nil, err
 	}
-	p := deviceKEKPath(dir)
-	if enc, err := os.ReadFile(p); err == nil && len(enc) > 0 {
-		kek, err := dpapiUnprotect(enc)
-		if err == nil && len(kek) == 32 {
-			return kek, nil
-		}
+	kek, err := dpapiUnprotect(enc)
+	if err != nil {
+		return nil, err
+	}
+	return checkedDeviceKEK(kek)
+}
+
+func loadOrCreateDeviceKEK(dir string) ([]byte, error) {
+	if kek, err := loadDeviceKEK(dir); !os.IsNotExist(err) {
+		return kek, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
 	}
 
 	kek := make([]byte, 32)
@@ -101,8 +109,11 @@ func loadOrCreateDeviceKEK(dir string) ([]byte, error) {
 		clear(kek)
 		return nil, err
 	}
-	if err := os.WriteFile(p, enc, 0o600); err != nil {
+	if err := saveNewDeviceKEK(deviceKEKPath(dir), enc); err != nil {
 		clear(kek)
+		if os.IsExist(err) {
+			return loadDeviceKEK(dir)
+		}
 		return nil, err
 	}
 	return kek, nil

@@ -366,6 +366,7 @@ type Controller struct {
 	VaultPassInput    string
 	VaultNewPassInput string
 	VaultErrorMsg     string
+	VaultBusy         bool
 
 	CmdPaletteOpen   bool
 	CmdPaletteQuery  string
@@ -505,7 +506,9 @@ func NewController(ctx context.Context, dataDir string) (*Controller, error) {
 			return nil, err
 		}
 	} else if vMeta.Mode == vault.ModeDeviceSilent {
-		_ = c.Vault.UnlockWithDevice(vMeta, dataDir)
+		if err := c.Vault.UnlockWithDevice(vMeta, dataDir); err != nil {
+			c.VaultErrorMsg = vault.SanitizeLogText(err.Error())
+		}
 	}
 	c.VaultCfg = vMeta
 

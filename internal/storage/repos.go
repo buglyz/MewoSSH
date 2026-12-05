@@ -13,7 +13,10 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
-var ErrNotFound = errors.New("storage: 记录不存在")
+var (
+	ErrNotFound = errors.New("storage: 记录不存在")
+	ErrKeyInUse = errors.New("密钥仍被主机引用")
+)
 
 type DecryptedSecretRecord struct {
 	ID        string          `json:"id"`
@@ -146,6 +149,12 @@ func (s *Store) ListFolders(ctx context.Context) ([]core.Folder, error) {
 }
 
 func (s *Store) SaveFolder(ctx context.Context, f core.Folder) (core.Folder, error) {
+	f, stmt := folderStatement(f)
+	_, err := s.db.Execute(ctx, stmt.SQL, stmt.Args...)
+	return f, err
+}
+
+func folderStatement(f core.Folder) (core.Folder, sqlite.Statement) {
 	now := time.Now().UnixMilli()
 	if f.ID == "" {
 		f.ID = NewID("fld")
@@ -153,12 +162,11 @@ func (s *Store) SaveFolder(ctx context.Context, f core.Folder) (core.Folder, err
 	if f.CreatedAt == 0 {
 		f.CreatedAt = now
 	}
-	_, err := s.db.Execute(ctx, `
+	return f, sqlite.Statement{SQL: `
 		INSERT INTO folders (id, parent_id, name, sort_order, created_at)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET parent_id=excluded.parent_id, name=excluded.name, sort_order=excluded.sort_order
-	`, f.ID, f.ParentID, f.Name, int64(f.SortOrder), f.CreatedAt)
-	return f, err
+	`, Args: []any{f.ID, f.ParentID, f.Name, int64(f.SortOrder), f.CreatedAt}}
 }
 
 func (s *Store) DeleteFolder(ctx context.Context, id string) error {
@@ -219,6 +227,15 @@ func (s *Store) ListConnections(ctx context.Context) ([]core.Connection, error) 
 }
 
 func (s *Store) SaveConnection(ctx context.Context, c core.Connection) (core.Connection, error) {
+	if c.ID == "" && c.KeepAliveSec == 0 {
+		c.KeepAliveSec = 15
+	}
+	c, stmt := connectionStatement(c)
+	_, err := s.db.Execute(ctx, stmt.SQL, stmt.Args...)
+	return c, err
+}
+
+func connectionStatement(c core.Connection) (core.Connection, sqlite.Statement) {
 	if c.ID == "" {
 		c.ID = NewID("conn")
 	}
@@ -227,9 +244,6 @@ func (s *Store) SaveConnection(ctx context.Context, c core.Connection) (core.Con
 	}
 	if c.Port <= 0 {
 		c.Port = 22
-	}
-	if c.KeepAliveSec <= 0 {
-		c.KeepAliveSec = 15
 	}
 	c.UpdatedAt = time.Now().UnixMilli()
 	jumpJSON, _ := json.Marshal(c.JumpChain)
@@ -241,7 +255,7 @@ func (s *Store) SaveConnection(ctx context.Context, c core.Connection) (core.Con
 		tagsJSON = []byte("[]")
 	}
 
-	_, err := s.db.Execute(ctx, `
+	stmt := sqlite.Statement{SQL: `
 		INSERT INTO connections (
 			id, folder_id, group_name, name, host, port, username, auth_type, credential_secret_id, key_id,
 			totp_secret_id, totp_prompt_hint, jump_chain_json, proxy_id, tags_json, favorite, sort_order,
@@ -272,17 +286,18 @@ func (s *Store) SaveConnection(ctx context.Context, c core.Connection) (core.Con
 			last_connected_at=excluded.last_connected_at,
 			updated_at=excluded.updated_at,
 			deleted_at=0
-	`,
+	`, Args: []any{
 		c.ID, c.FolderID, c.GroupName, c.Name, c.Host, int64(c.Port), c.Username, string(c.AuthType),
 		c.CredentialSecretID, c.KeyID, c.TOTPSecretID, c.TOTPPromptHint, string(jumpJSON),
 		c.ProxyID, string(tagsJSON), boolToInt(c.Favorite), int64(c.SortOrder),
 		c.InitialDir, int64(c.KeepAliveSec), boolToInt(c.AllowLegacyCrypto),
 		boolToInt(c.MonitorEnabled), boolToInt(c.AllowMCP), c.LastConnectedAt, c.UpdatedAt,
-	)
-	return c, err
+	}}
+	return c, stmt
 }
 
-// UpsertImportedConnection deduplicates re-imported ~/.ssh/config hosts by alias or user@host:port.
+// UpsertImportedConnection updates imported aliases and deduplicates matching
+// endpoints. A new endpoint never inherits this machine's saved credentials.
 func (s *Store) UpsertImportedConnection(ctx context.Context, c core.Connection) (core.Connection, bool, error) {
 	existing, err := s.ListConnections(ctx)
 	if err != nil {
@@ -292,27 +307,43 @@ func (s *Store) UpsertImportedConnection(ctx context.Context, c core.Connection)
 	if port <= 0 {
 		port = 22
 	}
+	var best core.Connection
+	rank := 0
 	for _, ex := range existing {
 		sameAlias := strings.EqualFold(strings.TrimSpace(ex.Name), strings.TrimSpace(c.Name))
-		sameTarget := strings.EqualFold(ex.Host, c.Host) && ex.Port == port && ex.Username == c.Username
-		if sameAlias || sameTarget {
-			c.ID = ex.ID
-			c.FolderID = ex.FolderID
-			c.Favorite = ex.Favorite
-			c.Tags = ex.Tags
-			if c.CredentialSecretID == "" {
-				c.CredentialSecretID = ex.CredentialSecretID
-			}
-			if c.KeyID == "" {
-				c.KeyID = ex.KeyID
+		sameHostUser := strings.EqualFold(ex.Host, c.Host) && ex.Username == c.Username
+		sameTarget := sameHostUser && ex.Port == port
+		switch {
+		case sameTarget && sameAlias:
+			best, rank = ex, 3
+		case sameTarget && rank < 2:
+			best, rank = ex, 2
+		case sameAlias && rank < 1 && (sameHostUser || ex.GroupName == "SSH Config"):
+			best, rank = ex, 1
+		}
+		if rank == 3 {
+			break
+		}
+	}
+	if rank != 0 {
+		c.ID, c.FolderID, c.GroupName = best.ID, best.FolderID, best.GroupName
+		c.Favorite, c.Tags, c.SortOrder = best.Favorite, best.Tags, best.SortOrder
+		c.InitialDir, c.KeepAliveSec = best.InitialDir, best.KeepAliveSec
+		c.MonitorEnabled, c.AllowMCP = best.MonitorEnabled, best.AllowMCP
+		if c.ProxyID == "" {
+			c.ProxyID = best.ProxyID
+		}
+		if rank >= 2 {
+			c.LastConnectedAt, c.AllowLegacyCrypto = best.LastConnectedAt, best.AllowLegacyCrypto
+			if c.CredentialSecretID == "" && c.KeyID == "" {
+				c.AuthType, c.CredentialSecretID, c.KeyID = best.AuthType, best.CredentialSecretID, best.KeyID
 			}
 			if c.TOTPSecretID == "" {
-				c.TOTPSecretID = ex.TOTPSecretID
+				c.TOTPSecretID, c.TOTPPromptHint = best.TOTPSecretID, best.TOTPPromptHint
 			}
-			c.LastConnectedAt = ex.LastConnectedAt
-			saved, sErr := s.SaveConnection(ctx, c)
-			return saved, false, sErr
 		}
+		saved, err := s.SaveConnection(ctx, c)
+		return saved, false, err
 	}
 	saved, sErr := s.SaveConnection(ctx, c)
 	return saved, true, sErr
@@ -360,7 +391,7 @@ func (s *Store) ListSSHKeys(ctx context.Context) ([]core.SSHKeyRecord, error) {
 }
 
 func (s *Store) SaveSSHKey(ctx context.Context, k core.SSHKeyRecord) (core.SSHKeyRecord, error) {
-	k, stmt := sshKeyStatement(k)
+	k, stmt := sshKeyStatement(k, false)
 	_, err := s.db.Execute(ctx, stmt.SQL, stmt.Args...)
 	return k, err
 }
@@ -381,12 +412,12 @@ func (s *Store) CreateSSHKey(ctx context.Context, v *vault.EnvelopeVault, k core
 		}
 		stmts = append(stmts, pass)
 	}
-	k, stmt := sshKeyStatement(k)
+	k, stmt := sshKeyStatement(k, false)
 	_, err = s.db.Transaction(ctx, append(stmts, stmt))
 	return k, err
 }
 
-func sshKeyStatement(k core.SSHKeyRecord) (core.SSHKeyRecord, sqlite.Statement) {
+func sshKeyStatement(k core.SSHKeyRecord, legacyWithoutGroup bool) (core.SSHKeyRecord, sqlite.Statement) {
 	now := time.Now().UnixMilli()
 	if k.ID == "" {
 		k.ID = NewID("key")
@@ -395,16 +426,33 @@ func sshKeyStatement(k core.SSHKeyRecord) (core.SSHKeyRecord, sqlite.Statement) 
 		k.CreatedAt = now
 	}
 	k.UpdatedAt = now
+	groupUpdate := "group_id=excluded.group_id, "
+	if legacyWithoutGroup {
+		k.GroupID, groupUpdate = "", ""
+	}
 	return k, sqlite.Statement{SQL: `
 		INSERT INTO ssh_keys (id, name, algorithm, bits, fingerprint_sha256, public_key, private_key_secret_id, passphrase_secret_id, created_at, updated_at, group_id, deleted_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), 0)
-		ON CONFLICT(id) DO UPDATE SET name=excluded.name, passphrase_secret_id=excluded.passphrase_secret_id, updated_at=excluded.updated_at, group_id=excluded.group_id, deleted_at=0
+		ON CONFLICT(id) DO UPDATE SET
+			name=excluded.name, algorithm=excluded.algorithm, bits=excluded.bits, fingerprint_sha256=excluded.fingerprint_sha256,
+			public_key=excluded.public_key, private_key_secret_id=excluded.private_key_secret_id,
+			passphrase_secret_id=excluded.passphrase_secret_id, updated_at=excluded.updated_at, ` + groupUpdate + `deleted_at=0
 	`, Args: []any{k.ID, k.Name, k.Algorithm, int64(k.Bits), k.FingerprintSHA256, k.PublicKey, k.PrivateKeySecretID, k.PassphraseSecretID, k.CreatedAt, k.UpdatedAt, k.GroupID}}
 }
 
 func (s *Store) DeleteSSHKey(ctx context.Context, id string) error {
 	now := time.Now().UnixMilli()
-	_, err := s.db.Execute(ctx, `UPDATE ssh_keys SET deleted_at = ?, updated_at = ? WHERE id = ?`, now, now, id)
+	res, err := s.db.Execute(ctx, `
+		UPDATE ssh_keys SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = 0
+			AND NOT EXISTS (SELECT 1 FROM connections WHERE deleted_at = 0 AND key_id = ?)
+	`, now, now, id, id)
+	if err != nil || res.Changes > 0 {
+		return err
+	}
+	refs, err := s.CountKeyReferences(ctx, id)
+	if err == nil && len(refs) > 0 {
+		return ErrKeyInUse
+	}
 	return err
 }
 
@@ -464,12 +512,18 @@ func (s *Store) ListKnownHosts(ctx context.Context) ([]core.KnownHostRecord, err
 }
 
 func (s *Store) UpsertKnownHost(ctx context.Context, kh core.KnownHostRecord) error {
+	stmt := knownHostStatement(kh)
+	_, err := s.db.Execute(ctx, stmt.SQL, stmt.Args...)
+	return err
+}
+
+func knownHostStatement(kh core.KnownHostRecord) sqlite.Statement {
 	now := time.Now().UnixMilli()
 	if kh.FirstSeenAt == 0 {
 		kh.FirstSeenAt = now
 	}
 	kh.UpdatedAt = now
-	_, err := s.db.Execute(ctx, `
+	return sqlite.Statement{SQL: `
 		INSERT INTO known_hosts (host_port, key_type, fingerprint_sha256, public_key_base64, first_seen_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(host_port) DO UPDATE SET
@@ -477,8 +531,7 @@ func (s *Store) UpsertKnownHost(ctx context.Context, kh core.KnownHostRecord) er
 			fingerprint_sha256=excluded.fingerprint_sha256,
 			public_key_base64=excluded.public_key_base64,
 			updated_at=excluded.updated_at
-	`, kh.HostPort, kh.KeyType, kh.FingerprintSHA256, kh.PublicKeyBase64, kh.FirstSeenAt, kh.UpdatedAt)
-	return err
+	`, Args: []any{kh.HostPort, kh.KeyType, kh.FingerprintSHA256, kh.PublicKeyBase64, kh.FirstSeenAt, kh.UpdatedAt}}
 }
 
 func (s *Store) DeleteKnownHost(ctx context.Context, hostPort string) error {
@@ -516,6 +569,12 @@ func (s *Store) ListPortForwards(ctx context.Context) ([]core.PortForwardRule, e
 }
 
 func (s *Store) SavePortForward(ctx context.Context, pf core.PortForwardRule) (core.PortForwardRule, error) {
+	pf, stmt := portForwardStatement(pf)
+	_, err := s.db.Execute(ctx, stmt.SQL, stmt.Args...)
+	return pf, err
+}
+
+func portForwardStatement(pf core.PortForwardRule) (core.PortForwardRule, sqlite.Statement) {
 	if pf.ID == "" {
 		pf.ID = NewID("tun")
 	}
@@ -523,7 +582,7 @@ func (s *Store) SavePortForward(ctx context.Context, pf core.PortForwardRule) (c
 		pf.BindAddr = "127.0.0.1"
 	}
 	pf.UpdatedAt = time.Now().UnixMilli()
-	_, err := s.db.Execute(ctx, `
+	return pf, sqlite.Statement{SQL: `
 		INSERT INTO port_forwards (id, connection_id, name, kind, bind_addr, bind_port, target_host, target_port, auto_start, standalone, updated_at, deleted_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
 		ON CONFLICT(id) DO UPDATE SET
@@ -531,8 +590,7 @@ func (s *Store) SavePortForward(ctx context.Context, pf core.PortForwardRule) (c
 			bind_addr=excluded.bind_addr, bind_port=excluded.bind_port,
 			target_host=excluded.target_host, target_port=excluded.target_port,
 			auto_start=excluded.auto_start, standalone=excluded.standalone, updated_at=excluded.updated_at, deleted_at=0
-	`, pf.ID, pf.ConnectionID, pf.Name, pf.Kind, pf.BindAddr, int64(pf.BindPort), pf.TargetHost, int64(pf.TargetPort), boolToInt(pf.AutoStart), boolToInt(pf.Standalone), pf.UpdatedAt)
-	return pf, err
+	`, Args: []any{pf.ID, pf.ConnectionID, pf.Name, pf.Kind, pf.BindAddr, int64(pf.BindPort), pf.TargetHost, int64(pf.TargetPort), boolToInt(pf.AutoStart), boolToInt(pf.Standalone), pf.UpdatedAt}}
 }
 
 func (s *Store) DeletePortForward(ctx context.Context, id string) error {
@@ -563,16 +621,22 @@ func (s *Store) ListProxies(ctx context.Context) ([]core.ProxyConfig, error) {
 }
 
 func (s *Store) SaveProxy(ctx context.Context, p core.ProxyConfig) (core.ProxyConfig, error) {
+	p, stmt := proxyStatement(p)
+	_, err := s.db.Execute(ctx, stmt.SQL, stmt.Args...)
+	return p, err
+}
+
+func proxyStatement(p core.ProxyConfig) (core.ProxyConfig, sqlite.Statement) {
 	if p.ID == "" {
 		p.ID = NewID("prx")
 	}
 	p.UpdatedAt = time.Now().UnixMilli()
-	_, err := s.db.Execute(ctx, `
+	stmt := sqlite.Statement{SQL: `
 		INSERT INTO proxies (id, name, protocol, host, port, username, password_secret_id, updated_at, deleted_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, protocol=excluded.protocol, host=excluded.host, port=excluded.port, username=excluded.username, password_secret_id=excluded.password_secret_id, updated_at=excluded.updated_at, deleted_at=0
-	`, p.ID, p.Name, p.Protocol, p.Host, int64(p.Port), p.Username, p.PasswordSecretID, p.UpdatedAt)
-	return p, err
+	`, Args: []any{p.ID, p.Name, p.Protocol, p.Host, int64(p.Port), p.Username, p.PasswordSecretID, p.UpdatedAt}}
+	return p, stmt
 }
 
 func (s *Store) DeleteProxy(ctx context.Context, id string) error {
@@ -603,16 +667,21 @@ func (s *Store) ListSnippets(ctx context.Context) ([]core.Snippet, error) {
 }
 
 func (s *Store) SaveSnippet(ctx context.Context, sn core.Snippet) (core.Snippet, error) {
+	sn, stmt := snippetStatement(sn)
+	_, err := s.db.Execute(ctx, stmt.SQL, stmt.Args...)
+	return sn, err
+}
+
+func snippetStatement(sn core.Snippet) (core.Snippet, sqlite.Statement) {
 	if sn.ID == "" {
 		sn.ID = NewID("snip")
 	}
 	sn.UpdatedAt = time.Now().UnixMilli()
-	_, err := s.db.Execute(ctx, `
+	return sn, sqlite.Statement{SQL: `
 		INSERT INTO snippets (id, category, title, template, require_confirm, auto_enter, sort_order, updated_at, deleted_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
 		ON CONFLICT(id) DO UPDATE SET category=excluded.category, title=excluded.title, template=excluded.template, require_confirm=excluded.require_confirm, auto_enter=excluded.auto_enter, sort_order=excluded.sort_order, updated_at=excluded.updated_at, deleted_at=0
-	`, sn.ID, sn.Category, sn.Title, sn.Template, boolToInt(sn.RequireConfirm), boolToInt(sn.AutoEnter), int64(sn.SortOrder), sn.UpdatedAt)
-	return sn, err
+	`, Args: []any{sn.ID, sn.Category, sn.Title, sn.Template, boolToInt(sn.RequireConfirm), boolToInt(sn.AutoEnter), int64(sn.SortOrder), sn.UpdatedAt}}
 }
 
 func (s *Store) DeleteSnippet(ctx context.Context, id string) error {

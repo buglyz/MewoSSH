@@ -156,7 +156,7 @@ func (v *EnvelopeVault) InitDeviceMode(deviceDir string) (Meta, error) {
 }
 
 func (v *EnvelopeVault) UnlockWithDevice(meta Meta, deviceDir string) error {
-	kek, err := loadOrCreateDeviceKEK(deviceDir)
+	kek, err := loadDeviceKEK(deviceDir)
 	if err != nil {
 		return err
 	}
@@ -177,9 +177,10 @@ func (v *EnvelopeVault) UnlockWithDevice(meta Meta, deviceDir string) error {
 	return nil
 }
 
-// SwitchToMasterPassword re-wraps the existing in-memory DEK with an Argon2id-derived KEK
-// so existing secret rows do NOT need to be re-encrypted, and removes the local device KEK.
-func (v *EnvelopeVault) SwitchToMasterPassword(passphrase, deviceDir string) (Meta, error) {
+// SwitchToMasterPassword commits the new DEK wrapping before retiring the old
+// device key. A nonempty returned Meta means the mode was committed, including
+// when device-key cleanup needs attention.
+func (v *EnvelopeVault) SwitchToMasterPassword(passphrase, deviceDir string, idleSec int, persist func(Meta) error) (Meta, error) {
 	if passphrase == "" {
 		return Meta{}, errors.New("主密码不能为空")
 	}
@@ -206,21 +207,28 @@ func (v *EnvelopeVault) SwitchToMasterPassword(passphrase, deviceDir string) (Me
 		return Meta{}, err
 	}
 
-	_ = removeDeviceKEK(deviceDir)
+	meta := Meta{
+		Mode:           ModeMasterPassword,
+		WrappedDEK:     wrapped,
+		DEKNonce:       nonce,
+		Argon2Salt:     salt,
+		Argon2Time:     tCost,
+		Argon2Memory:   mCost,
+		Argon2Threads:  pCost,
+		LockTimeoutSec: idleSec,
+	}
+	if err := persist(meta); err != nil {
+		return Meta{}, fmt.Errorf("保存主密码保护失败: %w", err)
+	}
 	v.mode = ModeMasterPassword
-
-	return Meta{
-		Mode:          ModeMasterPassword,
-		WrappedDEK:    wrapped,
-		DEKNonce:      nonce,
-		Argon2Salt:    salt,
-		Argon2Time:    tCost,
-		Argon2Memory:  mCost,
-		Argon2Threads: pCost,
-	}, nil
+	v.lastActivity = v.now()
+	if err := removeDeviceKEK(deviceDir); err != nil {
+		return meta, fmt.Errorf("已启用主密码，但清理旧设备密钥失败: %w", err)
+	}
+	return meta, nil
 }
 
-func (v *EnvelopeVault) SwitchToDeviceMode(deviceDir string) (Meta, error) {
+func (v *EnvelopeVault) SwitchToDeviceMode(deviceDir string, persist func(Meta) error) (Meta, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if len(v.dek) != 32 {
@@ -237,12 +245,16 @@ func (v *EnvelopeVault) SwitchToDeviceMode(deviceDir string) (Meta, error) {
 	if err != nil {
 		return Meta{}, err
 	}
-	v.mode = ModeDeviceSilent
-	return Meta{
+	meta := Meta{
 		Mode:       ModeDeviceSilent,
 		WrappedDEK: wrapped,
 		DEKNonce:   nonce,
-	}, nil
+	}
+	if err := persist(meta); err != nil {
+		return Meta{}, fmt.Errorf("保存设备保护失败: %w", err)
+	}
+	v.mode = ModeDeviceSilent
+	return meta, nil
 }
 
 func (v *EnvelopeVault) UnlockWithPassword(meta Meta, passphrase string) error {
@@ -255,9 +267,6 @@ func (v *EnvelopeVault) UnlockWithPassword(meta Meta, passphrase string) error {
 	}
 	v.mu.Unlock()
 
-	if len(meta.Argon2Salt) == 0 {
-		return ErrInvalidPass
-	}
 	tCost := meta.Argon2Time
 	if tCost == 0 {
 		tCost = 3
@@ -269,6 +278,9 @@ func (v *EnvelopeVault) UnlockWithPassword(meta Meta, passphrase string) error {
 	pCost := meta.Argon2Threads
 	if pCost == 0 {
 		pCost = 4
+	}
+	if len(meta.Argon2Salt) < 8 || tCost > 12 || mCost < 8*uint32(pCost) || mCost > 256*1024 || pCost > 16 {
+		return errors.New("保险箱的主密码保护参数无效")
 	}
 
 	kek := argon2.IDKey([]byte(passphrase), meta.Argon2Salt, tCost, mCost, pCost, 32)
