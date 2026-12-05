@@ -167,7 +167,7 @@ CREATE TABLE IF NOT EXISTS preferences (
 );
 `
 
-const currentSchemaVersion = 2
+const currentSchemaVersion = 3
 
 const schemaV2 = `
 CREATE TABLE IF NOT EXISTS folders (
@@ -188,6 +188,15 @@ CREATE TABLE IF NOT EXISTS workspace_snapshots (
     payload_json TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+`
+
+const schemaV3 = `
+CREATE TABLE ssh_key_groups (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+);
+ALTER TABLE ssh_keys ADD COLUMN group_id TEXT REFERENCES ssh_key_groups(id) ON DELETE SET NULL;
+CREATE INDEX ssh_keys_by_group ON ssh_keys (group_id);
 `
 
 func (s *Store) SchemaVersion(ctx context.Context) (int64, error) {
@@ -248,6 +257,20 @@ func (s *Store) migrate(ctx context.Context) error {
 		})
 		if _, err := s.db.Transaction(ctx, stmts); err != nil {
 			return fmt.Errorf("apply schema v2: %w", err)
+		}
+	}
+
+	if curVer < 3 {
+		var stmts []sqlite.Statement
+		for _, chunk := range splitSQLStatements(schemaV3) {
+			stmts = append(stmts, sqlite.Statement{SQL: chunk})
+		}
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?)`,
+			Args: []any{now},
+		})
+		if _, err := s.db.Transaction(ctx, stmts); err != nil {
+			return fmt.Errorf("apply schema v3: %w", err)
 		}
 	}
 

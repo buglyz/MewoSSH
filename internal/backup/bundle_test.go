@@ -30,6 +30,14 @@ func TestMWBEncryptedBundleExportTamperAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveFolder: %v", err)
 	}
+	group, err := srcStore.SaveSSHKeyGroup(ctx, core.SSHKeyGroup{Name: "部署"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset, err := srcStore.CreateSSHKey(ctx, srcVault, core.SSHKeyRecord{Name: "部署密钥", GroupID: group.ID, Algorithm: "Ed25519"}, []byte("private-key-fixture"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	pwSecID, err := srcStore.PutSecret(ctx, srcVault, "", core.SecretPassword, []byte("Prod-Root-P@ss!"))
 	if err != nil {
 		t.Fatalf("PutSecret: %v", err)
@@ -88,8 +96,16 @@ func TestMWBEncryptedBundleExportTamperAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ImportBundle failed: %v", err)
 	}
-	if stats.Connections != 1 || stats.Folders != 1 {
+	if stats.Connections != 1 || stats.Folders != 1 || stats.SSHKeys != 1 || stats.SSHKeyGroups != 1 {
 		t.Fatalf("unexpected import stats: %+v", stats)
+	}
+	keys, err := dstStore.ListSSHKeys(ctx)
+	if err != nil || len(keys) != 1 || keys[0].ID != asset.ID || keys[0].GroupID != group.ID {
+		t.Fatalf("restored group assignment mismatch: %+v (%v)", keys, err)
+	}
+	groups, err := dstStore.ListSSHKeyGroups(ctx)
+	if err != nil || len(groups) != 1 || groups[0] != group {
+		t.Fatalf("restored groups mismatch: %+v (%v)", groups, err)
 	}
 
 	conns, err := dstStore.ListConnections(ctx)

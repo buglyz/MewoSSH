@@ -72,12 +72,12 @@ func TestStoreMigrationsSecretsAndConnections(t *testing.T) {
 	}
 }
 
-func TestSchemaV1ToV2UpgradeFoldersKeyRefsAndIdempotentImport(t *testing.T) {
+func TestLegacySchemaUpgradePreservesFoldersKeysAndHostReferences(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "legacy_v1.db")
 
-	// Seed a real Schema v1 database before opening with v2 Store
+	// Seed a database in the oldest supported format.
 	rawDB, err := sqlite.Open(ctx, dbPath, sqlite.OpenOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -97,12 +97,16 @@ func TestSchemaV1ToV2UpgradeFoldersKeyRefsAndIdempotentImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, err = rawDB.Execute(ctx, `INSERT INTO ssh_keys (id, name, algorithm, bits, fingerprint_sha256, public_key, private_key_secret_id, created_at, updated_at) VALUES ('key_01', 'legacy-key', 'Ed25519', 256, 'legacy-fingerprint', 'legacy-public', 'legacy-secret-id', ?, ?)`, now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_ = rawDB.Close()
 
-	// Reopen via Store -> must create .bak.v1 and migrate cleanly to v2
+	// Reopen via Store to migrate and preserve a recovery copy.
 	st, err := Open(ctx, dbPath)
 	if err != nil {
-		t.Fatalf("Open v1->v2 failed: %v", err)
+		t.Fatalf("Open legacy store failed: %v", err)
 	}
 	defer st.Close()
 
@@ -110,8 +114,12 @@ func TestSchemaV1ToV2UpgradeFoldersKeyRefsAndIdempotentImport(t *testing.T) {
 		t.Fatalf("expected pre-migration backup %s.bak.v1: %v", dbPath, err)
 	}
 	ver, err := st.SchemaVersion(ctx)
-	if err != nil || ver != 2 {
-		t.Fatalf("expected schema version 2, got %d (%v)", ver, err)
+	if err != nil || ver != 3 {
+		t.Fatalf("expected schema version 3, got %d (%v)", ver, err)
+	}
+	keys, err := st.ListSSHKeys(ctx)
+	if err != nil || len(keys) != 1 || keys[0].GroupID != "" || keys[0].PrivateKeySecretID != "legacy-secret-id" {
+		t.Fatalf("legacy key did not migrate into 未分组: %+v (%v)", keys, err)
 	}
 
 	// Verify key reference guard query
@@ -134,5 +142,82 @@ func TestSchemaV1ToV2UpgradeFoldersKeyRefsAndIdempotentImport(t *testing.T) {
 	all, _ := st.ListConnections(ctx)
 	if len(all) != 1 || all[0].Port != 2222 {
 		t.Fatalf("expected 1 deduplicated host on port 2222, got %+v", all)
+	}
+}
+
+func TestKeyGroupMoveRenameRemovePreservesEncryptedKeyAndBinding(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "groups.db")
+	st, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	v := vault.New()
+	if _, err := v.InitDeviceMode(dir); err != nil {
+		t.Fatal(err)
+	}
+	group, err := st.SaveSSHKeyGroup(ctx, core.SSHKeyGroup{Name: "个人"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateSSHKey(ctx, v, core.SSHKeyRecord{Name: "Orphan", GroupID: "missing"}, []byte("orphan"), nil); err == nil {
+		t.Fatal("created key belonging to a missing group")
+	}
+	secrets, err := st.ListDecryptedSecrets(ctx, v)
+	if err != nil || len(secrets) != 0 {
+		t.Fatalf("failed creation left a vault secret: %v", err)
+	}
+	private, pass := []byte("private-fixture"), []byte("passphrase-fixture")
+	key, err := st.CreateSSHKey(ctx, v, core.SSHKeyRecord{Name: "工控", Algorithm: "Ed25519"}, private, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := st.SaveConnection(ctx, core.Connection{Name: "fixture", Host: "127.0.0.1", AuthType: core.AuthKey, KeyID: key.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MoveSSHKey(ctx, key.ID, group.ID); err != nil {
+		t.Fatal(err)
+	}
+	group.Name = "工作"
+	if _, err := st.SaveSSHKeyGroup(ctx, group); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	keys, err := reopened.ListSSHKeys(ctx)
+	if err != nil || len(keys) != 1 || keys[0].GroupID != group.ID {
+		t.Fatalf("move did not persist: %+v (%v)", keys, err)
+	}
+	groups, err := reopened.ListSSHKeyGroups(ctx)
+	if err != nil || len(groups) != 1 || groups[0].Name != group.Name {
+		t.Fatalf("rename did not persist: %+v (%v)", groups, err)
+	}
+	if err := reopened.DeleteSSHKeyGroup(ctx, group.ID); err != nil {
+		t.Fatal(err)
+	}
+	keys, err = reopened.ListSSHKeys(ctx)
+	if err != nil || len(keys) != 1 || keys[0].ID != key.ID || keys[0].GroupID != "" {
+		t.Fatalf("group deletion changed the key: %+v (%v)", keys, err)
+	}
+	conns, err := reopened.ListConnections(ctx)
+	if err != nil || len(conns) != 1 || conns[0].ID != conn.ID || conns[0].KeyID != key.ID {
+		t.Fatalf("group deletion changed the host binding: %+v (%v)", conns, err)
+	}
+	got, err := reopened.GetSecret(ctx, v, key.PrivateKeySecretID, core.SecretPrivateKey)
+	if err != nil || !bytes.Equal(got, private) {
+		t.Fatalf("private key changed: %v", err)
+	}
+	got, err = reopened.GetSecret(ctx, v, key.PassphraseSecretID, core.SecretKeyPassphrase)
+	if err != nil || !bytes.Equal(got, pass) {
+		t.Fatalf("passphrase changed: %v", err)
 	}
 }

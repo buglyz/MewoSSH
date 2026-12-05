@@ -55,8 +55,14 @@ type Connection struct {
 	UpdatedAt          int64      `json:"updated_at"`
 }
 
+type SSHKeyGroup struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 type SSHKeyRecord struct {
 	ID                 string `json:"id"`
+	GroupID            string `json:"group_id"`
 	Name               string `json:"name"`
 	Algorithm          string `json:"algorithm"`
 	Bits               int    `json:"bits"`
@@ -205,4 +211,8 @@ type HostMetricsSnapshot struct {
 	Processes      []ProcessSnapshot
 	UpdatedAt      int64
 	Unsupported    bool
+	CPUAvailable   bool
+	LoadAvailable  bool
+	NetAvailable   bool
+	NetRateReady   bool
 }

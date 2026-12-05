@@ -37,6 +37,7 @@ type BundlePayload struct {
 	AppVersion   string                          `json:"app_version"`
 	Folders      []core.Folder                   `json:"folders"`
 	Connections  []core.Connection               `json:"connections"`
+	SSHKeyGroups []core.SSHKeyGroup              `json:"ssh_key_groups"`
 	SSHKeys      []core.SSHKeyRecord             `json:"ssh_keys"`
 	KnownHosts   []core.KnownHostRecord          `json:"known_hosts"`
 	PortForwards []core.PortForwardRule          `json:"port_forwards"`
@@ -48,6 +49,7 @@ type BundlePayload struct {
 type ImportStats struct {
 	Connections  int
 	Folders      int
+	SSHKeyGroups int
 	SSHKeys      int
 	PortForwards int
 	Proxies      int
@@ -68,6 +70,10 @@ func ExportBundle(ctx context.Context, st *storage.Store, v *vault.EnvelopeVault
 		return nil, err
 	}
 	conns, err := st.ListConnections(ctx)
+	if err != nil {
+		return nil, err
+	}
+	keyGroups, err := st.ListSSHKeyGroups(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -106,6 +112,7 @@ func ExportBundle(ctx context.Context, st *storage.Store, v *vault.EnvelopeVault
 		AppVersion:   "1.0.0",
 		Folders:      folders,
 		Connections:  conns,
+		SSHKeyGroups: keyGroups,
 		SSHKeys:      keys,
 		KnownHosts:   khs,
 		PortForwards: fwds,
@@ -205,7 +212,29 @@ func ImportBundle(ctx context.Context, st *storage.Store, v *vault.EnvelopeVault
 			stats.Folders++
 		}
 	}
+	for _, g := range payload.SSHKeyGroups {
+		if _, err := st.SaveSSHKeyGroup(ctx, g); err != nil {
+			return stats, fmt.Errorf("恢复密钥分组: %w", err)
+		}
+		stats.SSHKeyGroups++
+	}
+	// Backups created before groups have no group field. Preserve the local
+	// assignment when one of those backups refreshes an existing key.
+	var priorKeyGroups map[string]string
+	if payload.SSHKeyGroups == nil && len(payload.SSHKeys) > 0 {
+		existingKeys, err := st.ListSSHKeys(ctx)
+		if err != nil {
+			return stats, err
+		}
+		priorKeyGroups = make(map[string]string, len(existingKeys))
+		for _, key := range existingKeys {
+			priorKeyGroups[key.ID] = key.GroupID
+		}
+	}
 	for _, k := range payload.SSHKeys {
+		if priorKeyGroups != nil {
+			k.GroupID = priorKeyGroups[k.ID]
+		}
 		if _, err := st.SaveSSHKey(ctx, k); err == nil {
 			stats.SSHKeys++
 		}

@@ -66,17 +66,25 @@ func (s *Store) PutSecret(ctx context.Context, v *vault.EnvelopeVault, secretID 
 	if secretID == "" {
 		secretID = NewID("sec")
 	}
-	nonce, ct, err := v.Seal(secretID, kind, plaintext)
+	stmt, err := encryptedSecretStatement(v, secretID, kind, plaintext)
 	if err != nil {
 		return "", err
 	}
+	_, err = s.db.Execute(ctx, stmt.SQL, stmt.Args...)
+	return secretID, err
+}
+
+func encryptedSecretStatement(v *vault.EnvelopeVault, secretID string, kind core.SecretKind, plaintext []byte) (sqlite.Statement, error) {
+	nonce, ct, err := v.Seal(secretID, kind, plaintext)
+	if err != nil {
+		return sqlite.Statement{}, err
+	}
 	now := time.Now().UnixMilli()
-	_, err = s.db.Execute(ctx, `
+	return sqlite.Statement{SQL: `
 		INSERT INTO secrets (id, kind, cipher_version, nonce, ciphertext, updated_at, deleted_at)
 		VALUES (?, ?, 1, ?, ?, ?, 0)
 		ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, nonce=excluded.nonce, ciphertext=excluded.ciphertext, updated_at=excluded.updated_at, deleted_at=0
-	`, secretID, string(kind), nonce, ct, now)
-	return secretID, err
+	`, Args: []any{secretID, string(kind), nonce, ct, now}}, nil
 }
 
 func (s *Store) GetSecret(ctx context.Context, v *vault.EnvelopeVault, secretID string, expectedKind core.SecretKind) ([]byte, error) {
@@ -326,8 +334,8 @@ func (s *Store) DeleteConnection(ctx context.Context, id string) error {
 
 func (s *Store) ListSSHKeys(ctx context.Context) ([]core.SSHKeyRecord, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT id, name, algorithm, bits, fingerprint_sha256, public_key, private_key_secret_id, passphrase_secret_id, created_at, updated_at
-		FROM ssh_keys WHERE deleted_at = 0 ORDER BY created_at DESC
+		SELECT id, name, algorithm, bits, fingerprint_sha256, public_key, private_key_secret_id, passphrase_secret_id, created_at, updated_at, COALESCE(group_id, '')
+		FROM ssh_keys WHERE deleted_at = 0 ORDER BY created_at DESC, id
 	`)
 	if err != nil {
 		return nil, err
@@ -345,12 +353,40 @@ func (s *Store) ListSSHKeys(ctx context.Context) ([]core.SSHKeyRecord, error) {
 			PassphraseSecretID: asString(r[7]),
 			CreatedAt:          asInt64(r[8]),
 			UpdatedAt:          asInt64(r[9]),
+			GroupID:            asString(r[10]),
 		})
 	}
 	return out, nil
 }
 
 func (s *Store) SaveSSHKey(ctx context.Context, k core.SSHKeyRecord) (core.SSHKeyRecord, error) {
+	k, stmt := sshKeyStatement(k)
+	_, err := s.db.Execute(ctx, stmt.SQL, stmt.Args...)
+	return k, err
+}
+
+// CreateSSHKey saves metadata, private key and optional passphrase atomically.
+func (s *Store) CreateSSHKey(ctx context.Context, v *vault.EnvelopeVault, k core.SSHKeyRecord, private, passphrase []byte) (core.SSHKeyRecord, error) {
+	k.ID, k.PrivateKeySecretID, k.PassphraseSecretID = "", NewID("sec"), ""
+	secret, err := encryptedSecretStatement(v, k.PrivateKeySecretID, core.SecretPrivateKey, private)
+	if err != nil {
+		return k, err
+	}
+	stmts := []sqlite.Statement{secret}
+	if len(passphrase) > 0 {
+		k.PassphraseSecretID = NewID("sec")
+		pass, err := encryptedSecretStatement(v, k.PassphraseSecretID, core.SecretKeyPassphrase, passphrase)
+		if err != nil {
+			return k, err
+		}
+		stmts = append(stmts, pass)
+	}
+	k, stmt := sshKeyStatement(k)
+	_, err = s.db.Transaction(ctx, append(stmts, stmt))
+	return k, err
+}
+
+func sshKeyStatement(k core.SSHKeyRecord) (core.SSHKeyRecord, sqlite.Statement) {
 	now := time.Now().UnixMilli()
 	if k.ID == "" {
 		k.ID = NewID("key")
@@ -359,12 +395,11 @@ func (s *Store) SaveSSHKey(ctx context.Context, k core.SSHKeyRecord) (core.SSHKe
 		k.CreatedAt = now
 	}
 	k.UpdatedAt = now
-	_, err := s.db.Execute(ctx, `
-		INSERT INTO ssh_keys (id, name, algorithm, bits, fingerprint_sha256, public_key, private_key_secret_id, passphrase_secret_id, created_at, updated_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-		ON CONFLICT(id) DO UPDATE SET name=excluded.name, passphrase_secret_id=excluded.passphrase_secret_id, updated_at=excluded.updated_at, deleted_at=0
-	`, k.ID, k.Name, k.Algorithm, int64(k.Bits), k.FingerprintSHA256, k.PublicKey, k.PrivateKeySecretID, k.PassphraseSecretID, k.CreatedAt, k.UpdatedAt)
-	return k, err
+	return k, sqlite.Statement{SQL: `
+		INSERT INTO ssh_keys (id, name, algorithm, bits, fingerprint_sha256, public_key, private_key_secret_id, passphrase_secret_id, created_at, updated_at, group_id, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), 0)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, passphrase_secret_id=excluded.passphrase_secret_id, updated_at=excluded.updated_at, group_id=excluded.group_id, deleted_at=0
+	`, Args: []any{k.ID, k.Name, k.Algorithm, int64(k.Bits), k.FingerprintSHA256, k.PublicKey, k.PrivateKeySecretID, k.PassphraseSecretID, k.CreatedAt, k.UpdatedAt, k.GroupID}}
 }
 
 func (s *Store) DeleteSSHKey(ctx context.Context, id string) error {
