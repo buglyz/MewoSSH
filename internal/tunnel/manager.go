@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -16,24 +17,25 @@ import (
 )
 
 type RuntimeStats struct {
-	Active       bool
-	ActiveConns  int64
-	TotalBytes   int64
-	BytesPerSec  int64
-	BoundAddr    string
-	LastError    string
+	Active      bool
+	ActiveConns int64
+	TotalBytes  int64
+	BytesPerSec int64
+	BoundAddr   string
+	LastError   string
 }
 
 type runningTunnel struct {
 	rule       core.PortForwardRule
+	client     *gossh.Client
 	listener   net.Listener
-	stopCh     chan struct{}
+	ctx        context.Context
+	cancel     context.CancelFunc
 	conns      atomic.Int64
 	totalBytes atomic.Int64
 	lastBytes  int64
 	lastTick   time.Time
 	bps        atomic.Int64
-	lastErr    string
 }
 
 type Manager struct {
@@ -51,25 +53,49 @@ func NewManager() *Manager {
 
 func (m *Manager) StopAll() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	var closing []*runningTunnel
 	for id, rt := range m.active {
-		close(rt.stopCh)
-		if rt.listener != nil {
-			_ = rt.listener.Close()
-		}
+		closing = append(closing, rt)
 		delete(m.active, id)
+	}
+	m.mu.Unlock()
+	for _, rt := range closing {
+		rt.stop()
 	}
 }
 
 func (m *Manager) Stop(ruleID string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if rt, ok := m.active[ruleID]; ok {
-		close(rt.stopCh)
-		if rt.listener != nil {
-			_ = rt.listener.Close()
+	rt := m.active[ruleID]
+	delete(m.active, ruleID)
+	delete(m.errMemo, ruleID)
+	m.mu.Unlock()
+	if rt != nil {
+		rt.stop()
+	}
+}
+
+func (rt *runningTunnel) stop() {
+	rt.cancel()
+	if rt.listener != nil {
+		_ = rt.listener.Close()
+	}
+}
+
+// StopClient tears down only forwards owned by the SSH transport that ended.
+func (m *Manager) StopClient(client *gossh.Client) {
+	m.mu.Lock()
+	var closing []*runningTunnel
+	for id, rt := range m.active {
+		if rt.client == client {
+			closing = append(closing, rt)
+			delete(m.active, id)
+			m.errMemo[id] = "SSH 连接已断开"
 		}
-		delete(m.active, ruleID)
+	}
+	m.mu.Unlock()
+	for _, rt := range closing {
+		rt.stop()
 	}
 }
 
@@ -77,7 +103,19 @@ func (m *Manager) Start(rule core.PortForwardRule, sshClient *gossh.Client) erro
 	if sshClient == nil {
 		return errors.New("未关联活跃 SSH 连接")
 	}
-	m.Stop(rule.ID)
+	m.mu.Lock()
+	if rt := m.active[rule.ID]; rt != nil {
+		m.mu.Unlock()
+		if rt.client == sshClient {
+			return nil
+		}
+		return errors.New("规则已由另一条 SSH 连接运行")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	rt := &runningTunnel{rule: rule, client: sshClient, ctx: ctx, cancel: cancel, lastTick: time.Now()}
+	m.active[rule.ID] = rt
+	delete(m.errMemo, rule.ID)
+	m.mu.Unlock()
 
 	bindHost := rule.BindAddr
 	if bindHost == "" {
@@ -98,22 +136,22 @@ func (m *Manager) Start(rule core.PortForwardRule, sshClient *gossh.Client) erro
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
+	if m.active[rule.ID] != rt {
+		m.mu.Unlock()
+		if ln != nil {
+			_ = ln.Close()
+		}
+		return context.Canceled
+	}
 	if err != nil {
-		m.errMemo[rule.ID] = fmt.Sprintf("端口 :%d 监听失败 (%v)", rule.BindPort, err)
+		delete(m.active, rule.ID)
+		m.errMemo[rule.ID] = fmt.Sprintf("端口 :%d 监听失败：%v", rule.BindPort, err)
+		m.mu.Unlock()
+		rt.cancel()
 		return err
 	}
-	delete(m.errMemo, rule.ID)
-
-	rt := &runningTunnel{
-		rule:     rule,
-		listener: ln,
-		stopCh:   make(chan struct{}),
-		lastTick: time.Now(),
-	}
-	m.active[rule.ID] = rt
-
+	rt.listener = ln
+	m.mu.Unlock()
 	go m.acceptLoop(rt, sshClient)
 	return nil
 }
@@ -122,7 +160,7 @@ func (m *Manager) Stats(ruleID string) RuntimeStats {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rt, ok := m.active[ruleID]
-	if !ok {
+	if !ok || rt.listener == nil {
 		return RuntimeStats{
 			Active:    false,
 			LastError: m.errMemo[ruleID],
@@ -148,15 +186,21 @@ func (m *Manager) acceptLoop(rt *runningTunnel, sshClient *gossh.Client) {
 	for {
 		conn, err := rt.listener.Accept()
 		if err != nil {
-			select {
-			case <-rt.stopCh:
-				return
-			default:
+			m.mu.Lock()
+			removed := m.active[rt.rule.ID] == rt
+			if removed {
+				delete(m.active, rt.rule.ID)
+				m.errMemo[rt.rule.ID] = "监听已断开"
+			}
+			m.mu.Unlock()
+			if removed {
+				rt.stop()
 			}
 			return
 		}
 		rt.conns.Add(1)
 		go func(c net.Conn) {
+			defer context.AfterFunc(rt.ctx, func() { _ = c.Close() })()
 			defer func() {
 				_ = c.Close()
 				rt.conns.Add(-1)
@@ -164,29 +208,33 @@ func (m *Manager) acceptLoop(rt *runningTunnel, sshClient *gossh.Client) {
 			switch rt.rule.Kind {
 			case "L":
 				target := net.JoinHostPort(rt.rule.TargetHost, fmt.Sprintf("%d", rt.rule.TargetPort))
-				up, err := sshClient.Dial("tcp", target)
+				ctx, cancel := context.WithTimeout(rt.ctx, 12*time.Second)
+				up, err := sshClient.DialContext(ctx, "tcp", target)
+				cancel()
 				if err != nil {
 					return
 				}
 				defer up.Close()
+				defer context.AfterFunc(rt.ctx, func() { _ = up.Close() })()
 				pipeBidirectional(c, up, &rt.totalBytes)
 			case "R":
 				target := net.JoinHostPort(rt.rule.TargetHost, fmt.Sprintf("%d", rt.rule.TargetPort))
-				up, err := net.DialTimeout("tcp", target, 8*time.Second)
+				up, err := (&net.Dialer{Timeout: 8 * time.Second}).DialContext(rt.ctx, "tcp", target)
 				if err != nil {
 					return
 				}
 				defer up.Close()
+				defer context.AfterFunc(rt.ctx, func() { _ = up.Close() })()
 				pipeBidirectional(c, up, &rt.totalBytes)
 			case "D":
-				handleSOCKS5Conn(c, sshClient, &rt.totalBytes)
+				handleSOCKS5Conn(rt.ctx, c, sshClient, &rt.totalBytes)
 			}
 		}(conn)
 	}
 }
 
 // Built-in pure-Go RFC 1928 SOCKS5 dynamic port-forwarding handler over SSH.
-func handleSOCKS5Conn(clientConn net.Conn, sshClient *gossh.Client, byteCounter *atomic.Int64) {
+func handleSOCKS5Conn(ctx context.Context, clientConn net.Conn, sshClient *gossh.Client, byteCounter *atomic.Int64) {
 	_ = clientConn.SetDeadline(time.Now().Add(15 * time.Second))
 	var hdr [2]byte
 	if _, err := io.ReadFull(clientConn, hdr[:]); err != nil || hdr[0] != 0x05 {
@@ -194,6 +242,14 @@ func handleSOCKS5Conn(clientConn net.Conn, sshClient *gossh.Client, byteCounter 
 	}
 	methods := make([]byte, int(hdr[1]))
 	if _, err := io.ReadFull(clientConn, methods); err != nil {
+		return
+	}
+	acceptNoAuth := false
+	for _, method := range methods {
+		acceptNoAuth = acceptNoAuth || method == 0
+	}
+	if !acceptNoAuth {
+		_, _ = clientConn.Write([]byte{0x05, 0xff})
 		return
 	}
 	// Reply: SOCKS5, No Auth (0x00)
@@ -242,12 +298,15 @@ func handleSOCKS5Conn(clientConn net.Conn, sshClient *gossh.Client, byteCounter 
 	port := binary.BigEndian.Uint16(portBuf[:])
 	target := net.JoinHostPort(host, fmt.Sprintf("%d", port))
 
-	remoteConn, err := sshClient.Dial("tcp", target)
+	dialCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	remoteConn, err := sshClient.DialContext(dialCtx, "tcp", target)
+	cancel()
 	if err != nil {
 		_, _ = clientConn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
 	defer remoteConn.Close()
+	defer context.AfterFunc(ctx, func() { _ = remoteConn.Close() })()
 
 	_ = clientConn.SetDeadline(time.Time{})
 	if _, err := clientConn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {

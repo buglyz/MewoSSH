@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -114,7 +115,7 @@ func (s *synthSSHServer) handleConn(raw net.Conn, cfg *gossh.ServerConfig) {
 		return
 	}
 	defer sc.Close()
-	go gossh.DiscardRequests(reqs)
+	go serveTestReverseForwards(sc, reqs)
 
 	for newCh := range chans {
 		switch newCh.ChannelType() {
@@ -184,6 +185,81 @@ func (s *synthSSHServer) handleConn(raw net.Conn, cfg *gossh.ServerConfig) {
 			}(ch, chReqs)
 		default:
 			_ = newCh.Reject(gossh.UnknownChannelType, "unsupported")
+		}
+	}
+}
+
+// A minimal loopback SSH server implementation of tcpip-forward for exercising -R.
+func serveTestReverseForwards(sc *gossh.ServerConn, reqs <-chan *gossh.Request) {
+	type bind struct {
+		Host string
+		Port uint32
+	}
+	listeners := make(map[bind]net.Listener)
+	defer func() {
+		for _, ln := range listeners {
+			_ = ln.Close()
+		}
+	}()
+	for req := range reqs {
+		var b bind
+		if gossh.Unmarshal(req.Payload, &b) != nil || b.Host != "127.0.0.1" {
+			_ = req.Reply(false, nil)
+			continue
+		}
+		switch req.Type {
+		case "tcpip-forward":
+			ln, err := net.Listen("tcp", net.JoinHostPort(b.Host, strconv.Itoa(int(b.Port))))
+			if err != nil {
+				_ = req.Reply(false, nil)
+				continue
+			}
+			var response []byte
+			if b.Port == 0 {
+				b.Port = uint32(ln.Addr().(*net.TCPAddr).Port)
+				response = binary.BigEndian.AppendUint32(nil, b.Port)
+			}
+			listeners[b] = ln
+			_ = req.Reply(true, response)
+			go func() {
+				for {
+					in, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						defer in.Close()
+						src := in.RemoteAddr().(*net.TCPAddr)
+						payload := gossh.Marshal(struct {
+							DestAddr   string
+							DestPort   uint32
+							SourceAddr string
+							SourcePort uint32
+						}{b.Host, b.Port, src.IP.String(), uint32(src.Port)})
+						ch, inReqs, err := sc.OpenChannel("forwarded-tcpip", payload)
+						if err != nil {
+							return
+						}
+						defer ch.Close()
+						go gossh.DiscardRequests(inReqs)
+						go func() {
+							_, _ = io.Copy(ch, in)
+							_ = ch.CloseWrite()
+						}()
+						_, _ = io.Copy(in, ch)
+					}()
+				}
+			}()
+		case "cancel-tcpip-forward":
+			if ln := listeners[b]; ln != nil {
+				_ = ln.Close()
+				delete(listeners, b)
+				_ = req.Reply(true, nil)
+			} else {
+				_ = req.Reply(false, nil)
+			}
+		default:
+			_ = req.Reply(false, nil)
 		}
 	}
 }
@@ -370,5 +446,82 @@ func TestEndToEndMultiHopSFTPTunnelAndHostKeyBlocker(t *testing.T) {
 	}}, verifier, nil)
 	if err == nil || !mismatchTriggered {
 		t.Fatalf("expected MITM mismatch blocker to reject connection, got err=%v mismatchTriggered=%v", err, mismatchTriggered)
+	}
+}
+
+func TestLocalAndRemoteForwardPayloadPortAllocationAndCleanup(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := gossh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := startSynthServer(t, signer.PublicKey(), "", "")
+	client, err := gossh.Dial("tcp", srv.ln.Addr().String(), &gossh.ClientConfig{
+		User: "test", Auth: []gossh.AuthMethod{gossh.PublicKeys(signer)},
+		HostKeyCallback: gossh.FixedHostKey(srv.hostKey.PublicKey()), Timeout: 3 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	target, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	go func() {
+		for {
+			in, err := target.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer in.Close()
+				_, _ = io.Copy(in, in)
+			}()
+		}
+	}()
+	m := tunnel.NewManager()
+	defer m.StopAll()
+	for _, kind := range []string{"L", "R"} {
+		t.Run(kind, func(t *testing.T) {
+			rule := core.PortForwardRule{ID: kind, Kind: kind, BindAddr: "127.0.0.1",
+				TargetHost: "127.0.0.1", TargetPort: target.Addr().(*net.TCPAddr).Port}
+			if err := m.Start(rule, client); err != nil {
+				t.Fatal(err)
+			}
+			stats := m.Stats(rule.ID)
+			if !stats.Active || strings.HasSuffix(stats.BoundAddr, ":0") {
+				t.Fatalf("listener did not report its assigned port: %+v", stats)
+			}
+			in, err := net.DialTimeout("tcp", stats.BoundAddr, 3*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer in.Close()
+			_ = in.SetDeadline(time.Now().Add(3 * time.Second))
+			payload := []byte("round trip over -" + kind)
+			if _, err := in.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+			reply := make([]byte, len(payload))
+			if _, err := io.ReadFull(in, reply); err != nil || !bytes.Equal(reply, payload) {
+				t.Fatalf("round trip %q (%v)", reply, err)
+			}
+			m.Stop(rule.ID)
+			if _, err := in.Read(reply); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("active stream still open after stop: %v", err)
+			}
+			if m.Stats(rule.ID).Active {
+				t.Fatal("rule still active after stop")
+			}
+			if reopened, err := net.DialTimeout("tcp", stats.BoundAddr, time.Second); err == nil {
+				_ = reopened.Close()
+				t.Fatal("listener still reachable after stop")
+			}
+		})
 	}
 }
