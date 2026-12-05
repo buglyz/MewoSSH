@@ -8,7 +8,51 @@ const (
 	PrimaryFont = "HarmonyOS Sans"
 	UIFont      = "HarmonyOS Sans, HarmonyOS Sans SC, HarmonyOS Sans TC, PingFang SC, Microsoft YaHei UI, system-ui, -apple-system, sans-serif"
 	MonoFont    = "HarmonyOS Sans, HarmonyOS Sans SC, JetBrains Mono, Cascadia Mono, Consolas, PingFang SC, Microsoft YaHei UI, monospace"
+
+	RadiusSurface = 14
+	RadiusGroup   = 8
 )
+
+type ColorScheme string
+
+const (
+	SchemeJade    ColorScheme = "jade"
+	SchemeGlacier ColorScheme = "glacier"
+	SchemeIris    ColorScheme = "iris"
+)
+
+type FontChoice string
+
+const (
+	FontHarmony FontChoice = "harmony"
+	FontSystem  FontChoice = "system"
+	FontCode    FontChoice = "code"
+)
+
+func (f FontChoice) Family() string {
+	switch f {
+	case FontSystem:
+		return "system-ui, -apple-system, Segoe UI, PingFang SC, Microsoft YaHei UI, " + UIFont
+	case FontCode:
+		return "JetBrains Mono, " + UIFont
+	default:
+		return UIFont
+	}
+}
+
+func (f FontChoice) CodeFamily() string {
+	if f == FontHarmony || f != FontSystem && f != FontCode {
+		return MonoFont
+	}
+	return f.Family()
+}
+
+func ContextMono(c *ui.Context) string {
+	if f := c.Theme().Font; f != UIFont {
+		return f
+	}
+	return MonoFont
+}
 
 // Palette implements the "Monolithic Island & Recessed Chassis" visual system:
 // Night = Warm Carbon-Titanium (#111113) + Obsidian Sheet (#18181B)
@@ -41,6 +85,8 @@ type Palette struct {
 	VermilionSoft ui.Color
 	Live          ui.Color // Calm Jade-Mint: healthy SSH pulse, OSC-7 sync & micro-waveforms
 	LiveSoft      ui.Color
+	Accent        ui.Color
+	AccentSoft    ui.Color
 }
 
 func DarkPalette() Palette {
@@ -65,6 +111,8 @@ func DarkPalette() Palette {
 		VermilionSoft: ui.RGBA(229, 77, 46, 0.14),
 		Live:          ui.Hex("#2DD4BF"),
 		LiveSoft:      ui.RGBA(45, 212, 191, 0.13),
+		Accent:        ui.Hex("#2DD4BF"),
+		AccentSoft:    ui.RGBA(45, 212, 191, 0.13),
 	}
 }
 
@@ -90,28 +138,62 @@ func LightPalette() Palette {
 		VermilionSoft: ui.RGBA(217, 67, 38, 0.11),
 		Live:          ui.Hex("#0F766E"),
 		LiveSoft:      ui.RGBA(15, 118, 110, 0.11),
+		Accent:        ui.Hex("#0F766E"),
+		AccentSoft:    ui.RGBA(15, 118, 110, 0.11),
 	}
 }
 
+func WorkspacePalette(dark bool, scheme ColorScheme) Palette {
+	p := LightPalette()
+	if dark {
+		p = DarkPalette()
+	}
+	switch scheme {
+	case SchemeGlacier:
+		if dark {
+			p.Chassis, p.Island, p.SubSheet, p.Dock, p.Accent = ui.Hex("#10141B"), ui.Hex("#171D27"), ui.Hex("#141923"), ui.Hex("#202A39"), ui.Hex("#8DC0FF")
+		} else {
+			p.Chassis, p.Island, p.SubSheet, p.Dock, p.Accent = ui.Hex("#DCE5EF"), ui.Hex("#F6FAFF"), ui.Hex("#EAF1F9"), ui.Hex("#FFFFFF"), ui.Hex("#285B9C")
+		}
+	case SchemeIris:
+		if dark {
+			p.Chassis, p.Island, p.SubSheet, p.Dock, p.Accent = ui.Hex("#15121B"), ui.Hex("#1D1925"), ui.Hex("#191521"), ui.Hex("#292336"), ui.Hex("#C9AAFF")
+		} else {
+			p.Chassis, p.Island, p.SubSheet, p.Dock, p.Accent = ui.Hex("#E6DFEE"), ui.Hex("#FBF8FF"), ui.Hex("#F0EBF8"), ui.Hex("#FFFFFF"), ui.Hex("#7045A7")
+		}
+	}
+	a := p.Accent
+	p.AccentSoft = ui.RGBA(a.R, a.G, a.B, 0.14)
+	p.RowSelect = p.AccentSoft
+	p.TrayActive = ui.RGBA(a.R, a.G, a.B, 0.10)
+	return p
+}
+
 func Apply(c *ui.Context, dark bool) Palette {
-	var base *ui.Theme
-	var p Palette
+	return ApplyWorkspace(c, dark, SchemeJade, FontHarmony)
+}
+
+func ApplyWorkspace(c *ui.Context, dark bool, scheme ColorScheme, font FontChoice) Palette {
+	base := ui.LightTheme()
 	if dark {
 		base = ui.DarkTheme()
-		p = DarkPalette()
-	} else {
-		base = ui.LightTheme()
-		p = LightPalette()
 	}
+	p := WorkspacePalette(dark, scheme)
 	cp := *base
 	cp.Background = p.Island
 	cp.Surface = p.SubSheet
 	cp.Border = p.BorderSubtle
 	cp.Text = p.TextPrimary
 	cp.TextMuted = p.TextSecondary
-	cp.Accent = p.TextPrimary
-	cp.Focus = p.BorderStrong
-	cp.Font = UIFont
+	cp.SurfaceHover = p.Dock
+	cp.SurfacePressed = p.RowSelect
+	cp.Accent = p.Accent
+	cp.AccentHover = p.Accent
+	cp.AccentPressed = p.Accent
+	cp.AccentText = p.Chassis
+	cp.Selection = p.AccentSoft
+	cp.Focus = p.Accent
+	cp.Font = font.Family()
 	cp.FontSize = 13
 	cp.Radius = 8
 	cp.Spacing = 4

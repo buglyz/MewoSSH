@@ -13,7 +13,6 @@ import (
 
 	"mewossh/internal/core"
 	mewosftp "mewossh/internal/sftp"
-	"mewossh/internal/ui/theme"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/transfer"
@@ -36,10 +35,10 @@ func (c *Controller) buildTerminalOptions(tab *SessionTab, conn io.ReadWriteClos
 	opts := terminal.Options{
 		Conn:            conn,
 		Dir:             localDir,
-		Font:            terminal.Font{Family: theme.MonoFont, Size: c.Prefs.TermFontSize, CellWidth: 0.58, LineHeight: 1.35, Features: []string{"tnum"}},
+		Font:            c.terminalFont(),
 		Theme:           lightTh,
 		DarkTheme:       darkTh,
-		Cursor:          terminal.CursorBlock,
+		Cursor:          terminal.CursorBar,
 		NoBlink:         true,
 		Padding:         terminal.Padding{X: 18, Y: 14},
 		MinimumContrast: c.Prefs.TermMinContrast,

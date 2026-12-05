@@ -37,11 +37,29 @@ func applyPressMicro(btn ui.Element) ui.Element {
 	return btn
 }
 
+func closeButton(c *ui.Context, p theme.Palette, key, label string, size float32) ui.Element {
+	btn := applyPressMicro(ui.ButtonBase(c.Key(key)).Size(size, size).Radius(6).
+		Label(label).Tooltip(label).FocusRingColor(p.Accent))
+	ink, bg, border := p.TextSecondary, p.SubSheet, p.BorderSubtle
+	switch {
+	case btn.Pressed():
+		ink, bg, border = p.TextPrimary, p.VermilionSoft, p.Vermilion
+	case btn.Hovered():
+		ink, bg, border = p.TextPrimary, p.Dock, p.BorderStrong
+	}
+	btn.Background(bg).Border(1, border).Children(func() {
+		ui.Icon(c, theme.IconClose).FontSize(min(15, size*0.57)).TextColor(ink)
+	})
+	return btn
+}
+
 func renderBraunTrayNavRow(c *ui.Context, p theme.Palette, key string, icon *ui.SVG, label, badge string, active bool, onClick func()) {
 	row := ui.ButtonBase(c.Key(key)).
 		Height(31).Padding(0, 8, 0, 0).Radius(8).FillWidth().AlignItems(ui.Center)
 	applyPressMicro(row)
-	if active {
+	if row.Pressed() {
+		row.Background(p.RowSelect)
+	} else if active {
 		row.Background(p.TrayActive)
 	} else if row.Hovered() {
 		row.Background(p.Hover)
@@ -49,7 +67,7 @@ func renderBraunTrayNavRow(c *ui.Context, p theme.Palette, key string, icon *ui.
 	row.Children(func() {
 		tickCol := ui.Transparent
 		if active {
-			tickCol = p.Vermilion
+			tickCol = p.Accent
 		}
 		ui.Box(c).Size(2.5, 14).Radius(2).Background(tickCol).Transition(theme.TransMicro()).MarginRight(5.5)
 
@@ -65,7 +83,7 @@ func renderBraunTrayNavRow(c *ui.Context, p theme.Palette, key string, icon *ui.
 			txt.FontWeight(500)
 		}
 		if badge != "" {
-			ui.Text(c, badge).Font(theme.MonoFont).FontSize(10.5).TextColor(p.TextMuted).
+			ui.Text(c, badge).Font(theme.ContextMono(c)).FontSize(10.5).TextColor(p.TextMuted).
 				ContentTransition(ui.ContentTransition{Numeric: true}).SingleLine()
 		}
 	})
@@ -75,22 +93,24 @@ func renderBraunTrayNavRow(c *ui.Context, p theme.Palette, key string, icon *ui.
 }
 
 func renderSegmentedPills(c *ui.Context, p theme.Palette, keyPrefix string, items []string, activeIdx int, onSelect func(int)) {
-	ui.Row(c).Padding(2).Gap(2).Radius(8).Background(p.SubSheet).Border(1, p.BorderSubtle).Transition(theme.TransSurface()).Children(func() {
+	ui.Row(c).Padding(2).Gap(2).Radius(theme.RadiusGroup).Background(p.SubSheet).Border(1, p.BorderSubtle).Transition(theme.TransSurface()).Children(func() {
 		for i, label := range items {
 			idx := i
 			active := idx == activeIdx
 			seg := ui.ButtonBase(c.Key(fmt.Sprintf("%s-%d", keyPrefix, idx))).
 				Height(25).Padding(0, 11).Radius(6).AlignItems(ui.Center)
 			applyPressMicro(seg)
-			if active {
-				seg.Background(p.Dock)
+			if seg.Pressed() {
+				seg.Background(p.TrayActive)
+			} else if active {
+				seg.Background(p.AccentSoft)
 			} else if seg.Hovered() {
 				seg.Background(p.Hover)
 			}
 			seg.Children(func() {
 				col := p.TextSecondary
 				if active {
-					col = p.TextPrimary
+					col = p.Accent
 				}
 				txt := ui.Text(c, label).FontSize(11.5).TextColor(col).SingleLine()
 				if active {
@@ -113,7 +133,8 @@ func renderModalShell(c *ui.Context, p theme.Palette, open *bool, width float32,
 			backdrop.Background(ui.RGBA(24, 24, 27, 0.32))
 		}
 
-		panel.Width(width).MaxHeight(740).Radius(14).Clip().
+		w, h := c.Size()
+		panel.Width(min(width, w-24)).MaxHeight(min(740, h-24)).Radius(theme.RadiusSurface).Clip().
 			Background(p.Island).Border(1, p.BorderStrong).
 			Transition(theme.TransModalPanel())
 		if p.Dark {
@@ -136,7 +157,7 @@ func renderFormInputRow(c *ui.Context, p theme.Palette, key, label, placeholder 
 			inp := ui.TextInputBase(c.Key(key), val).
 				Placeholder(placeholder).PlaceholderColor(p.TextMuted).Grow(1)
 			if mono {
-				inp.Font(theme.MonoFont).FontSize(12)
+				inp.Font(theme.ContextMono(c)).FontSize(12)
 			}
 		})
 	})
@@ -164,7 +185,7 @@ func renderContextMenuItem(c *ui.Context, m ui.MenuParts, p theme.Palette, icon 
 		}
 		ui.Text(c, label).FontSize(12).TextColor(col).Grow(1).SingleLine()
 		if shortcut != "" {
-			ui.Text(c, shortcut).Font(theme.MonoFont).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
+			ui.Text(c, shortcut).Font(theme.ContextMono(c)).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
 		}
 	})
 	if item.Clicked() && fn != nil {
@@ -187,7 +208,7 @@ func renderCheckSquare(c *ui.Context, p theme.Palette, checked bool, accent ui.C
 func renderQuietKeyVal(c *ui.Context, p theme.Palette, k, v string) {
 	ui.Row(c).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, k).FontSize(12).TextColor(p.TextSecondary).Grow(1)
-		ui.Text(c, v).Font(theme.MonoFont).FontSize(11).TextColor(p.TextMuted).
+		ui.Text(c, v).Font(theme.ContextMono(c)).FontSize(11).TextColor(p.TextMuted).
 			ContentTransition(ui.ContentTransition{Numeric: true})
 	})
 }
@@ -227,13 +248,18 @@ func renderStyledSwitch(c *ui.Context, p theme.Palette, on, hovered, pressed boo
 	pos := sw.AnimateTo("sw-pos", targetPos, theme.AnimMicro)
 	pressAmt := sw.AnimateTo("sw-press", targetPress, theme.AnimMicro)
 
-	var offCol, onCol, rimOff, rimOn, thumbOff ui.Color
+	onCol := p.Accent
+	if p.Dark {
+		onCol = onCol.Mix(p.Chassis, 0.28)
+	}
+	if hovered {
+		onCol = onCol.Mix(p.Accent, 0.25)
+	}
+	var offCol, rimOff, rimOn, thumbOff ui.Color
 	if p.Dark {
 		offCol = ui.Hex("#2A2A33")
-		onCol = ui.Hex("#14B8A6")
 		if hovered {
 			offCol = ui.Hex("#353540")
-			onCol = ui.Hex("#20C9B5")
 		}
 		rimOff = ui.RGBA(255, 255, 255, 0.11)
 		rimOn = ui.RGBA(255, 255, 255, 0.20)
@@ -243,10 +269,8 @@ func renderStyledSwitch(c *ui.Context, p theme.Palette, on, hovered, pressed boo
 		}
 	} else {
 		offCol = ui.Hex("#D4D2CA")
-		onCol = ui.Hex("#0F766E")
 		if hovered {
 			offCol = ui.Hex("#C5C2B8")
-			onCol = ui.Hex("#0D9488")
 		}
 		rimOff = ui.RGBA(24, 24, 27, 0.10)
 		rimOn = ui.RGBA(255, 255, 255, 0.22)
@@ -307,7 +331,7 @@ func renderHelpPopoverBtn(c *ui.Context, p theme.Palette, key string, open *bool
 
 // renderPullRefreshBar provides both pull-down gesture & loading spinner indicator for scrollable lists.
 func renderPullRefreshBar(c *ui.Context, p theme.Palette, key string, refreshing bool, pullOffset *ui.Point, onRefresh func()) {
-	dragZone := ui.Row(c.Key(key + "-pull")).FillWidth().Height(6).Draggable(pullOffset, ui.DraggableOptions{})
+	dragZone := ui.Row(c.Key(key+"-pull")).FillWidth().Height(6).Draggable(pullOffset, ui.DraggableOptions{})
 	dy := dragZone.DragOffset().Y
 	if _, endedY, ended := dragZone.DragEnded(); ended {
 		*pullOffset = ui.Point{}
@@ -359,7 +383,7 @@ func renderToastOverlay(c *ui.Context, p theme.Palette, toasts []ToastNotice, on
 				accentCol = p.Live
 			}
 
-			card := ui.Row(c.Key("toast-" + tn.ID)).Height(34).Padding(0, 12).Gap(8).Radius(9).
+			card := ui.Row(c.Key("toast-"+tn.ID)).Height(34).Padding(0, 12).Gap(8).Radius(9).
 				Background(p.Dock).Border(1, borderCol).AlignItems(ui.Center).
 				Transition(theme.TransCollapseVertical())
 			if p.Dark {
@@ -380,8 +404,7 @@ func renderToastOverlay(c *ui.Context, p theme.Palette, toasts []ToastNotice, on
 				}
 				ui.Text(c, tn.Text).FontSize(12).FontWeight(500).TextColor(p.TextPrimary).SingleLine()
 
-				xBtn := ui.ButtonBase(c.Key("toast-x-" + tn.ID)).Padding(3).Radius(4)
-				xBtn.Children(func() { ui.Icon(c, theme.IconClose).FontSize(10.5).TextColor(p.TextMuted) })
+				xBtn := closeButton(c, p, "toast-x-"+tn.ID, "关闭通知", 22)
 				if xBtn.Clicked() && onDismiss != nil {
 					onDismiss(tn.ID)
 				}

@@ -56,13 +56,13 @@ func (c *Controller) buildTrayMenu() *mygo.Menu {
 	limit := min(8, len(c.Connections))
 	for i := 0; i < limit; i++ {
 		cn := c.Connections[i]
-		label := cn.Name
+		label := c.displayConnectionName(cn)
 		if cn.Favorite {
 			label = "★ " + label
 		}
 		hostItems = append(hostItems, &mygo.MenuItem{
 			Label:    label,
-			Subtitle: fmt.Sprintf("%s@%s", cn.Username, cn.Host),
+			Subtitle: c.maskEndpoint(cn.Username, cn.Host, cn.Port),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				c.ShowMainWindow()
 				c.ConnectSSH(cn)
@@ -206,18 +206,14 @@ func (c *Controller) PopOutSessionWindow(tab *SessionTab) {
 		return
 	}
 
-	bg := "#111113"
-	if !c.Prefs.Dark {
-		bg = "#E4E2DC"
-	}
 	dWin := mygo.NewWindow(mygo.WindowOptions{
-		Title:           "MewoSSH · " + tab.Title,
+		Title:           "MewoSSH · " + c.displaySessionName(tab),
 		Width:           1120,
 		Height:          720,
 		MinWidth:        720,
 		MinHeight:       460,
 		TitleBarStyle:   mygo.TitleBarHidden,
-		BackgroundColor: bg,
+		BackgroundColor: c.BackgroundColor(),
 		Content: ui.View(func(u *ui.Context) {
 			c.renderDetachedWindowView(u, tab)
 		}),
@@ -249,18 +245,42 @@ func (c *Controller) DockBackSession(tab *SessionTab) {
 	c.ShowMainWindow()
 }
 
+func tabUsesMainWindow(tab *SessionTab) bool {
+	return tab == nil || tab.DetachedWin == nil || tab.DetachedWin.IsDestroyed()
+}
+
 func (c *Controller) renderDetachedWindowView(u *ui.Context, tab *SessionTab) {
-	p := theme.Apply(u, c.Prefs.Dark)
+	p := theme.ApplyWorkspace(u, c.Prefs.Dark, c.Prefs.ColorScheme, c.Prefs.Font)
 	if c.Prefs.UIZoom >= 0.8 && c.Prefs.UIZoom <= 1.5 {
 		u.SetZoom(c.Prefs.UIZoom)
 	}
+	u.OnShortcut(ui.Ctrl, ui.KeyComma, func() {
+		c.ShowMainWindow()
+		c.OpenSettings()
+		if c.Win != nil {
+			c.Win.Invalidate()
+		}
+	})
 	bar := u.TitleBar()
 	topPad := max(bar.Height, float32(10))
 
 	ui.Column(u).Fill().Background(p.Chassis).Padding(topPad, 10, 10, 10).Children(func() {
-		island := ui.Column(u).Fill().Radius(14).Clip().Background(p.Island).Border(1, p.BorderIsland)
+		island := ui.Column(u).Fill().Radius(theme.RadiusSurface).Clip().Background(p.Island).Border(1, p.BorderIsland)
 		island.Children(func() {
 			c.renderSessionIsland(u, p, tab, true)
 		})
+		renderToastOverlay(u, p, c.Toasts, c.DismissToast)
+		if dlg := c.PendingConflict; dlg != nil && dlg.Tab == tab {
+			c.renderConflictModal(u, p)
+		}
+		if dlg := c.PendingPaste; dlg != nil && dlg.Tab == tab {
+			c.renderMultilinePasteModal(u, p)
+		}
+		if dlg := c.SFTPPromptModal; dlg != nil && dlg.Open && dlg.Tab == tab {
+			c.renderSFTPPromptModal(u, p)
+		}
+		if c.ChmodModal.Open && c.ChmodModal.Tab == tab {
+			c.renderChmodModal(u, p)
+		}
 	})
 }

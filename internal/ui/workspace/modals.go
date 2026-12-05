@@ -13,7 +13,6 @@ import (
 
 	"mewossh/internal/backup"
 	"mewossh/internal/core"
-	"mewossh/internal/monitor"
 	mewosftp "mewossh/internal/sftp"
 	mewossh "mewossh/internal/ssh"
 	"mewossh/internal/ui/theme"
@@ -24,6 +23,9 @@ import (
 )
 
 func (c *Controller) renderAllModals(u *ui.Context, p theme.Palette) {
+	if c.SettingsOpen {
+		c.renderSettingsModal(u, p)
+	}
 	if c.CmdPaletteOpen {
 		c.renderCommandPaletteModal(u, p)
 	}
@@ -36,10 +38,10 @@ func (c *Controller) renderAllModals(u *ui.Context, p theme.Palette) {
 	if c.PendingAuth != nil {
 		c.renderPendingAuthModal(u, p)
 	}
-	if c.PendingConflict != nil {
+	if c.PendingConflict != nil && tabUsesMainWindow(c.PendingConflict.Tab) {
 		c.renderConflictModal(u, p)
 	}
-	if c.PendingPaste != nil {
+	if c.PendingPaste != nil && tabUsesMainWindow(c.PendingPaste.Tab) {
 		c.renderMultilinePasteModal(u, p)
 	}
 	if c.PendingCloseGuard != nil {
@@ -51,6 +53,7 @@ func (c *Controller) renderAllModals(u *ui.Context, p theme.Palette) {
 	if c.KeyModal.Open {
 		c.renderKeyModal(u, p)
 	}
+	c.renderKeyGroupModals(u, p)
 	if c.TunnelModal.Open {
 		c.renderNewTunnelModal(u, p)
 	}
@@ -63,10 +66,10 @@ func (c *Controller) renderAllModals(u *ui.Context, p theme.Palette) {
 	if c.BackupModal.Open {
 		c.renderBackupModal(u, p)
 	}
-	if c.SFTPPromptModal.Open {
+	if c.SFTPPromptModal != nil && c.SFTPPromptModal.Open && tabUsesMainWindow(c.SFTPPromptModal.Tab) {
 		c.renderSFTPPromptModal(u, p)
 	}
-	if c.ChmodModal.Open {
+	if c.ChmodModal.Open && tabUsesMainWindow(c.ChmodModal.Tab) {
 		c.renderChmodModal(u, p)
 	}
 	if c.ServerInfoModalOpen {
@@ -108,7 +111,7 @@ func (c *Controller) buildPaletteList() []cmdItem {
 		sub := c.maskEndpoint(conn.Username, conn.Host, conn.Port) + " · " + conn.GroupName
 		if match("主机", conn.Name, sub) {
 			out = append(out, cmdItem{
-				kind: "主机", title: "连接 " + conn.Name, subtitle: sub, hint: "SSH",
+				kind: "主机", title: "连接 " + c.displayConnectionName(conn), subtitle: sub, hint: "SSH",
 				run: func() { c.ConnectSSH(conn) },
 			})
 		}
@@ -189,7 +192,10 @@ func (c *Controller) renderCommandPaletteModal(u *ui.Context, p theme.Palette) {
 							}
 							return false
 						})
-					ui.Text(u, "ESC").Font(theme.MonoFont).FontSize(10.5).TextColor(p.TextMuted)
+					if closeButton(u, p, "command-close", "关闭搜索", 28).Clicked() {
+						c.CmdPaletteOpen = false
+						c.CmdPaletteQuery = ""
+					}
 				})
 
 			ui.Row(u).Padding(8, 14).Background(p.Island).
@@ -229,13 +235,13 @@ func (c *Controller) renderCommandPaletteModal(u *ui.Context, p theme.Palette) {
 							ui.Text(u, it.kind).Width(32).FontSize(10.5).FontWeight(500).TextColor(p.TextMuted)
 							ui.Column(u).Grow(1).Gap(1).Children(func() {
 								ui.Text(u, it.title).FontSize(12.5).FontWeight(500).TextColor(p.TextPrimary).SingleLine()
-								ui.Text(u, it.subtitle).Font(theme.MonoFont).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
+								ui.Text(u, it.subtitle).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
 							})
 							hCol := p.TextMuted
 							if it.hint == "运行中" {
 								hCol = p.Live
 							}
-							ui.Text(u, it.hint).Font(theme.MonoFont).FontSize(11).TextColor(hCol)
+							ui.Text(u, it.hint).Font(theme.ContextMono(u)).FontSize(11).TextColor(hCol)
 						})
 						if row.Clicked() {
 							fn := it.run
@@ -412,8 +418,7 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
 					ui.Text(u, heading).FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					xBtn := applyPressMicro(ui.ButtonBase(u.Key("hf-x")).Padding(5).Radius(6))
-					xBtn.Children(func() { ui.Icon(u, theme.IconClose).FontSize(13.5).TextColor(p.TextMuted) })
+					xBtn := closeButton(u, p, "hf-x", "关闭主机设置", 28)
 					if xBtn.Clicked() {
 						c.HostModalOpen = false
 					}
@@ -469,7 +474,7 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 							Background(p.SubSheet).Border(1, p.BorderStrong).FillWidth().AlignItems(ui.Center))
 						kBtn.Children(func() {
 							ui.Icon(u, theme.IconKey).FontSize(13).TextColor(p.TextSecondary).MarginRight(8)
-							ui.Text(u, keyLabel).Font(theme.MonoFont).FontSize(11.5).TextColor(p.TextPrimary).Grow(1).SingleLine()
+							ui.Text(u, keyLabel).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextPrimary).Grow(1).SingleLine()
 							ui.Text(u, "切换 ▾").FontSize(11.5).TextColor(p.TextSecondary)
 						})
 						if kBtn.Clicked() {
@@ -504,7 +509,7 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 						Background(p.SubSheet).Border(1, p.BorderStrong).FillWidth().AlignItems(ui.Center))
 					pBtn.Children(func() {
 						ui.Icon(u, theme.IconRoute).FontSize(13).TextColor(p.TextSecondary).MarginRight(8)
-						ui.Text(u, prxLabel).Font(theme.MonoFont).FontSize(11.5).TextColor(p.TextPrimary).Grow(1).SingleLine()
+						ui.Text(u, prxLabel).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextPrimary).Grow(1).SingleLine()
 						ui.Text(u, "切换 ▾").FontSize(11.5).TextColor(p.TextSecondary)
 					})
 					if pBtn.Clicked() {
@@ -601,7 +606,7 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 						if c.HostForm.TestOK {
 							col = p.Live
 						}
-						ui.Text(u, c.HostForm.TestMsg).Font(theme.MonoFont).FontSize(11).TextColor(col).SingleLine()
+						ui.Text(u, c.HostForm.TestMsg).Font(theme.ContextMono(u)).FontSize(11).TextColor(col).SingleLine()
 					}
 
 					ui.Spacer(u)
@@ -667,18 +672,21 @@ func (c *Controller) renderPendingHostKeyModal(u *ui.Context, p theme.Palette) {
 					}
 					ui.Icon(u, ic).FontSize(15).TextColor(col).MarginRight(8)
 					ui.Text(u, heading).FontSize(14).FontWeight(600).TextColor(col).Grow(1)
+					if closeButton(u, p, "phk-x", "取消连接", 28).Clicked() {
+						open = false
+					}
 				})
 
 			if pr.Mismatch {
 				ui.Column(u).Padding(16, 20).Gap(11).FillWidth().Children(func() {
-					ui.Text(u, pr.HostPort+" 返回的公钥与本地记录不符：").FontSize(12).TextColor(p.TextSecondary)
+					ui.Text(u, vault.RedactDisplay(pr.HostPort, c.PrivacyMask)+" 返回的公钥与本地记录不符：").FontSize(12).TextColor(p.TextSecondary)
 					ui.Column(u).Padding(10, 14).Gap(2).Radius(8).Background(p.SubSheet).Children(func() {
 						ui.Text(u, "原指纹").FontSize(11).TextColor(p.TextMuted)
-						ui.Text(u, pr.OldFingerprint).Font(theme.MonoFont).FontSize(12).TextColor(p.TextPrimary)
+						ui.Text(u, pr.OldFingerprint).Font(theme.ContextMono(u)).FontSize(12).TextColor(p.TextPrimary)
 					})
 					ui.Column(u).Padding(10, 14).Gap(2).Radius(8).Background(p.VermilionSoft).Border(1, p.Vermilion).Children(func() {
 						ui.Text(u, "新指纹").FontSize(11).FontWeight(600).TextColor(p.Vermilion)
-						ui.Text(u, pr.Fingerprint).Font(theme.MonoFont).FontSize(12).FontWeight(600).TextColor(p.Vermilion)
+						ui.Text(u, pr.Fingerprint).Font(theme.ContextMono(u)).FontSize(12).FontWeight(600).TextColor(p.Vermilion)
 					})
 					ackRow := applyPressMicro(ui.ButtonBase(u.Key("phk-ack")).Padding(6, 8).Gap(8).Radius(7).FillWidth().AlignItems(ui.Center))
 					ackRow.Children(func() {
@@ -720,10 +728,10 @@ func (c *Controller) renderPendingHostKeyModal(u *ui.Context, p theme.Palette) {
 					})
 			} else {
 				ui.Column(u).Padding(16, 20).Gap(10).FillWidth().Children(func() {
-					ui.Text(u, pr.HostPort).Font(theme.MonoFont).FontSize(12.5).FontWeight(600).TextColor(p.TextPrimary)
+					ui.Text(u, vault.RedactDisplay(pr.HostPort, c.PrivacyMask)).Font(theme.ContextMono(u)).FontSize(12.5).FontWeight(600).TextColor(p.TextPrimary)
 					ui.Column(u).Padding(11, 14).Gap(3).Radius(8).Background(p.SubSheet).Children(func() {
-						ui.Text(u, pr.KeyType).Font(theme.MonoFont).FontSize(11).TextColor(p.Live)
-						ui.Text(u, pr.Fingerprint).Font(theme.MonoFont).FontSize(12).FontWeight(600).TextColor(p.TextPrimary)
+						ui.Text(u, pr.KeyType).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.Live)
+						ui.Text(u, pr.Fingerprint).Font(theme.ContextMono(u)).FontSize(12).FontWeight(600).TextColor(p.TextPrimary)
 					})
 				})
 
@@ -773,7 +781,11 @@ func (c *Controller) renderPendingAuthModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(46).Padding(0, 20).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
-					ui.Text(u, "身份验证 · "+dlg.HostLabel).FontSize(14).FontWeight(600).TextColor(p.TextPrimary)
+					ui.Text(u, "身份验证 · "+vault.RedactDisplay(dlg.HostLabel, c.PrivacyMask)).
+						FontSize(14).FontWeight(600).TextColor(p.TextPrimary).Grow(1).SingleLine()
+					if closeButton(u, p, "pauth-x", "取消身份验证", 28).Clicked() {
+						open = false
+					}
 				})
 			ui.Column(u).Padding(16, 20).Gap(10).FillWidth().Children(func() {
 				renderFormInputRow(u, p, "pauth-in", dlg.PromptLabel, "输入凭据...", &dlg.InputValue, true)
@@ -841,20 +853,23 @@ func (c *Controller) renderConflictModal(u *ui.Context, p theme.Palette) {
 				Children(func() {
 					ui.Icon(u, theme.IconAlert).FontSize(14.5).TextColor(p.Vermilion).MarginRight(8)
 					ui.Text(u, "文件重名冲突").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
+					if closeButton(u, p, "conflict-x", "取消冲突处理", 28).Clicked() {
+						open = false
+					}
 				})
 
 			ui.Column(u).Padding(16, 20).Gap(11).FillWidth().Children(func() {
-				ui.Text(u, pr.RelPath).Font(theme.MonoFont).FontSize(12.5).FontWeight(600).TextColor(p.TextPrimary)
+				ui.Text(u, pr.RelPath).Font(theme.ContextMono(u)).FontSize(12.5).FontWeight(600).TextColor(p.TextPrimary)
 				ui.Row(u).Gap(10).FillWidth().Children(func() {
 					ui.Column(u).Grow(1).Padding(10, 12).Gap(3).Radius(8).Background(p.SubSheet).Children(func() {
 						ui.Text(u, "本机").FontSize(11).TextColor(p.TextMuted)
-						ui.Text(u, mewosftp.FormatIECBytes(pr.LocalSize)).Font(theme.MonoFont).FontSize(12).TextColor(p.TextPrimary)
-						ui.Text(u, pr.LocalMTime.Format("01-02 15:04")).Font(theme.MonoFont).FontSize(10.5).TextColor(p.TextSecondary)
+						ui.Text(u, mewosftp.FormatIECBytes(pr.LocalSize)).Font(theme.ContextMono(u)).FontSize(12).TextColor(p.TextPrimary)
+						ui.Text(u, pr.LocalMTime.Format("01-02 15:04")).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextSecondary)
 					})
 					ui.Column(u).Grow(1).Padding(10, 12).Gap(3).Radius(8).Background(p.SubSheet).Children(func() {
 						ui.Text(u, "远端").FontSize(11).TextColor(p.TextMuted)
-						ui.Text(u, mewosftp.FormatIECBytes(pr.RemoteSize)).Font(theme.MonoFont).FontSize(12).TextColor(p.TextPrimary)
-						ui.Text(u, pr.RemoteMTime.Format("01-02 15:04")).Font(theme.MonoFont).FontSize(10.5).TextColor(p.TextSecondary)
+						ui.Text(u, mewosftp.FormatIECBytes(pr.RemoteSize)).Font(theme.ContextMono(u)).FontSize(12).TextColor(p.TextPrimary)
+						ui.Text(u, pr.RemoteMTime.Format("01-02 15:04")).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextSecondary)
 					})
 				})
 
@@ -930,6 +945,9 @@ func (c *Controller) renderMultilinePasteModal(u *ui.Context, p theme.Palette) {
 					}
 					ui.Icon(u, theme.IconAlert).FontSize(14.5).TextColor(col).MarginRight(8)
 					ui.Text(u, title).FontSize(14.5).FontWeight(600).TextColor(col).Grow(1)
+					if closeButton(u, p, "paste-x", "取消粘贴", 28).Clicked() {
+						open = false
+					}
 				})
 
 			ui.Column(u).Padding(16, 20).FillWidth().Children(func() {
@@ -942,7 +960,7 @@ func (c *Controller) renderMultilinePasteModal(u *ui.Context, p theme.Palette) {
 					box.Border(1, p.Vermilion)
 				}
 				box.Children(func() {
-					ui.Text(u, preview).Font(theme.MonoFont).FontSize(11.5).TextColor(p.TextPrimary)
+					ui.Text(u, preview).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextPrimary)
 				})
 			})
 
@@ -997,6 +1015,9 @@ func (c *Controller) renderCloseGuardModal(u *ui.Context, p theme.Palette) {
 				Children(func() {
 					ui.Icon(u, theme.IconAlert).FontSize(14.5).TextColor(p.Vermilion).MarginRight(8)
 					ui.Text(u, dlg.Title).FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
+					if closeButton(u, p, "close-guard-x", "取消关闭操作", 28).Clicked() {
+						open = false
+					}
 				})
 			ui.Column(u).Padding(16, 20).FillWidth().Children(func() {
 				ui.Text(u, dlg.Message).FontSize(12.5).TextColor(p.TextSecondary)
@@ -1036,15 +1057,14 @@ func (c *Controller) renderSSHConfigImportModal(u *ui.Context, p theme.Palette) 
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
 					ui.Text(u, "导入 ~/.ssh/config").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					xBtn := applyPressMicro(ui.ButtonBase(u.Key("ws-imp-x")).Padding(4).Radius(5))
-					xBtn.Children(func() { ui.Icon(u, theme.IconClose).FontSize(13).TextColor(p.TextMuted) })
+					xBtn := closeButton(u, p, "ws-imp-x", "关闭 SSH 配置导入", 28)
 					if xBtn.Clicked() {
 						c.ImportModalOpen = false
 					}
 				})
 
 			ui.Column(u).Padding(14, 20).Gap(10).FillWidth().Children(func() {
-				ui.Text(u, c.ImportSourcePath).Font(theme.MonoFont).FontSize(11).TextColor(p.TextMuted)
+				ui.Text(u, c.ImportSourcePath).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.TextMuted)
 				if len(c.ImportList) == 0 {
 					ui.Row(u).Padding(18).Radius(8).Background(p.SubSheet).Justify(ui.Center).Children(func() {
 						ui.Text(u, "未发现可导入主机").FontSize(12).TextColor(p.TextMuted)
@@ -1059,9 +1079,9 @@ func (c *Controller) renderSSHConfigImportModal(u *ui.Context, p theme.Palette) 
 									Height(38).Padding(0, 12).Gap(10).Radius(8).Background(p.SubSheet).FillWidth().AlignItems(ui.Center))
 								row.Children(func() {
 									renderCheckSquare(u, p, cand.Selected, p.Live)
-									ui.Text(u, cand.Host.Alias).Width(150).Font(theme.MonoFont).FontSize(12).FontWeight(600).TextColor(p.TextPrimary).SingleLine()
+									ui.Text(u, cand.Host.Alias).Width(150).Font(theme.ContextMono(u)).FontSize(12).FontWeight(600).TextColor(p.TextPrimary).SingleLine()
 									ui.Text(u, fmt.Sprintf("%s@%s:%d", cand.Host.User, cand.Host.HostName, cand.Host.Port)).
-										Grow(1).Font(theme.MonoFont).FontSize(11.5).TextColor(p.TextSecondary).SingleLine()
+										Grow(1).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextSecondary).SingleLine()
 								})
 								if row.Clicked() {
 									cand.Selected = !cand.Selected
@@ -1135,8 +1155,13 @@ func (c *Controller) renderSSHConfigImportModal(u *ui.Context, p theme.Palette) 
 // --- Key Generation & Drag/Paste Import Modal (UI-OV-05) ---
 
 func (c *Controller) ImportPrivateKeyBytes(name string, raw []byte, passphrase []byte) string {
+	return c.importPrivateKeyInGroup(name, "", raw, passphrase)
+}
+
+func (c *Controller) importPrivateKeyInGroup(name, groupID string, raw []byte, passphrase []byte) string {
 	if vErr := ValidatePrivateKeyCandidate(raw); vErr != nil {
 		c.PostUI(func() {
+			c.KeyModal.Busy = false
 			if c.KeyModal.Open {
 				c.KeyModal.ErrorMsg = vErr.Error()
 			}
@@ -1148,18 +1173,22 @@ func (c *Controller) ImportPrivateKeyBytes(name string, raw []byte, passphrase [
 	_, pubLine, fp, bits, err := mewossh.ParsePrivateKeyAny(raw, passphrase)
 	if err != nil {
 		if errors.Is(err, mewossh.ErrEncryptedKeyNeedsPass) {
+			pending := append([]byte(nil), raw...)
 			c.PostUI(func() {
+				clear(c.KeyModal.PendingFileBytes)
 				c.KeyModal = KeyModalState{
 					Open:             true,
 					ModeIdx:          1,
 					Name:             name,
-					PendingFileBytes: append([]byte(nil), raw...),
+					GroupID:          groupID,
+					PendingFileBytes: pending,
 					ErrorMsg:         "请输入私钥解密口令",
 				}
 			})
 			return ""
 		}
 		c.PostUI(func() {
+			c.KeyModal.Busy = false
 			if c.KeyModal.Open {
 				c.KeyModal.ErrorMsg = err.Error()
 			}
@@ -1169,40 +1198,28 @@ func (c *Controller) ImportPrivateKeyBytes(name string, raw []byte, passphrase [
 	}
 
 	ctx := context.Background()
-	secID, err := c.Store.PutSecret(ctx, c.Vault, "", core.SecretPrivateKey, raw)
-	if err != nil {
-		c.PostUI(func() { c.PushToast(ToastError, "保存私钥失败: "+err.Error()) })
-		return ""
-	}
-	var passSecID string
-	if len(passphrase) > 0 {
-		passSecID, _ = c.Store.PutSecret(ctx, c.Vault, "", core.SecretKeyPassphrase, passphrase)
-	}
 	algo := "Ed25519"
 	if strings.HasPrefix(pubLine, "ssh-rsa") {
 		algo = "RSA"
 	} else if strings.HasPrefix(pubLine, "ecdsa-") {
 		algo = "ECDSA"
 	}
-	saved, err := c.Store.SaveSSHKey(ctx, core.SSHKeyRecord{
-		Name:               name,
-		Algorithm:          algo,
-		Bits:               bits,
-		FingerprintSHA256:  fp,
-		PublicKey:          pubLine,
-		PrivateKeySecretID: secID,
-		PassphraseSecretID: passSecID,
-	})
+	saved, err := c.Store.CreateSSHKey(ctx, c.Vault, core.SSHKeyRecord{
+		Name: name, GroupID: groupID, Algorithm: algo, Bits: bits, FingerprintSHA256: fp, PublicKey: pubLine,
+	}, raw, passphrase)
 	if err != nil {
+		c.PostUI(func() {
+			c.KeyModal.Busy = false
+			c.KeyModal.ErrorMsg = "保存私钥失败：" + vault.SanitizeLogText(err.Error())
+			c.PushToast(ToastError, c.KeyModal.ErrorMsg)
+		})
 		return ""
 	}
 	c.PostUI(func() {
-		c.KeyModal.Open = false
-		c.KeyModal.Passphrase = ""
-		c.KeyModal.RawKeyText = ""
-		c.KeyModal.PendingFileBytes = nil
+		clear(c.KeyModal.PendingFileBytes)
+		c.KeyModal = KeyModalState{}
 		c.ReloadAllFromDB(ctx)
-		c.SelectedKey = 0
+		c.selectManagedKey(saved.ID)
 		msg := fmt.Sprintf("已导入密钥：%s (%s)", saved.Name, saved.Algorithm)
 		c.KeyDropIsError = false
 		c.KeyDropStatus = msg
@@ -1212,21 +1229,28 @@ func (c *Controller) ImportPrivateKeyBytes(name string, raw []byte, passphrase [
 }
 
 func (c *Controller) renderKeyModal(u *ui.Context, p theme.Palette) {
-	renderModalShell(u, p, &c.KeyModal.Open, 480, func() {
+	open := &c.KeyModal.Open
+	if c.KeyModal.Busy {
+		busyOpen := true
+		open = &busyOpen
+	}
+	renderModalShell(u, p, open, 480, func() {
 		ui.Column(u).FillWidth().Children(func() {
 			ui.Row(u).Height(46).Padding(0, 20).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
 					ui.Text(u, "管理 SSH 密钥").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					xBtn := applyPressMicro(ui.ButtonBase(u.Key("ws-kg-x")).Padding(4).Radius(5))
-					xBtn.Children(func() { ui.Icon(u, theme.IconClose).FontSize(13).TextColor(p.TextMuted) })
-					if xBtn.Clicked() {
+					xBtn := closeButton(u, p, "ws-kg-x", "关闭密钥管理", 28).Disabled(c.KeyModal.Busy)
+					if xBtn.Clicked() && !c.KeyModal.Busy {
 						c.KeyModal.Open = false
 					}
 				})
 
 			ui.Row(u).Padding(12, 20, 4, 20).Children(func() {
 				renderSegmentedPills(u, p, "km-mode", []string{"生成密钥", "导入私钥"}, c.KeyModal.ModeIdx, func(idx int) {
+					if c.KeyModal.Busy {
+						return
+					}
 					c.KeyModal.ModeIdx = idx
 					c.KeyModal.ErrorMsg = ""
 				})
@@ -1235,6 +1259,9 @@ func (c *Controller) renderKeyModal(u *ui.Context, p theme.Palette) {
 			ui.Column(u.Key(fmt.Sprintf("km-body-%d", c.KeyModal.ModeIdx))).Padding(14, 20).Gap(12).FillWidth().
 				Transition(theme.TransPage(0)).Children(func() {
 				renderFormInputRow(u, p, "ws-kg-name", "名称", "mewossh-ed25519", &c.KeyModal.Name, true)
+				if len(c.SSHKeyGroups) > 0 {
+					renderAssetSelect(u, p, "ws-kg-group", "分组", "未分组", &c.KeyModal.GroupID, c.keyGroupChoices(false), c.KeyModal.Busy)
+				}
 				if c.KeyModal.ModeIdx == 0 {
 					ui.Column(u).Gap(5).Children(func() {
 						ui.Text(u, "算法").FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
@@ -1242,16 +1269,22 @@ func (c *Controller) renderKeyModal(u *ui.Context, p theme.Palette) {
 							c.KeyModal.AlgoIdx = idx
 						})
 					})
-					renderFormInputRow(u, p, "ws-kg-pass", "保护口令 (可选)", "无口令留空", &c.KeyModal.Passphrase, true)
+					renderKeyPassphrase(u, p, "ws-kg-pass", "保护口令（可选）", &c.KeyModal.Passphrase)
 				} else {
 					if len(c.KeyModal.PendingFileBytes) > 0 {
 						ui.Text(u, fmt.Sprintf("已选择私钥文件 (%d B)", len(c.KeyModal.PendingFileBytes))).
 							FontSize(12).TextColor(p.Live)
 					} else {
 						c.renderKeyDropZone(u, p, "modal-key-drop")
-						renderFormInputRow(u, p, "ws-kg-raw", "或粘贴私钥文本", "-----BEGIN OPENSSH PRIVATE KEY----- ...", &c.KeyModal.RawKeyText, true)
+						ui.Column(u).Gap(5).FillWidth().Children(func() {
+							ui.Text(u, "私钥文本").FontSize(11.5).TextColor(p.TextSecondary)
+							ui.TextAreaBase(u.Key("ws-kg-raw"), &c.KeyModal.RawKeyText).
+								Height(86).FillWidth().Padding(8, 10).Radius(8).Border(1, p.BorderStrong).
+								Background(p.SubSheet).Font(theme.ContextMono(u)).FontSize(12).
+								Placeholder("-----BEGIN OPENSSH PRIVATE KEY-----")
+						})
 					}
-					renderFormInputRow(u, p, "ws-kg-imppass", "解密口令 (无口令留空)", "输入口令...", &c.KeyModal.Passphrase, true)
+					renderKeyPassphrase(u, p, "ws-kg-imppass", "解密口令", &c.KeyModal.Passphrase)
 				}
 				if c.KeyModal.ErrorMsg != "" {
 					ui.Text(u, c.KeyModal.ErrorMsg).FontSize(11.5).TextColor(p.Vermilion)
@@ -1278,23 +1311,25 @@ func (c *Controller) renderKeyModal(u *ui.Context, p theme.Palette) {
 						if name == "" {
 							name = "mewossh-key"
 						}
+						groupID := c.KeyModal.GroupID
+						c.KeyModal.Busy, c.KeyModal.ErrorMsg = true, ""
 						if c.KeyModal.ModeIdx == 1 {
-							raw := c.KeyModal.PendingFileBytes
+							raw := append([]byte(nil), c.KeyModal.PendingFileBytes...)
 							if len(raw) == 0 {
 								raw = []byte(c.KeyModal.RawKeyText)
 							}
-							var pass []byte
-							if c.KeyModal.Passphrase != "" {
-								pass = []byte(c.KeyModal.Passphrase)
-							}
-							c.ImportPrivateKeyBytes(name, raw, pass)
+							pass := []byte(c.KeyModal.Passphrase)
+							go func() {
+								defer clear(raw)
+								defer clear(pass)
+								c.importPrivateKeyInGroup(name, groupID, raw, pass)
+							}()
 							return
 						}
 
 						algos := []string{"ed25519", "ecdsa-p256", "rsa-4096"}
 						algo := algos[min(c.KeyModal.AlgoIdx, 2)]
 						pass := c.KeyModal.Passphrase
-						c.KeyModal.Busy = true
 						go func() {
 							gen, err := mewossh.GenerateKeyPair(algo, name, pass)
 							if err != nil {
@@ -1305,30 +1340,24 @@ func (c *Controller) renderKeyModal(u *ui.Context, p theme.Palette) {
 								return
 							}
 							ctx := context.Background()
-							privSecID, err := c.Store.PutSecret(ctx, c.Vault, "", core.SecretPrivateKey, gen.PrivatePEM)
+							defer clear(gen.PrivatePEM)
+							passphrase := []byte(pass)
+							defer clear(passphrase)
+							saved, err := c.Store.CreateSSHKey(ctx, c.Vault, core.SSHKeyRecord{
+								Name: name, GroupID: groupID, Algorithm: gen.Algorithm, Bits: gen.Bits,
+								FingerprintSHA256: gen.Fingerprint, PublicKey: gen.PublicKey,
+							}, gen.PrivatePEM, passphrase)
 							if err != nil {
-								c.PostUI(func() { c.KeyModal.Busy = false })
+								c.PostUI(func() {
+									c.KeyModal.Busy = false
+									c.KeyModal.ErrorMsg = "保存密钥失败：" + vault.SanitizeLogText(err.Error())
+								})
 								return
 							}
-							var passSecID string
-							if pass != "" {
-								passSecID, _ = c.Store.PutSecret(ctx, c.Vault, "", core.SecretKeyPassphrase, []byte(pass))
-							}
-							_, _ = c.Store.SaveSSHKey(ctx, core.SSHKeyRecord{
-								Name:               name,
-								Algorithm:          gen.Algorithm,
-								Bits:               gen.Bits,
-								FingerprintSHA256:  gen.Fingerprint,
-								PublicKey:          gen.PublicKey,
-								PrivateKeySecretID: privSecID,
-								PassphraseSecretID: passSecID,
-							})
 							c.PostUI(func() {
-								c.KeyModal.Busy = false
-								c.KeyModal.Open = false
-								c.KeyModal.Passphrase = ""
+								c.KeyModal = KeyModalState{}
 								c.ReloadAllFromDB(ctx)
-								c.SelectedKey = 0
+								c.selectManagedKey(saved.ID)
 								c.PushToast(ToastSuccess, "已生成密钥："+name)
 							})
 						}()
@@ -1336,102 +1365,21 @@ func (c *Controller) renderKeyModal(u *ui.Context, p theme.Palette) {
 				})
 		})
 	})
+	if !c.KeyModal.Open {
+		clear(c.KeyModal.PendingFileBytes)
+		c.KeyModal = KeyModalState{}
+	}
+}
+
+func renderKeyPassphrase(u *ui.Context, p theme.Palette, key, label string, value *string) {
+	ui.Column(u).Gap(5).FillWidth().Children(func() {
+		ui.Text(u, label).FontSize(11.5).TextColor(p.TextSecondary)
+		ui.TextInputBase(u.Key(key), value).Password().Placeholder("无口令留空").Height(36).
+			FillWidth().Padding(0, 11).Radius(8).Background(p.SubSheet).Border(1, p.BorderStrong)
+	})
 }
 
 // --- Port-Forward Rule & Outbound Proxy Modals (UI-OV-06 / UI-OV-07) ---
-
-func (c *Controller) renderNewTunnelModal(u *ui.Context, p theme.Palette) {
-	renderModalShell(u, p, &c.TunnelModal.Open, 460, func() {
-		ui.Column(u).FillWidth().Children(func() {
-			ui.Row(u).Height(46).Padding(0, 20).AlignItems(ui.Center).
-				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
-				Children(func() {
-					ui.Text(u, "新建端口转发").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					xBtn := applyPressMicro(ui.ButtonBase(u.Key("ws-tun-x")).Padding(4).Radius(5))
-					xBtn.Children(func() { ui.Icon(u, theme.IconClose).FontSize(13).TextColor(p.TextMuted) })
-					if xBtn.Clicked() {
-						c.TunnelModal.Open = false
-					}
-				})
-
-			ui.Column(u).Padding(14, 20).Gap(11).FillWidth().Children(func() {
-				renderFormInputRow(u, p, "tun-name", "名称", "PG-Primary", &c.TunnelModal.Name, true)
-				renderSegmentedPills(u, p, "tun-kind", []string{"-L 本地", "-D SOCKS5", "-R 远端"}, c.TunnelModal.KindIdx, func(idx int) {
-					c.TunnelModal.KindIdx = idx
-				})
-				if len(c.Connections) > 0 {
-					idx := min(c.TunnelModal.ConnIdx, len(c.Connections)-1)
-					connBtn := applyPressMicro(ui.ButtonBase(u.Key("tun-conn-pick")).Height(36).Padding(0, 12).Radius(8).
-						Background(p.SubSheet).Border(1, p.BorderStrong).FillWidth().AlignItems(ui.Center))
-					connBtn.Children(func() {
-						ui.Text(u, "承载主机："+c.Connections[idx].Name).FontSize(12).TextColor(p.TextPrimary).Grow(1)
-						ui.Text(u, "切换 ▾").FontSize(11).TextColor(p.TextMuted)
-					})
-					if connBtn.Clicked() {
-						c.TunnelModal.ConnIdx = (idx + 1) % len(c.Connections)
-					}
-				}
-				renderFormInputRow(u, p, "tun-bport", "监听端口", "15432", &c.TunnelModal.BindPort, true)
-				if c.TunnelModal.KindIdx != 1 {
-					ui.Row(u).Gap(10).FillWidth().Children(func() {
-						ui.Column(u).Grow(2).Children(func() {
-							renderFormInputRow(u, p, "tun-thost", "目标地址", "127.0.0.1", &c.TunnelModal.TargetHost, true)
-						})
-						ui.Column(u).Width(100).Children(func() {
-							renderFormInputRow(u, p, "tun-tport", "目标端口", "5432", &c.TunnelModal.TargetPort, true)
-						})
-					})
-				}
-
-				renderPrefSwitchCompact(u, p, "tun-bind-all", "允许局域网访问 (0.0.0.0)", c.TunnelModal.BindAll, func() {
-					c.TunnelModal.BindAll = !c.TunnelModal.BindAll
-				})
-				renderPrefSwitchCompact(u, p, "tun-auto", "随主机连接自动开启", c.TunnelModal.AutoStart, func() {
-					c.TunnelModal.AutoStart = !c.TunnelModal.AutoStart
-				})
-			})
-
-			ui.Row(u).Height(50).Padding(0, 20).Gap(10).
-				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
-				Children(func() {
-					okBtn := applyPressMicro(ui.ButtonBase(u.Key("tun-save")).Height(31).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
-					okBtn.Children(func() { ui.Text(u, "保存").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
-					if okBtn.Clicked() {
-						kinds := []string{"L", "D", "R"}
-						bPort, _ := strconv.Atoi(strings.TrimSpace(c.TunnelModal.BindPort))
-						tPort, _ := strconv.Atoi(strings.TrimSpace(c.TunnelModal.TargetPort))
-						if bPort <= 0 {
-							bPort = 10808
-						}
-						bindAddr := "127.0.0.1"
-						if c.TunnelModal.BindAll {
-							bindAddr = "0.0.0.0"
-						}
-						var connID string
-						if len(c.Connections) > 0 {
-							connID = c.Connections[min(c.TunnelModal.ConnIdx, len(c.Connections)-1)].ID
-						}
-						saved, err := c.Store.SavePortForward(context.Background(), core.PortForwardRule{
-							ID:           c.TunnelModal.EditingID,
-							ConnectionID: connID,
-							Name:         strings.TrimSpace(c.TunnelModal.Name),
-							Kind:         kinds[c.TunnelModal.KindIdx],
-							BindAddr:     bindAddr,
-							BindPort:     bPort,
-							TargetHost:   strings.TrimSpace(c.TunnelModal.TargetHost),
-							TargetPort:   tPort,
-							AutoStart:    c.TunnelModal.AutoStart,
-						})
-						if err == nil {
-							c.ReloadAllFromDB(context.Background())
-							c.TunnelModal.Open = false
-							c.PushToast(ToastSuccess, "已保存转发："+saved.Name)
-						}
-					}
-				})
-		})
-	})
-}
 
 func (c *Controller) renderProxyModal(u *ui.Context, p theme.Palette) {
 	renderModalShell(u, p, &c.ProxyModal.Open, 440, func() {
@@ -1440,8 +1388,7 @@ func (c *Controller) renderProxyModal(u *ui.Context, p theme.Palette) {
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
 					ui.Text(u, "出站代理").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					xBtn := applyPressMicro(ui.ButtonBase(u.Key("prx-x")).Padding(4).Radius(5))
-					xBtn.Children(func() { ui.Icon(u, theme.IconClose).FontSize(13).TextColor(p.TextMuted) })
+					xBtn := closeButton(u, p, "prx-x", "关闭代理设置", 28)
 					if xBtn.Clicked() {
 						c.ProxyModal.Open = false
 					}
@@ -1514,6 +1461,9 @@ func (c *Controller) renderFolderModal(u *ui.Context, p theme.Palette) {
 		ui.Column(u).FillWidth().Children(func() {
 			ui.Row(u).Height(44).Padding(0, 20).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
 				ui.Text(u, "新建文件夹").FontSize(14).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
+				if closeButton(u, p, "folder-x", "取消新建文件夹", 28).Clicked() {
+					c.FolderModal.Open = false
+				}
 			})
 			ui.Column(u).Padding(14, 20).FillWidth().Children(func() {
 				renderFormInputRow(u, p, "fld-in-name", "名称", "生产集群", &c.FolderModal.Name, false)
@@ -1548,8 +1498,7 @@ func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
 		ui.Column(u).FillWidth().Children(func() {
 			ui.Row(u).Height(46).Padding(0, 20).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
 				ui.Text(u, "加密备份 (.mwb)").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-				xBtn := applyPressMicro(ui.ButtonBase(u.Key("mwb-x")).Padding(4).Radius(5))
-				xBtn.Children(func() { ui.Icon(u, theme.IconClose).FontSize(13).TextColor(p.TextMuted) })
+				xBtn := closeButton(u, p, "mwb-x", "关闭加密备份", 28).Disabled(c.BackupModal.Busy)
 				if xBtn.Clicked() {
 					c.BackupModal.Open = false
 				}
@@ -1659,67 +1608,88 @@ func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
 }
 
 func (c *Controller) renderSFTPPromptModal(u *ui.Context, p theme.Palette) {
-	st := &c.SFTPPromptModal
-	heading := "新建文件夹"
+	st := c.SFTPPromptModal
+	heading, action := "新建文件夹", "创建"
 	if st.Kind == "touch" {
 		heading = "新建文件"
 	} else if st.Kind == "rename" {
-		heading = "重命名"
+		heading, action = "重命名", "保存"
 	}
-	renderModalShell(u, p, &st.Open, 380, func() {
+	renderModalShell(u, p, &st.Open, 420, func() {
 		ui.Column(u).FillWidth().Children(func() {
-			ui.Row(u).Height(44).Padding(0, 20).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
+			ui.Row(u).Height(46).Padding(0, 16, 0, 18).Gap(9).AlignItems(ui.Center).
+				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
+				icon := theme.IconFolderPlus
+				if st.Kind != "mkdir" {
+					icon = theme.IconFile
+				}
+				ui.Icon(u, icon).Size(16, 16).FontSize(16).TextColor(p.Accent)
 				ui.Text(u, heading).FontSize(14).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-			})
-			ui.Column(u).Padding(14, 20).FillWidth().Children(func() {
-				renderFormInputRow(u, p, "sftp-pr-in", "名称", "输入名称...", &st.InputName, true)
-			})
-			ui.Row(u).Height(48).Padding(0, 20).Gap(10).BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-				okB := applyPressMicro(ui.ButtonBase(u.Key("sftp-pr-ok")).Height(30).Padding(0, 15).Radius(6).Background(p.InvertBg).AlignItems(ui.Center))
-				okB.Children(func() { ui.Text(u, "确定").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
-				if okB.Clicked() && strings.TrimSpace(st.InputName) != "" && st.Tab != nil {
-					name := strings.TrimSpace(st.InputName)
-					tab := st.Tab
-					kind := st.Kind
-					oldP := st.OldPath
-					isRem := st.IsRemote && !tab.IsLocal
+				if closeButton(u, p, "sftp-prompt-close", "关闭", 28).Clicked() {
 					st.Open = false
-					go func() {
-						if isRem {
-							if tab.SFTPSvc == nil {
-								return
+				}
+			})
+			ui.Column(u).Padding(15, 18).Gap(8).FillWidth().Children(func() {
+				dir := vault.RedactDisplay(st.Dir, c.PrivacyMask)
+				scope := "本机"
+				if st.IsRemote {
+					scope = "远端"
+				}
+				ui.Row(u).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
+					ui.Text(u, scope).FontSize(11).FontWeight(600).TextColor(p.Accent)
+					ui.Text(u, dir).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.TextSecondary).
+						Grow(1).MinWidth(0).SingleLine().TruncateMiddle().Tooltip(dir)
+				})
+				ui.Text(u, "名称").FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
+				border := p.BorderStrong
+				if st.Error != "" {
+					border = p.Vermilion
+				}
+				ui.Row(u).Height(35).Padding(0, 10).Radius(8).Background(p.SubSheet).
+					Border(1, border).AlignItems(ui.Center).Children(func() {
+					ui.TextInputBase(u.Key("sftp-pr-in"), &st.InputName).Font(theme.ContextMono(u)).FontSize(12).
+						Label("名称").Placeholder("输入名称").PlaceholderColor(p.TextMuted).AutoFocus().Grow(1).Disabled(st.Busy).
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEnter {
+								c.submitSFTPPrompt(st)
+								return true
 							}
-							var err error
-							switch kind {
-							case "mkdir":
-								err = tab.SFTPSvc.MkdirRemote(path.Join(tab.RemoteCWD, name))
-							case "touch":
-								err = tab.SFTPSvc.CreateEmptyRemoteFile(path.Join(tab.RemoteCWD, name))
-							case "rename":
-								err = tab.SFTPSvc.RenameRemote(oldP, path.Join(path.Dir(oldP), name))
-							}
-							if err != nil {
-								c.PostUI(func() { c.PushToast(ToastError, "操作失败: "+err.Error()) })
-							} else {
-								c.PostUI(func() { c.PushToast(ToastSuccess, "已完成："+name) })
-								c.NavigateRemoteDir(tab, tab.RemoteCWD)
-							}
-						} else {
-							var err error
-							switch kind {
-							case "mkdir":
-								err = os.MkdirAll(filepath.Join(tab.LocalCWD, name), 0o755)
-							case "touch":
-								err = os.WriteFile(filepath.Join(tab.LocalCWD, name), nil, 0o644)
-							case "rename":
-								err = os.Rename(oldP, filepath.Join(filepath.Dir(oldP), name))
-							}
-							if err == nil {
-								c.PostUI(func() { c.PushToast(ToastSuccess, "已完成："+name) })
-								c.NavigateLocalDir(tab, tab.LocalCWD)
-							}
-						}
-					}()
+							return false
+						})
+				})
+				if st.Error != "" {
+					ui.Text(u, st.Error).FillWidth().FontSize(11.5).TextColor(p.Vermilion)
+				}
+			})
+			ui.Row(u).Height(48).Padding(0, 18).Gap(8).BorderWidth(1, 0, 0, 0).
+				BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+				cancel := applyPressMicro(ui.ButtonBase(u.Key("sftp-pr-cancel")).Height(30).Padding(0, 13).Radius(7).
+					Border(1, p.BorderStrong).AlignItems(ui.Center))
+				if cancel.Hovered() {
+					cancel.Background(p.Hover)
+				}
+				cancel.Children(func() { ui.Text(u, "取消").FontSize(12).TextColor(p.TextSecondary) })
+				if cancel.Clicked() {
+					st.Open = false
+				}
+				disabled := st.Busy || strings.TrimSpace(st.InputName) == ""
+				ok := applyPressMicro(ui.ButtonBase(u.Key("sftp-pr-ok")).Height(30).MinWidth(65).Padding(0, 13).Gap(6).
+					Radius(7).Justify(ui.Center).AlignItems(ui.Center).Disabled(disabled))
+				bg, fg := p.InvertBg, p.InvertFg
+				if disabled {
+					bg, fg = p.Dock, p.TextMuted
+				} else if ok.Pressed() || ok.Hovered() {
+					bg, fg = p.Accent, p.Island
+				}
+				ok.Background(bg)
+				ok.Children(func() {
+					if st.Busy {
+						ui.Spinner(u).FontSize(12).TextColor(p.Accent)
+					}
+					ui.Text(u, action).FontSize(12).FontWeight(600).TextColor(fg)
+				})
+				if ok.Clicked() {
+					c.submitSFTPPrompt(st)
 				}
 			})
 		})
@@ -1769,9 +1739,8 @@ func (c *Controller) renderChmodModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(46).Padding(0, 20).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
-					ui.Text(u, "权限 · "+c.ChmodModal.Name).Font(theme.MonoFont).FontSize(13.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					xBtn := applyPressMicro(ui.ButtonBase(u.Key("ws-chm-x")).Padding(4).Radius(5))
-					xBtn.Children(func() { ui.Icon(u, theme.IconClose).FontSize(13).TextColor(p.TextMuted) })
+					ui.Text(u, "权限 · "+c.ChmodModal.Name).Font(theme.ContextMono(u)).FontSize(13.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
+					xBtn := closeButton(u, p, "ws-chm-x", "关闭文件权限设置", 28)
 					if xBtn.Clicked() {
 						c.ChmodModal.Open = false
 					}
@@ -1790,7 +1759,7 @@ func (c *Controller) renderChmodModal(u *ui.Context, p theme.Palette) {
 								b := applyPressMicro(ui.ButtonBase(u.Key(fmt.Sprintf("ws-chm-%d", bit))).Padding(4, 7).Gap(5).Radius(5).AlignItems(ui.Center))
 								b.Children(func() {
 									renderCheckSquare(u, p, c.ChmodModal.Bits[bit], p.Live)
-									ui.Text(u, pm).Font(theme.MonoFont).FontSize(11.5).TextColor(p.TextSecondary)
+									ui.Text(u, pm).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextSecondary)
 								})
 								if b.Clicked() {
 									c.ChmodModal.Bits[bit] = !c.ChmodModal.Bits[bit]
@@ -1802,7 +1771,7 @@ func (c *Controller) renderChmodModal(u *ui.Context, p theme.Palette) {
 
 				ui.Row(u).Height(36).Padding(0, 12).Radius(8).Background(p.SubSheet).AlignItems(ui.Center).Children(func() {
 					ui.Text(u, "预览").FontSize(11.5).TextColor(p.TextMuted).Grow(1)
-					ui.Text(u, fmt.Sprintf("%04o · %s", oct, sym)).Font(theme.MonoFont).FontSize(12.5).FontWeight(600).TextColor(p.Live)
+					ui.Text(u, fmt.Sprintf("%04o · %s", oct, sym)).Font(theme.ContextMono(u)).FontSize(12.5).FontWeight(600).TextColor(p.Live)
 				})
 			})
 
@@ -1817,252 +1786,22 @@ func (c *Controller) renderChmodModal(u *ui.Context, p theme.Palette) {
 						mode := os.FileMode(oct)
 						c.ChmodModal.Open = false
 						if tab != nil && tab.SFTPSvc != nil {
+							svc := tab.SFTPSvc
+							tid := c.PushToast(ToastLoading, "正在更新权限…")
 							go func() {
-								if err := tab.SFTPSvc.ChmodRemote(remotePath, mode); err == nil {
-									c.PostUI(func() { c.PushToast(ToastSuccess, fmt.Sprintf("权限已更新为 %04o", oct)) })
-									c.NavigateRemoteDir(tab, tab.RemoteCWD)
-								}
+								err := svc.ChmodRemote(remotePath, mode)
+								c.PostTabUI(tab, func() {
+									if err != nil {
+										c.FinishToast(tid, ToastError, "权限更新失败："+vault.RedactDisplay(err.Error(), c.PrivacyMask))
+										return
+									}
+									c.FinishToast(tid, ToastSuccess, fmt.Sprintf("权限已更新为 %04o", oct))
+									if tab.RemoteCWD == path.Dir(remotePath) && !tab.remoteFilePane.loading {
+										c.readSFTPDirectory(tab, tab.RemoteCWD, true, false)
+									}
+								})
 							}()
 						}
-					}
-				})
-		})
-	})
-}
-
-// --- Server Information Detail Modal (Requirement 2: 点开查看服务器信息) ---
-
-func (c *Controller) formatServerSummaryText(tab *SessionTab) string {
-	if tab == nil {
-		return ""
-	}
-	m := tab.Metrics
-	endpoint := "本机 Shell"
-	if !tab.IsLocal {
-		endpoint = c.maskEndpoint(tab.ConnCfg.Username, tab.ConnCfg.Host, tab.ConnCfg.Port)
-	}
-	osText := m.PrettyOS
-	if osText == "" {
-		osText = m.OSRelease
-	}
-	var lines []string
-	lines = append(lines, fmt.Sprintf("会话: %s (%s)", tab.Title, endpoint))
-	if m.Hostname != "" {
-		lines = append(lines, "主机名: "+vault.RedactDisplay(m.Hostname, c.PrivacyMask))
-	}
-	if osText != "" {
-		lines = append(lines, "系统: "+osText)
-	}
-	if m.OSRelease != "" || m.Arch != "" {
-		lines = append(lines, strings.TrimSpace("内核/架构: "+m.OSRelease+" "+m.Arch))
-	}
-	if m.CPUModel != "" || m.CPUCores > 0 {
-		lines = append(lines, fmt.Sprintf("处理器: %s (%d 核) · 当前 %.1f%%", m.CPUModel, m.CPUCores, m.CPUPercent))
-	}
-	if m.MemTotalBytes > 0 {
-		lines = append(lines, fmt.Sprintf("内存: %s / %s", mewosftp.FormatIECBytes(int64(m.MemUsedBytes)), mewosftp.FormatIECBytes(int64(m.MemTotalBytes))))
-	}
-	if m.DiskTotalBytes > 0 {
-		lines = append(lines, fmt.Sprintf("存储 (%s): %s / %s (%.1f%%)", m.DiskMount, mewosftp.FormatIECBytes(int64(m.DiskUsedBytes)), mewosftp.FormatIECBytes(int64(m.DiskTotalBytes)), m.DiskUsedPct))
-	}
-	lines = append(lines, "运行时长: "+monitor.FormatUptime(m.UptimeSec))
-	return strings.Join(lines, "\n")
-}
-
-func (c *Controller) renderServerInfoModal(u *ui.Context, p theme.Palette) {
-	tab := c.ActiveSession()
-	if tab == nil {
-		c.ServerInfoModalOpen = false
-		return
-	}
-	m := tab.Metrics
-
-	renderModalShell(u, p, &c.ServerInfoModalOpen, 540, func() {
-		ui.Column(u).FillWidth().Children(func() {
-			// Header
-			ui.Row(u).Height(48).Padding(0, 20).Gap(8).AlignItems(ui.Center).
-				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
-				Children(func() {
-					ui.Icon(u, theme.IconServer).FontSize(15).TextColor(p.Live)
-					ui.Text(u, "服务器信息").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary)
-					tagTxt := "SSH 远端"
-					if tab.IsLocal {
-						tagTxt = "本机环境"
-					}
-					ui.Row(u).Height(20).Padding(0, 7).Radius(5).Background(p.SubSheet).AlignItems(ui.Center).Children(func() {
-						ui.Text(u, tagTxt).FontSize(10.5).FontWeight(500).TextColor(p.TextSecondary)
-					})
-					ui.Spacer(u)
-					xBtn := applyPressMicro(ui.ButtonBase(u.Key("srv-info-x")).Padding(4).Radius(5))
-					xBtn.Children(func() { ui.Icon(u, theme.IconClose).FontSize(13).TextColor(p.TextMuted) })
-					if xBtn.Clicked() {
-						c.ServerInfoModalOpen = false
-					}
-				})
-
-			// Scrollable Details Body
-			ui.Scroll(u).MaxHeight(520).FillWidth().Children(func() {
-				ui.Column(u).Padding(16, 20).Gap(14).FillWidth().Children(func() {
-					// Section 1: System & Hardware Overview
-					ui.Column(u).Padding(13, 15).Gap(7).Radius(10).Background(p.SubSheet).FillWidth().Children(func() {
-						ui.Text(u, "系统与硬件").FontSize(11.5).FontWeight(600).TextColor(p.TextMuted).MarginBottom(2)
-
-						hn := m.Hostname
-						if hn == "" {
-							hn = tab.Title
-						}
-						renderQuietKeyVal(u, p, "主机名", vault.RedactDisplay(hn, c.PrivacyMask))
-
-						endpoint := "本机 Shell"
-						if !tab.IsLocal {
-							endpoint = c.maskEndpoint(tab.ConnCfg.Username, tab.ConnCfg.Host, tab.ConnCfg.Port)
-							if tab.RTTText != "" {
-								endpoint += " · " + tab.RTTText
-							}
-						}
-						renderQuietKeyVal(u, p, "连接端点", endpoint)
-
-						osDisplay := m.PrettyOS
-						if osDisplay == "" {
-							osDisplay = m.OSRelease
-						}
-						if osDisplay == "" {
-							osDisplay = "--"
-						}
-						renderQuietKeyVal(u, p, "操作系统", osDisplay)
-
-						kernArch := strings.TrimSpace(m.OSRelease)
-						if m.Arch != "" {
-							if kernArch != "" {
-								kernArch += " · " + m.Arch
-							} else {
-								kernArch = m.Arch
-							}
-						}
-						if kernArch != "" {
-							renderQuietKeyVal(u, p, "内核与架构", kernArch)
-						}
-
-						cpuDesc := m.CPUModel
-						if m.CPUCores > 0 {
-							if cpuDesc != "" {
-								cpuDesc = fmt.Sprintf("%s (%d 核)", cpuDesc, m.CPUCores)
-							} else {
-								cpuDesc = fmt.Sprintf("%d 逻辑核心", m.CPUCores)
-							}
-						}
-						if cpuDesc != "" {
-							renderQuietKeyVal(u, p, "处理器", cpuDesc)
-						}
-
-						renderQuietKeyVal(u, p, "运行时长", monitor.FormatUptime(m.UptimeSec))
-						if !tab.IsLocal && (m.Load1 > 0 || m.Load5 > 0 || m.Load15 > 0) {
-							renderQuietKeyVal(u, p, "平均负载 (1/5/15m)", fmt.Sprintf("%.2f / %.2f / %.2f", m.Load1, m.Load5, m.Load15))
-						}
-					})
-
-					// Section 2: Real-Time Compute & Memory Cards
-					ui.Row(u).Gap(10).FillWidth().Children(func() {
-						ui.Column(u).Grow(1).Padding(12, 14).Gap(6).Radius(10).Background(p.SubSheet).Children(func() {
-							ui.Row(u).AlignItems(ui.Center).Children(func() {
-								ui.Icon(u, theme.IconCpu).FontSize(13).TextColor(p.Live).MarginRight(6)
-								ui.Text(u, "处理器占用").FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary).Grow(1)
-								ui.Text(u, fmt.Sprintf("%.1f%%", m.CPUPercent)).Font(theme.MonoFont).FontSize(12).FontWeight(600).TextColor(p.TextPrimary)
-							})
-							renderThinTrack(u, p.BorderSubtle, metricBarColor(p, m.CPUPercent), float32(m.CPUPercent/100.0), 4.5)
-						})
-
-						memPct := float64(0)
-						memSub := "--"
-						if m.MemTotalBytes > 0 {
-							memPct = float64(m.MemUsedBytes) / float64(m.MemTotalBytes) * 100.0
-							memSub = fmt.Sprintf("%s / %s", formatCompactGiB(m.MemUsedBytes), formatCompactGiB(m.MemTotalBytes))
-						}
-						ui.Column(u).Grow(1).Padding(12, 14).Gap(6).Radius(10).Background(p.SubSheet).Children(func() {
-							ui.Row(u).AlignItems(ui.Center).Children(func() {
-								ui.Icon(u, theme.IconActivity).FontSize(13).TextColor(p.Live).MarginRight(6)
-								ui.Text(u, "物理内存").FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary).Grow(1)
-								ui.Text(u, memSub).Font(theme.MonoFont).FontSize(11.5).FontWeight(600).TextColor(p.TextPrimary)
-							})
-							renderThinTrack(u, p.BorderSubtle, metricBarColor(p, memPct), float32(memPct/100.0), 4.5)
-						})
-					})
-
-					// Section 3: Disk Mounts
-					if len(m.Disks) > 0 {
-						ui.Column(u).Padding(13, 15).Gap(9).Radius(10).Background(p.SubSheet).FillWidth().Children(func() {
-							ui.Row(u).AlignItems(ui.Center).Gap(6).Children(func() {
-								ui.Icon(u, theme.IconHardDrive).FontSize(13).TextColor(p.TextSecondary)
-								ui.Text(u, "存储挂载").FontSize(11.5).FontWeight(600).TextColor(p.TextMuted)
-							})
-							for i, d := range m.Disks {
-								dsk := d
-								ui.Column(u.Key(fmt.Sprintf("srv-dsk-%d", i))).Gap(4).FillWidth().Children(func() {
-									ui.Row(u).AlignItems(ui.Center).Gap(8).Children(func() {
-										ui.Text(u, dsk.Mount).Font(theme.MonoFont).FontSize(11.5).FontWeight(600).TextColor(p.TextPrimary)
-										ui.Text(u, dsk.Filesystem).Font(theme.MonoFont).FontSize(10.5).TextColor(p.TextMuted).Grow(1).SingleLine()
-										ui.Text(u, fmt.Sprintf("%s / %s (%.0f%%)", formatCompactGiB(dsk.UsedBytes), formatCompactGiB(dsk.TotalBytes), dsk.UsedPct)).
-											Font(theme.MonoFont).FontSize(11).TextColor(p.TextSecondary).SingleLine()
-									})
-									renderThinTrack(u, p.BorderSubtle, metricBarColor(p, dsk.UsedPct), float32(dsk.UsedPct/100.0), 4)
-								})
-							}
-						})
-					}
-
-					// Section 4: Network Interface
-					ui.Column(u).Padding(13, 15).Gap(7).Radius(10).Background(p.SubSheet).FillWidth().Children(func() {
-						ifc := m.NetInterface
-						if ifc == "" {
-							ifc = "默认接口"
-						}
-						ui.Text(u, "网络吞吐 · "+ifc).FontSize(11.5).FontWeight(600).TextColor(p.TextMuted).MarginBottom(1)
-						renderQuietKeyVal(u, p, "实时速率", fmt.Sprintf("↓ %s/s  ·  ↑ %s/s", mewosftp.FormatIECBytes(int64(m.NetRxBps)), mewosftp.FormatIECBytes(int64(m.NetTxBps))))
-						if m.NetRxTotal > 0 || m.NetTxTotal > 0 {
-							renderQuietKeyVal(u, p, "累计流量", fmt.Sprintf("总收 %s  ·  总发 %s", mewosftp.FormatIECBytes(int64(m.NetRxTotal)), mewosftp.FormatIECBytes(int64(m.NetTxTotal))))
-						}
-					})
-				})
-			})
-
-			// Footer Actions
-			ui.Row(u).Height(50).Padding(0, 20).Gap(10).
-				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).AlignItems(ui.Center).
-				Children(func() {
-					rfBtn := applyPressMicro(ui.ButtonBase(u.Key("srv-info-refresh")).Height(31).Padding(0, 12).Gap(6).Radius(7).
-						Border(1, p.BorderStrong).AlignItems(ui.Center).Disabled(tab.RefreshingVitals))
-					rfBtn.Children(func() {
-						if tab.RefreshingVitals {
-							ui.Spinner(u).FontSize(11.5).TextColor(p.Live)
-						} else {
-							ui.Icon(u, theme.IconRefresh).FontSize(12).TextColor(p.TextSecondary)
-						}
-						ui.Text(u, "刷新").FontSize(12).TextColor(p.TextPrimary)
-					})
-					if rfBtn.Clicked() && !tab.RefreshingVitals {
-						c.RefreshSessionMetricsNow(tab)
-					}
-
-					ui.Spacer(u)
-
-					cpBtn := applyPressMicro(ui.ButtonBase(u.Key("srv-info-copy")).Height(31).Padding(0, 13).Gap(6).Radius(7).
-						Border(1, p.BorderStrong).AlignItems(ui.Center))
-					cpBtn.Children(func() {
-						ui.Icon(u, theme.IconCopy).FontSize(12).TextColor(p.TextSecondary)
-						ui.Text(u, "复制信息").FontSize(12).TextColor(p.TextPrimary)
-					})
-					if cpBtn.Clicked() {
-						mygo.Clipboard.WriteText(c.formatServerSummaryText(tab))
-						c.PushToast(ToastSuccess, "已复制服务器信息")
-					}
-
-					okBtn := applyPressMicro(ui.ButtonBase(u.Key("srv-info-close")).Height(31).Padding(0, 16).Radius(7).
-						Background(p.InvertBg).AlignItems(ui.Center))
-					okBtn.Children(func() {
-						ui.Text(u, "关闭").FontSize(12).FontWeight(600).TextColor(p.InvertFg)
-					})
-					if okBtn.Clicked() {
-						c.ServerInfoModalOpen = false
 					}
 				})
 		})

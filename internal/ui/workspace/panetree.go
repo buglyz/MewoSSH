@@ -289,7 +289,7 @@ func (c *Controller) renderSinglePaneLeaf(u *ui.Context, p theme.Palette, tab *S
 				if dirLabel == "" {
 					dirLabel = tab.Title
 				}
-				ui.Text(u, dirLabel).Font(theme.MonoFont).FontSize(10.5).TextColor(p.TextSecondary).SingleLine()
+				ui.Text(u, dirLabel).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextSecondary).SingleLine()
 				if isZoomed {
 					ui.Text(u, "· 已放大 (Ctrl+Shift+Enter 还原)").FontSize(10).TextColor(p.Live)
 				}
@@ -311,11 +311,7 @@ func (c *Controller) renderSinglePaneLeaf(u *ui.Context, p theme.Palette, tab *S
 				c.TogglePaneZoom(tab)
 			}
 
-			xBtn := ui.ButtonBase(u.Key(fmt.Sprintf("pane-close-%s", leaf.ID))).Padding(3).Radius(4).Tooltip("关闭此分屏窗格")
-			if xBtn.Hovered() {
-				xBtn.Background(p.VermilionSoft)
-			}
-			xBtn.Children(func() { ui.Icon(u, theme.IconClose).FontSize(10.5).TextColor(p.TextMuted) })
+			xBtn := closeButton(u, p, "pane-close-"+leaf.ID, "关闭此分屏窗格", 22)
 			if xBtn.Clicked() {
 				c.ClosePaneInTab(tab, leaf.ID)
 			}

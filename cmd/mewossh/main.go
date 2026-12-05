@@ -39,11 +39,13 @@ func main() {
 	dataDirFlag := flag.String("data-dir", "", "Custom directory for mewossh.db and device KEK")
 	openLocalFlag := flag.Bool("local-shell", false, "Automatically open a local shell tab on launch")
 	smokeShotFlag := flag.String("smoke-shot", "", "Capture production app window PNG for verification and exit")
-	smokeSceneFlag := flag.String("smoke-scene", "default", "Scene to prepare when --smoke-shot is set (default | split | tunnels | settings)")
+	smokeSceneFlag := flag.String("smoke-scene", "default", "Scene for --smoke-shot (default | split | keys | keys-dialog | tunnels | transfers | settings | about | sftp | server-info)")
 	flag.Parse()
 
 	mygo.App.SetName("MewoSSH")
-	mygo.App.SetVersion("1.0.0")
+	if mygo.App.Version() == "" {
+		mygo.App.SetVersion("1.0.0")
+	}
 	mygo.Use(updater.Plugin)
 	assets.RegisterFonts()
 
@@ -53,21 +55,21 @@ func main() {
 		if err != nil {
 			log.Fatalf("init MewoSSH workspace failed: %v", err)
 		}
+		ctrl.CaptureMetrics = *smokeShotFlag != ""
 
-		bg := "#111113"
-		if !ctrl.Prefs.Dark {
-			bg = "#E4E2DC"
+		stateKey := "main-workspace"
+		if *smokeShotFlag != "" || *dataDirFlag != "" {
+			stateKey = ""
 		}
-
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "MewoSSH",
-			StateKey:        "main-workspace",
+			StateKey:        stateKey,
 			Width:           1360,
 			Height:          840,
 			MinWidth:        860,
 			MinHeight:       540,
 			TitleBarStyle:   mygo.TitleBarHidden,
-			BackgroundColor: bg,
+			BackgroundColor: ctrl.BackgroundColor(),
 			Content:         ui.View(ctrl.View),
 		})
 		_ = win.SetIcon(assets.AppIconPNG())
@@ -101,8 +103,19 @@ func main() {
 				ctrl.HubSection = 2
 				ctrl.TunnelsSub = 1
 			case "settings":
+				ctrl.OpenSettings()
+			case "about":
+				ctrl.OpenSettings()
+				ctrl.SettingsPage = 4
+			case "keys-dialog":
 				ctrl.ActiveTabIdx = 0
-				ctrl.HubSection = 3
+				ctrl.HubSection = 1
+				ctrl.KeyModal.Open = true
+			case "transfers":
+				ctrl.ShowTransfers = true
+			case "sftp":
+				ctrl.StageMode = 1
+				ctrl.SftpRightSide = true
 			case "server-info":
 				ctrl.ServerInfoModalOpen = true
 			}

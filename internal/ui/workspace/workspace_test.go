@@ -47,6 +47,11 @@ func TestAcceptanceFontMotionSidebarCleanupAndKeyDragImport(t *testing.T) {
 		Tags:      []string{"edge", "prod"},
 		Favorite:  true,
 	})
+	if _, err := ctrl.Store.SaveConnection(ctx, core.Connection{
+		Name: "imported.example.test", Host: "imported.example.test", Port: 22, Username: "deploy", AuthType: core.AuthAgent,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	_ = ctrl.Store.UpsertKnownHost(ctx, core.KnownHostRecord{
 		HostPort:          "103.42.18.84:2222",
 		KeyType:           "ssh-ed25519",
@@ -72,7 +77,7 @@ func TestAcceptanceFontMotionSidebarCleanupAndKeyDragImport(t *testing.T) {
 	tester := ui.NewTester(ctrl.View, 1360, 840)
 
 	// 2. Traverse routes with animated transitions & theme crossfades (zero duplicate Key panics)
-	for sec := 0; sec <= 3; sec++ {
+	for sec := 0; sec < 3; sec++ {
 		ctrl.SwitchHubSection(sec)
 		tester.Frame()
 		tester.Advance(100 * time.Millisecond)
@@ -87,7 +92,7 @@ func TestAcceptanceFontMotionSidebarCleanupAndKeyDragImport(t *testing.T) {
 	tester.Frame()
 
 	// Verify Hub Sidebar Status Card is pinned to the bottom-left (Y > 640 in 840px window)
-	ctrl.SwitchHubSection(3)
+	ctrl.SwitchHubSection(0)
 	tester.Frame()
 	tester.Advance(220 * time.Millisecond)
 	tester.Frame()
@@ -170,7 +175,7 @@ func TestAcceptanceFontMotionSidebarCleanupAndKeyDragImport(t *testing.T) {
 			tester.Advance(220 * time.Millisecond)
 			tester.Frame()
 			for _, txt := range tester.Texts() {
-				if strings.Contains(txt, "103.42.18.84") {
+				if strings.Contains(txt, "103.42.18.84") || strings.Contains(txt, "imported.example.test") {
 					t.Fatalf("PRIVACY LEAK in HubSection=%d sub=%d: %q", sec, sub, txt)
 				}
 			}

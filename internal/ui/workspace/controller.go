@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"mewossh/assets"
@@ -26,6 +27,7 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	gossh "golang.org/x/crypto/ssh"
 )
 
 type SessionState string
@@ -82,21 +84,18 @@ type SessionTab struct {
 	PathEditInput   string
 	ShowHiddenFiles bool
 	SFTPFilter      string
-	SFTPRefreshing  bool
 	SFTPPullOffset  ui.Point
-	RemoteScroll    ui.ScrollState
-	LocalScroll     ui.ScrollState
 	RemoteFiles     []mewosftp.FileEntry
 	RemoteMenus     []bool
 	LocalFiles      []mewosftp.FileEntry
 	LocalMenus      []bool
-	SelectedFile    string
 	SFTPError       string
+	localFilePane   filePaneState
+	remoteFilePane  filePaneState
 
 	Editor           *EditorSession
 	Metrics          core.HostMetricsSnapshot
-	MetricSample     monitor.SampleState
-	MetricMu         sync.Mutex
+	metricRefresh    chan struct{}
 	RefreshingVitals bool
 	DetachedWin      *mygo.Window
 	StopBgCh         chan struct{}
@@ -129,6 +128,7 @@ type conflictReply struct {
 }
 
 type PendingConflictDialog struct {
+	Tab        *SessionTab
 	Prompt     mewosftp.ConflictPrompt
 	ApplyToAll bool
 	ReplyCh    chan conflictReply
@@ -184,6 +184,7 @@ type KeyModalState struct {
 	Open             bool
 	ModeIdx          int // 0: 生成密钥对, 1: 导入/粘贴私钥
 	Name             string
+	GroupID          string
 	AlgoIdx          int // 0: Ed25519, 1: ECDSA P-256, 2: RSA 4096
 	Passphrase       string
 	RawKeyText       string
@@ -193,16 +194,13 @@ type KeyModalState struct {
 }
 
 type TunnelDraft struct {
-	Open       bool
-	EditingID  string
-	Name       string
-	KindIdx    int // 0: L, 1: D, 2: R
-	ConnIdx    int
-	BindAll    bool
-	BindPort   string
-	TargetHost string
-	TargetPort string
-	AutoStart  bool
+	Open, Busy, Removing, AutoStart, Standalone bool
+	RevealAddresses                             bool
+	EditingID, Name, ConnectionID               string
+	KindIdx                                     int // 0: L, 1: D, 2: R
+	BindAddr, BindPort                          string
+	TargetHost, TargetPort                      string
+	ErrorMsg                                    string
 }
 
 type ProxyDraft struct {
@@ -238,8 +236,11 @@ type SFTPPromptState struct {
 	Kind      string // "mkdir" | "touch" | "rename"
 	Tab       *SessionTab
 	IsRemote  bool
+	Dir       string
 	OldPath   string
 	InputName string
+	Busy      bool
+	Error     string
 }
 
 type ChmodModalState struct {
@@ -253,21 +254,25 @@ type ChmodModalState struct {
 }
 
 type AppPreferences struct {
-	Dark                  bool    `json:"dark"`
-	TermDarkScheme        string  `json:"term_dark_scheme"`
-	TermLightScheme       string  `json:"term_light_scheme"`
-	TermFontSize          float32 `json:"term_font_size"`
-	TermMinContrast       float32 `json:"term_min_contrast"`
-	LocalDefaultDir       string  `json:"local_default_dir"`
-	UIZoom                float32 `json:"ui_zoom"`
-	ClipboardClearSec     int     `json:"clipboard_clear_sec"`
-	MinimizeToTray        bool    `json:"minimize_to_tray"`
-	ConfirmMultilinePaste bool    `json:"confirm_multiline_paste"`
-	RestoreWorkspace      bool    `json:"restore_workspace"`
+	Dark                  bool              `json:"dark"`
+	ColorScheme           theme.ColorScheme `json:"color_scheme"`
+	Font                  theme.FontChoice  `json:"font"`
+	PrivacyMask           bool              `json:"privacy_mask"`
+	TermDarkScheme        string            `json:"term_dark_scheme"`
+	TermLightScheme       string            `json:"term_light_scheme"`
+	TermFontSize          float32           `json:"term_font_size"`
+	TermMinContrast       float32           `json:"term_min_contrast"`
+	LocalDefaultDir       string            `json:"local_default_dir"`
+	UIZoom                float32           `json:"ui_zoom"`
+	ClipboardClearSec     int               `json:"clipboard_clear_sec"`
+	MinimizeToTray        bool              `json:"minimize_to_tray"`
+	ConfirmMultilinePaste bool              `json:"confirm_multiline_paste"`
+	RestoreWorkspace      bool              `json:"restore_workspace"`
 }
 
 type Controller struct {
 	Win         *mygo.Window
+	postUITest  func(func()) // serial frame dispatcher for a windowless UI tester
 	Tray        *mygo.Tray
 	Quitting    bool
 	DataDir     string
@@ -279,33 +284,35 @@ type Controller struct {
 	DetachedMap map[string]*mygo.Window
 
 	// UI Navigation, Motion & Feedback State
-	Prefs             AppPreferences
-	PrivacyMask       bool
-	ShowWing          bool
-	ActiveTabIdx      int // 0: 工作台 (Hub), 1..N: Sessions[idx-1]
-	TabSlideDir       float32
-	HubSection        int // 0: 主机, 1: 密钥与凭据, 2: 端口转发, 3: 设置
-	PageSlideDir      float32
-	HomeFilter        string
-	ActiveFolderID    string
-	CollapsedFolders  map[string]bool
-	ActiveTagFilter   string
-	OnlyFavorites     bool
-	StageMode         int // 0: 终端, 1: 分屏 SFTP, 2: 在线编辑
-	SftpRightSide     bool
-	DualPaneSFTP      bool
-	BroadcastMode     bool
-	ShowTransfers     bool
-	RefreshingHub     bool
-	HubPullOffset     ui.Point
-	HubScroll         ui.ScrollState
+	Prefs               AppPreferences
+	PrivacyMask         bool
+	ShowWing            bool
+	ActiveTabIdx        int // 0: 工作台 (Hub), 1..N: Sessions[idx-1]
+	TabSlideDir         float32
+	HubSection          int // 0: 主机, 1: 密钥与凭据, 2: 端口转发, 3: 设置
+	PageSlideDir        float32
+	HomeFilter          string
+	ActiveFolderID      string
+	CollapsedFolders    map[string]bool
+	ActiveTagFilter     string
+	OnlyFavorites       bool
+	StageMode           int // 0: 终端, 1: 分屏 SFTP, 2: 在线编辑
+	SftpRightSide       bool
+	DualPaneSFTP        bool
+	BroadcastMode       bool
+	ShowTransfers       bool
+	RefreshingHub       bool
+	HubPullOffset       ui.Point
+	HubScroll           ui.ScrollState
 	HelpPopoverHosts    bool
 	HelpPopoverKeys     bool
 	HelpPopoverTunnel   bool
-	HelpPopoverPrefs    bool
 	PerfPanelTab        int // 0: 核心 (CPU/内存), 1: 存储 (磁盘/交换), 2: 网络 (吞吐/负载)
 	PerfSlideDir        float32
 	ServerInfoModalOpen bool
+	ServerInfoPanel     int
+	visibleMetrics      atomic.Pointer[SessionTab]
+	CaptureMetrics      bool // Capture real samples when smoke verification keeps its native window hidden.
 
 	Toasts            []ToastNotice
 	ConnectingTunnels map[string]bool
@@ -322,6 +329,10 @@ type Controller struct {
 	ConnMenus    []bool
 	SelectedConn int
 	SSHKeys      []core.SSHKeyRecord
+	SSHKeyGroups []core.SSHKeyGroup
+	KeyGroupView string
+	KeyGroupEdit keyGroupDraft
+	KeyGroupMove keyGroupMove
 	KeyRefCounts map[string][]string
 	SelectedKey  int
 	KeysSubTab   int
@@ -332,13 +343,18 @@ type Controller struct {
 	Sessions     []*SessionTab
 
 	// Transfers Queue & Active Cancel/Pause Handles
-	TransfersMu  sync.Mutex
-	Transfers    []core.TransferItem
-	transferCtrl map[string]*transferControl
+	TransfersMu          sync.Mutex
+	Transfers            []core.TransferItem
+	transferCtrl         map[string]*transferControl
+	transferProgressDraw time.Time // guarded by TransfersMu
 
 	// Interactive Inputs & Command History
 	SearchQuery    string
+	SettingsOpen   bool
+	SettingsPage   int
 	SettingsQuery  string
+	prefsWrites    chan AppPreferences
+	prefsDone      chan struct{}
 	CommandInput   string
 	CommandHistory []string
 	CommandHistIdx int
@@ -372,7 +388,7 @@ type Controller struct {
 	ProxyModal      ProxyDraft
 	FolderModal     FolderDraft
 	BackupModal     BackupModalState
-	SFTPPromptModal SFTPPromptState
+	SFTPPromptModal *SFTPPromptState
 	ChmodModal      ChmodModalState
 
 	standaloneMu    sync.Mutex
@@ -405,8 +421,9 @@ func NewController(ctx context.Context, dataDir string) (*Controller, error) {
 		Tunnels: tunnel.NewManager(),
 		Prefs: AppPreferences{
 			Dark:                  true,
-			TermDarkScheme:        "Catppuccin Mocha",
-			TermLightScheme:       "Catppuccin Latte",
+			Font:                  theme.FontHarmony,
+			TermDarkScheme:        "workspace",
+			TermLightScheme:       "workspace",
 			TermFontSize:          12.5,
 			TermMinContrast:       4.8,
 			LocalDefaultDir:       defaultLocalDir,
@@ -430,11 +447,26 @@ func NewController(ctx context.Context, dataDir string) (*Controller, error) {
 		transferCtrl:      make(map[string]*transferControl),
 		CommandHistIdx:    -1,
 		KeyModal:          KeyModalState{Name: "mewossh-ed25519"},
+		KeyGroupView:      allKeyGroups,
 		standaloneConns:   make(map[string]*mewossh.DialResult),
 		closed:            make(chan struct{}),
+		prefsWrites:       make(chan AppPreferences, 1),
+		prefsDone:         make(chan struct{}),
 	}
 
 	_, _ = st.GetPreference(ctx, "ui_prefs", &c.Prefs)
+	if c.Prefs.ColorScheme == "" {
+		c.Prefs.ColorScheme = theme.SchemeJade
+		// Older builds already paired the default Ghostty themes with
+		// workspace backgrounds. Preserve that pairing across upgrades.
+		if c.Prefs.TermDarkScheme == "Catppuccin Mocha" {
+			c.Prefs.TermDarkScheme = "workspace"
+		}
+		if c.Prefs.TermLightScheme == "Catppuccin Latte" {
+			c.Prefs.TermLightScheme = "workspace"
+		}
+	}
+	c.PrivacyMask = c.Prefs.PrivacyMask
 	if c.Prefs.TermFontSize < 10 {
 		c.Prefs.TermFontSize = 12.5
 	}
@@ -442,10 +474,13 @@ func NewController(ctx context.Context, dataDir string) (*Controller, error) {
 		c.Prefs.TermMinContrast = 4.8
 	}
 	if c.Prefs.TermDarkScheme == "" {
-		c.Prefs.TermDarkScheme = "Catppuccin Mocha"
+		c.Prefs.TermDarkScheme = "workspace"
+	}
+	if c.Prefs.TermDarkScheme == "Tokyo Night" {
+		c.Prefs.TermDarkScheme = "TokyoNight"
 	}
 	if c.Prefs.TermLightScheme == "" {
-		c.Prefs.TermLightScheme = "Catppuccin Latte"
+		c.Prefs.TermLightScheme = "workspace"
 	}
 	if c.Prefs.UIZoom < 0.8 || c.Prefs.UIZoom > 1.5 {
 		c.Prefs.UIZoom = 1.0
@@ -477,6 +512,7 @@ func NewController(ctx context.Context, dataDir string) (*Controller, error) {
 	c.Verifier = mewossh.NewHostKeyVerifier(st, c.promptHostKeyFromWorker)
 	c.ReloadAllFromDB(ctx)
 	go c.runVaultIdleWatchdog()
+	go c.writePreferences()
 
 	return c, nil
 }
@@ -484,6 +520,10 @@ func NewController(ctx context.Context, dataDir string) (*Controller, error) {
 // --- Unified Toast Feedback & Pull-to-Refresh ---
 
 func (c *Controller) SwitchHubSection(next int) {
+	if next == 3 {
+		c.OpenSettings()
+		return
+	}
 	if next == c.HubSection {
 		return
 	}
@@ -625,9 +665,11 @@ func (c *Controller) HandleDroppedKeyFiles(paths []string) {
 	c.KeyDropStatus = "正在校验并导入密钥..."
 
 	filesCopy := append([]string(nil), paths...)
+	groupID := c.keyGroupForNewKey()
 	go func() {
 		var importedNames []string
 		var lastErr string
+		var latestKeyID string
 
 		for _, fp := range filesCopy {
 			base := filepath.Base(fp)
@@ -651,6 +693,7 @@ func (c *Controller) HandleDroppedKeyFiles(paths []string) {
 			}
 			if vErr := ValidatePrivateKeyCandidate(raw); vErr != nil {
 				lastErr = fmt.Sprintf("%s：%v", base, vErr)
+				clear(raw)
 				continue
 			}
 
@@ -662,7 +705,12 @@ func (c *Controller) HandleDroppedKeyFiles(paths []string) {
 			if pErr != nil {
 				if errors.Is(pErr, mewossh.ErrEncryptedKeyNeedsPass) {
 					rawCopy := append([]byte(nil), raw...)
+					clear(raw)
 					c.PostUI(func() {
+						if latestKeyID != "" {
+							c.ReloadAllFromDB(context.Background())
+							c.selectManagedKey(latestKeyID)
+						}
 						c.ImportingKeyBusy = false
 						c.KeyDropIsError = false
 						c.KeyDropStatus = "检测到受口令保护的私钥，请输入解密口令"
@@ -670,6 +718,7 @@ func (c *Controller) HandleDroppedKeyFiles(paths []string) {
 							Open:             true,
 							ModeIdx:          1,
 							Name:             keyName,
+							GroupID:          groupID,
 							PendingFileBytes: rawCopy,
 							ErrorMsg:         "请输入私钥口令完成导入",
 						}
@@ -677,41 +726,39 @@ func (c *Controller) HandleDroppedKeyFiles(paths []string) {
 					return
 				}
 				lastErr = fmt.Sprintf("解析 %s 失败: %v", base, pErr)
+				clear(raw)
 				continue
 			}
 
 			ctx := context.Background()
-			secID, sErr := c.Store.PutSecret(ctx, c.Vault, "", core.SecretPrivateKey, raw)
-			if sErr != nil {
-				lastErr = fmt.Sprintf("加密保存 %s 失败: %v", base, sErr)
-				continue
-			}
 			algo := "Ed25519"
 			if strings.HasPrefix(pubLine, "ssh-rsa") {
 				algo = "RSA"
 			} else if strings.HasPrefix(pubLine, "ecdsa-") {
 				algo = "ECDSA"
 			}
-			saved, kErr := c.Store.SaveSSHKey(ctx, core.SSHKeyRecord{
-				Name:               keyName,
-				Algorithm:          algo,
-				Bits:               bits,
-				FingerprintSHA256:  fprint,
-				PublicKey:          pubLine,
-				PrivateKeySecretID: secID,
-			})
+			saved, kErr := c.Store.CreateSSHKey(ctx, c.Vault, core.SSHKeyRecord{
+				Name:              keyName,
+				GroupID:           groupID,
+				Algorithm:         algo,
+				Bits:              bits,
+				FingerprintSHA256: fprint,
+				PublicKey:         pubLine,
+			}, raw, nil)
+			clear(raw)
 			if kErr != nil {
 				lastErr = fmt.Sprintf("写入密钥库失败: %v", kErr)
 				continue
 			}
 			importedNames = append(importedNames, fmt.Sprintf("%s (%s)", saved.Name, saved.Algorithm))
+			latestKeyID = saved.ID
 		}
 
 		c.PostUI(func() {
 			c.ImportingKeyBusy = false
 			if len(importedNames) > 0 {
 				c.ReloadAllFromDB(context.Background())
-				c.SelectedKey = 0
+				c.selectManagedKey(latestKeyID)
 				msg := "已导入密钥：" + strings.Join(importedNames, "、")
 				c.KeyDropIsError = false
 				c.KeyDropStatus = msg
@@ -736,9 +783,13 @@ func (c *Controller) runVaultIdleWatchdog() {
 		case <-c.closed:
 			return
 		case <-ticker.C:
-			var timeoutSec int
-			c.PostUI(func() { timeoutSec = c.VaultCfg.LockTimeoutSec })
-			if timeoutSec > 0 && c.Vault.CheckIdleTimeout(time.Duration(timeoutSec)*time.Second) {
+			var timeout int
+			if c.Win != nil {
+				mygo.RunOnMain(func() { timeout = c.VaultCfg.LockTimeoutSec })
+			} else {
+				timeout = c.VaultCfg.LockTimeoutSec
+			}
+			if timeout > 0 && c.Vault.CheckIdleTimeout(time.Duration(timeout)*time.Second) {
 				c.PostUI(func() {
 					c.PushToast(ToastInfo, "保险箱因闲置已自动锁定")
 					c.RefreshTrayMenu()
@@ -751,9 +802,20 @@ func (c *Controller) runVaultIdleWatchdog() {
 func (c *Controller) PostUI(fn func()) {
 	if c.Win != nil {
 		c.Win.Update(fn)
+	} else if c.postUITest != nil {
+		c.postUITest(fn)
 	} else {
 		fn()
 	}
+}
+
+func (c *Controller) PostTabUI(tab *SessionTab, fn func()) {
+	c.PostUI(func() {
+		fn()
+		if tab != nil && tab.DetachedWin != nil && !tab.DetachedWin.IsDestroyed() {
+			tab.DetachedWin.Invalidate()
+		}
+	})
 }
 
 func (c *Controller) SaveWorkspaceSnapshotSync() {
@@ -823,12 +885,13 @@ func (c *Controller) Close() {
 	default:
 		close(c.closed)
 	}
+	close(c.prefsWrites)
+	<-c.prefsDone
 	c.SaveWorkspaceSnapshotSync()
 	if c.Tray != nil {
 		c.Tray.Destroy()
 		c.Tray = nil
 	}
-	c.Tunnels.StopAll()
 	for _, w := range c.DetachedMap {
 		if w != nil && !w.IsDestroyed() {
 			w.Destroy()
@@ -842,6 +905,7 @@ func (c *Controller) Close() {
 		_ = dr.CloseAll()
 	}
 	c.standaloneMu.Unlock()
+	c.Tunnels.StopAll()
 	_ = c.Store.Close()
 }
 
@@ -849,14 +913,15 @@ func (c *Controller) ReloadAllFromDB(ctx context.Context) {
 	flds, _ := c.Store.ListFolders(ctx)
 	conns, _ := c.Store.ListConnections(ctx)
 	keys, _ := c.Store.ListSSHKeys(ctx)
+	keyGroups, _ := c.Store.ListSSHKeyGroups(ctx)
 	khs, _ := c.Store.ListKnownHosts(ctx)
 	fwds, _ := c.Store.ListPortForwards(ctx)
 	prxs, _ := c.Store.ListProxies(ctx)
 
 	refs := make(map[string][]string, len(keys))
-	for _, k := range keys {
-		if names, err := c.Store.CountKeyReferences(ctx, k.ID); err == nil && len(names) > 0 {
-			refs[k.ID] = names
+	for _, conn := range conns {
+		if conn.KeyID != "" {
+			refs[conn.KeyID] = append(refs[conn.KeyID], conn.Name)
 		}
 	}
 
@@ -864,6 +929,7 @@ func (c *Controller) ReloadAllFromDB(ctx context.Context) {
 	c.Connections = conns
 	c.ConnMenus = make([]bool, len(conns))
 	c.SSHKeys = keys
+	c.SSHKeyGroups = keyGroups
 	c.KeyRefCounts = refs
 	c.KnownHosts = khs
 	c.ForwardRules = fwds
@@ -887,28 +953,64 @@ func (c *Controller) AllUniqueTags() []string {
 }
 
 func (c *Controller) SavePrefsAsync() {
+	select {
+	case <-c.closed:
+		return
+	default:
+	}
 	snap := c.Prefs
-	go func() {
-		_ = c.Store.SetPreference(context.Background(), "ui_prefs", snap)
-	}()
+	select {
+	case c.prefsWrites <- snap:
+	default:
+		// The UI can produce changes faster than SQLite writes. Only the latest
+		// pending snapshot is needed; the worker never writes out of order.
+		select {
+		case <-c.prefsWrites:
+		default:
+		}
+		c.prefsWrites <- snap
+	}
+}
+
+func (c *Controller) writePreferences() {
+	defer close(c.prefsDone)
+	for snap := range c.prefsWrites {
+		if err := c.Store.SetPreference(context.Background(), "ui_prefs", snap); err != nil {
+			c.PostUI(func() { c.PushToast(ToastError, "保存设置失败："+vault.SanitizeLogText(err.Error())) })
+		}
+	}
+}
+
+func (c *Controller) BackgroundColor() string {
+	bg := theme.WorkspacePalette(c.Prefs.Dark, c.Prefs.ColorScheme).Chassis
+	return fmt.Sprintf("#%02x%02x%02x", bg.R, bg.G, bg.B)
 }
 
 func (c *Controller) SetAppearance(dark, privacy bool) {
 	c.Prefs.Dark = dark
+	c.Prefs.PrivacyMask = privacy
 	c.PrivacyMask = privacy
-	bg := "#111113"
-	if !dark {
-		bg = "#E4E2DC"
+	c.updateWindowAppearance()
+	c.RefreshTrayMenu()
+	for _, tab := range c.Sessions {
+		if dw := tab.DetachedWin; dw != nil && !dw.IsDestroyed() {
+			dw.SetTitle("MewoSSH · " + c.displaySessionName(tab))
+		}
 	}
+	c.SavePrefsAsync()
+}
+
+func (c *Controller) updateWindowAppearance() {
+	bg := c.BackgroundColor()
 	if c.Win != nil {
 		_ = c.Win.SetBackgroundColor(bg)
 	}
 	for _, dw := range c.DetachedMap {
 		if dw != nil && !dw.IsDestroyed() {
 			_ = dw.SetBackgroundColor(bg)
+			dw.Update(func() {})
 		}
 	}
-	c.SavePrefsAsync()
 }
 
 func (c *Controller) CopySensitiveToClipboard(secretText, label string) {
@@ -921,36 +1023,47 @@ func (c *Controller) CopySensitiveToClipboard(secretText, label string) {
 }
 
 func (c *Controller) buildTerminalThemes() (lightTh, darkTh *terminal.Theme) {
-	darkTh, _ = terminal.GhosttyTheme(c.Prefs.TermDarkScheme)
-	if darkTh == nil {
-		darkTh, _ = terminal.GhosttyTheme("Catppuccin Mocha")
+	build := func(name, defaultName string, dark bool) *terminal.Theme {
+		p := theme.WorkspacePalette(dark, c.Prefs.ColorScheme)
+		var th *terminal.Theme
+		if name != "workspace" {
+			th, _ = terminal.GhosttyTheme(name)
+		}
+		follow := th == nil
+		if follow {
+			th, _ = terminal.GhosttyTheme(defaultName)
+			if th == nil {
+				th = terminal.LightTheme()
+				if dark {
+					th = terminal.DarkTheme()
+				}
+			}
+		}
+		cp := *th
+		if follow {
+			cp.Background, cp.Foreground = p.Island, p.TextPrimary
+			cp.Cursor = p.Accent
+		} else {
+			cp.Cursor = cp.Foreground
+		}
+		cp.CursorText = cp.Background
+		return &cp
 	}
-	if darkTh != nil {
-		cp := *darkTh
-		cp.Background = ui.Hex("#18181B")
-		cp.Foreground = ui.Hex("#F4F4F5")
-		cp.Cursor = ui.Hex("#E54D2E")
-		cp.CursorText = ui.Hex("#18181B")
-		darkTh = &cp
-	}
-	lightTh, _ = terminal.GhosttyTheme(c.Prefs.TermLightScheme)
-	if lightTh == nil {
-		lightTh, _ = terminal.GhosttyTheme("Catppuccin Latte")
-	}
-	if lightTh != nil {
-		cp := *lightTh
-		cp.Background = ui.Hex("#FAF9F5")
-		cp.Foreground = ui.Hex("#18181B")
-		cp.Cursor = ui.Hex("#D94326")
-		cp.CursorText = ui.Hex("#FAF9F5")
-		lightTh = &cp
-	}
-	return lightTh, darkTh
+	return build(c.Prefs.TermLightScheme, "Catppuccin Latte", false),
+		build(c.Prefs.TermDarkScheme, "Catppuccin Mocha", true)
+}
+
+func (c *Controller) terminalFont() terminal.Font {
+	return terminal.Font{Family: c.Prefs.Font.CodeFamily(), Size: c.Prefs.TermFontSize, CellWidth: 0.58, LineHeight: 1.35, Features: []string{"tnum"}}
+}
+
+func (c *Controller) editorFont() ui.Font {
+	return ui.Font{Family: c.Prefs.Font.CodeFamily(), Size: c.Prefs.TermFontSize, LineHeight: 1.45}
 }
 
 func (c *Controller) ApplyTerminalPreferences() {
 	lightTh, darkTh := c.buildTerminalThemes()
-	f := terminal.Font{Family: theme.MonoFont, Size: c.Prefs.TermFontSize, CellWidth: 0.58, LineHeight: 1.35, Features: []string{"tnum"}}
+	f := c.terminalFont()
 	for _, s := range c.Sessions {
 		for _, lf := range s.RootPane.AllLeaves() {
 			if lf.Term == nil {
@@ -960,7 +1073,17 @@ func (c *Controller) ApplyTerminalPreferences() {
 			lf.Term.SetFont(f)
 			lf.Term.SetMinimumContrast(c.Prefs.TermMinContrast)
 		}
+		if ed := s.Editor; ed != nil {
+			font := c.editorFont()
+			if ed.EdState != nil {
+				ed.EdState.Font = font
+			}
+			if ed.DiffState != nil {
+				ed.DiffState.Font = font
+			}
+		}
 	}
+	c.updateWindowAppearance()
 	c.SavePrefsAsync()
 }
 
@@ -1009,16 +1132,13 @@ func (c *Controller) OpenLocalShellTabInDir(dir string) {
 	tab.Term = t
 	tab.RootPane = NewLeafPane(paneID, t, nil)
 	tab.ActivePaneID = paneID
-	tab.LocalFiles, _ = mewosftp.ListLocalDir(localDir)
-	tab.LocalMenus = make([]bool, len(tab.LocalFiles))
-	tab.RemoteFiles = tab.LocalFiles
-	tab.RemoteMenus = make([]bool, len(tab.RemoteFiles))
 
 	c.Sessions = append(c.Sessions, tab)
 	c.SwitchActiveTab(len(c.Sessions))
 	c.StageMode = 1
 	c.RefreshTrayMenu()
-	go c.runSessionMetricsLoop(tab)
+	c.readSFTPDirectory(tab, localDir, false, false)
+	c.startSessionMetrics(tab, nil)
 }
 
 func (c *Controller) SplitSessionPane(tab *SessionTab, axis SplitAxis) {
@@ -1255,12 +1375,11 @@ func (c *Controller) ConnectSSH(conn core.Connection) {
 		InBroadcast:     true,
 		StopBgCh:        make(chan struct{}),
 	}
-	tab.LocalFiles, _ = mewosftp.ListLocalDir(localDir)
-	tab.LocalMenus = make([]bool, len(tab.LocalFiles))
 
 	c.Sessions = append(c.Sessions, tab)
 	c.SwitchActiveTab(len(c.Sessions))
 	c.RefreshTrayMenu()
+	c.readSFTPDirectory(tab, localDir, false, false)
 
 	go c.runSSHSessionWorker(dialCtx, tab)
 }
@@ -1363,13 +1482,17 @@ func (c *Controller) runSSHSessionWorker(ctx context.Context, tab *SessionTab) {
 		_ = c.Store.TouchConnectionConnected(context.Background(), tab.ConnCfg.ID)
 	}
 
-	for _, pf := range c.ForwardRules {
-		if pf.ConnectionID == tab.ConnCfg.ID && (pf.AutoStart || c.Tunnels.Stats(pf.ID).Active) {
-			c.Tunnels.Stop(pf.ID)
-			_ = c.Tunnels.Start(pf, res.Client)
-		}
-	}
-
+	go func() {
+		_ = res.Client.Wait()
+		c.Tunnels.StopClient(res.Client)
+		c.PostUI(func() {
+			if tab.DialRes == res && tab.State == SessionConnected {
+				tab.State = SessionDisconnected
+				tab.ErrorMsg = "SSH 连接已断开"
+			}
+			c.RefreshTrayMenu()
+		})
+	}()
 	c.PostUI(func() {
 		tab.ConnectProgress = 1.0
 		tab.DialRes = res
@@ -1389,87 +1512,119 @@ func (c *Controller) runSSHSessionWorker(ctx context.Context, tab *SessionTab) {
 		tab.State = SessionConnected
 		c.ReloadAllFromDB(context.Background())
 		c.PushToast(ToastSuccess, fmt.Sprintf("已连接 %s (%s)", tab.Title, tab.RTTText))
+		c.startSessionMetrics(tab, res.Client)
+		for _, rule := range c.ForwardRules {
+			if rule.ConnectionID == tab.ConnCfg.ID && rule.AutoStart {
+				c.startTunnelRule(rule)
+			}
+		}
 	})
 
 	go c.runSessionOSCSyncLoop(tab)
-	go c.runSessionMetricsLoop(tab)
 }
 
-func (c *Controller) sampleSessionMetricsOnce(tab *SessionTab) (core.HostMetricsSnapshot, bool) {
-	if tab == nil {
-		return core.HostMetricsSnapshot{}, false
-	}
-	tab.MetricMu.Lock()
-	defer tab.MetricMu.Unlock()
-
-	if tab.IsLocal {
-		return monitor.CollectLocal(&tab.MetricSample), true
-	}
-	if tab.State != SessionConnected || tab.DialRes == nil || tab.DialRes.Client == nil {
-		return core.HostMetricsSnapshot{}, false
-	}
-	pCtx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
-	defer cancel()
-	snap, err := monitor.CollectOnce(pCtx, tab.DialRes.Client, &tab.MetricSample)
-	if err != nil && !snap.Unsupported {
-		return core.HostMetricsSnapshot{}, false
-	}
-	return snap, true
+func (c *Controller) startSessionMetrics(tab *SessionTab, client *gossh.Client) {
+	tab.metricRefresh = make(chan struct{}, 1)
+	tab.RefreshingVitals = false
+	tab.Metrics = core.HostMetricsSnapshot{}
+	go c.runSessionMetricsLoop(tab, client, c.Win, tab.StopBgCh, tab.metricRefresh)
 }
 
 func (c *Controller) RefreshSessionMetricsNow(tab *SessionTab) {
-	if tab == nil || tab.RefreshingVitals {
+	if !canRefreshMetrics(tab) {
 		return
 	}
 	tab.RefreshingVitals = true
-	go func() {
-		snap, ok := c.sampleSessionMetricsOnce(tab)
-		c.PostUI(func() {
-			tab.RefreshingVitals = false
-			if ok {
-				tab.Metrics = snap
-			}
-		})
-	}()
+	tab.metricRefresh <- struct{}{}
 }
 
-func (c *Controller) runSessionMetricsLoop(tab *SessionTab) {
-	if snap, ok := c.sampleSessionMetricsOnce(tab); ok {
-		c.PostUI(func() { tab.Metrics = snap })
-	}
+func canRefreshMetrics(tab *SessionTab) bool {
+	return tab != nil && tab.metricRefresh != nil && tab.State == SessionConnected &&
+		!tab.RefreshingVitals
+}
 
-	// Quick second delta sample so CPU% and NetRx/Tx rates populate within <1s
-	fastTimer := time.NewTimer(650 * time.Millisecond)
-	select {
-	case <-c.closed:
-		fastTimer.Stop()
-		return
-	case <-tab.StopBgCh:
-		fastTimer.Stop()
-		return
-	case <-fastTimer.C:
-		if snap, ok := c.sampleSessionMetricsOnce(tab); ok {
-			c.PostUI(func() { tab.Metrics = snap })
+func (c *Controller) runSessionMetricsLoop(tab *SessionTab, client *gossh.Client, win *mygo.Window, stop <-chan struct{}, refresh <-chan struct{}) {
+	var sample monitor.SampleState
+	collect := func(manual bool) {
+		if manual && sample.Unsupported {
+			sample.Unsupported, sample.Failures = false, 0
+		}
+		var snap core.HostMetricsSnapshot
+		var err error
+		if client == nil {
+			snap = monitor.CollectLocal(&sample)
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
+			snap, err = monitor.CollectOnce(ctx, client, &sample)
+			cancel()
+		}
+		if err != nil && !manual {
+			return
+		}
+		apply := func() {
+			// A reconnect replaces the request channel; late data belongs to the old connection.
+			if tab.metricRefresh != refresh || tab.State != SessionConnected {
+				return
+			}
+			if !manual && c.visibleMetrics.Load() != tab {
+				return
+			}
+			if err == nil {
+				tab.Metrics = snap
+			}
+			if manual {
+				tab.RefreshingVitals = false
+				switch {
+				case snap.Unsupported:
+					c.PushToast(ToastError, "当前环境未提供性能数据")
+				case err != nil:
+					c.PushToast(ToastError, "刷新服务器信息失败")
+				default:
+					c.PushToast(ToastSuccess, "已更新服务器信息")
+				}
+			}
+			if win != nil {
+				win.Invalidate()
+			}
+		}
+		if win == nil {
+			apply()
+		} else {
+			mygo.RunOnMain(apply)
 		}
 	}
 
-	interval := 3000 * time.Millisecond
-	if tab.IsLocal {
+	interval := 3 * time.Second
+	if client == nil {
 		interval = 2500 * time.Millisecond
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
+	timer := time.NewTimer(120 * time.Millisecond)
+	defer timer.Stop()
 	for {
 		select {
 		case <-c.closed:
 			return
-		case <-tab.StopBgCh:
+		case <-stop:
 			return
-		case <-ticker.C:
-			if snap, ok := c.sampleSessionMetricsOnce(tab); ok {
-				c.PostUI(func() { tab.Metrics = snap })
+		case <-refresh:
+			collect(true)
+		case <-timer.C:
+			if c.visibleMetrics.Load() != tab || (!c.CaptureMetrics && win != nil && (!win.IsVisible() || win.IsMinimized())) {
+				// Restart the delta baseline when the panel is shown again.
+				sample.PrevTime = time.Time{}
+				sample.PrevCPUTotal = 0
+				timer.Reset(interval)
+				continue
 			}
+			if !sample.Unsupported {
+				first := sample.PrevCPUTotal == 0 && sample.PrevTime.IsZero()
+				collect(false)
+				if first && (sample.PrevCPUTotal > 0 || !sample.PrevTime.IsZero()) {
+					timer.Reset(350 * time.Millisecond)
+					continue
+				}
+			}
+			timer.Reset(interval)
 		}
 	}
 }
@@ -1500,6 +1655,10 @@ func (c *Controller) runSessionOSCSyncLoop(tab *SessionTab) {
 }
 
 func (c *Controller) resolveHopChain(ctx context.Context, target core.Connection) ([]mewossh.ResolvedHop, error) {
+	return c.resolveHopChainFrom(ctx, target, c.Connections, c.SSHKeys, c.Proxies)
+}
+
+func (c *Controller) resolveHopChainFrom(ctx context.Context, target core.Connection, connections []core.Connection, keys []core.SSHKeyRecord, proxies []core.ProxyConfig) ([]mewossh.ResolvedHop, error) {
 	var hops []core.Connection
 	visited := make(map[string]bool)
 
@@ -1520,8 +1679,8 @@ func (c *Controller) resolveHopChain(ctx context.Context, target core.Connection
 				continue
 			}
 			var found *core.Connection
-			for i := range c.Connections {
-				cand := &c.Connections[i]
+			for i := range connections {
+				cand := &connections[i]
 				if cand.ID == jRef || strings.EqualFold(cand.Name, jRef) || cand.Host == jRef {
 					found = cand
 					break
@@ -1552,7 +1711,7 @@ func (c *Controller) resolveHopChain(ctx context.Context, target core.Connection
 			}
 		}
 		if h.KeyID != "" {
-			for _, k := range c.SSHKeys {
+			for _, k := range keys {
 				if k.ID == h.KeyID {
 					if pemBytes, err := c.Store.GetSecret(ctx, c.Vault, k.PrivateKeySecretID, core.SecretPrivateKey); err == nil {
 						rh.PrivateKey = pemBytes
@@ -1572,9 +1731,9 @@ func (c *Controller) resolveHopChain(ctx context.Context, target core.Connection
 			}
 		}
 		if h.ProxyID != "" {
-			for i := range c.Proxies {
-				if c.Proxies[i].ID == h.ProxyID {
-					prx := c.Proxies[i]
+			for i := range proxies {
+				if proxies[i].ID == h.ProxyID {
+					prx := proxies[i]
 					rh.Proxy = &prx
 					if prx.PasswordSecretID != "" {
 						if pp, err := c.Store.GetSecret(ctx, c.Vault, prx.PasswordSecretID, core.SecretProxyPassword); err == nil {
@@ -1631,17 +1790,22 @@ func (c *Controller) promptInteractiveAuthFromWorker(ctx context.Context, connID
 	}
 }
 
-func (c *Controller) promptConflictFromWorker(ctx context.Context, prompt mewosftp.ConflictPrompt) (mewosftp.ConflictAction, bool, error) {
+func (c *Controller) promptConflictFromWorker(ctx context.Context, tab *SessionTab, prompt mewosftp.ConflictPrompt) (mewosftp.ConflictAction, bool, error) {
 	ch := make(chan conflictReply, 1)
-	c.PostUI(func() {
+	c.PostTabUI(tab, func() {
 		c.PendingConflict = &PendingConflictDialog{
+			Tab:     tab,
 			Prompt:  prompt,
 			ReplyCh: ch,
 		}
 	})
 	select {
 	case <-ctx.Done():
-		c.PostUI(func() { c.PendingConflict = nil })
+		c.PostTabUI(tab, func() {
+			if c.PendingConflict != nil && c.PendingConflict.ReplyCh == ch {
+				c.PendingConflict = nil
+			}
+		})
 		return mewosftp.ConflictAbort, false, ctx.Err()
 	case rep := <-ch:
 		return rep.action, rep.applyAll, nil
@@ -1651,103 +1815,25 @@ func (c *Controller) promptConflictFromWorker(ctx context.Context, prompt mewosf
 // --- Real SFTP Navigation, Refresh Feedback, Transfer Queue & Built-in Editor ---
 
 func (c *Controller) RefreshSFTPTab(tab *SessionTab) {
-	if tab == nil || tab.SFTPRefreshing {
+	if tab == nil || tab.sftpRefreshing() {
 		return
 	}
-	tab.SFTPRefreshing = true
-	go func() {
-		time.Sleep(180 * time.Millisecond)
-		if tab.IsLocal {
-			list, err := mewosftp.ListLocalDir(tab.LocalCWD)
-			c.PostUI(func() {
-				tab.SFTPRefreshing = false
-				if err != nil {
-					c.PushToast(ToastError, "刷新目录失败: "+err.Error())
-					return
-				}
-				tab.LocalFiles = list
-				tab.LocalMenus = make([]bool, len(list))
-				tab.RemoteFiles = list
-				tab.RemoteMenus = make([]bool, len(list))
-				c.PushToast(ToastSuccess, "目录已刷新")
-			})
-			return
-		}
-		if tab.SFTPSvc == nil {
-			c.PostUI(func() { tab.SFTPRefreshing = false })
-			return
-		}
-		rList, rErr := tab.SFTPSvc.ListRemoteDir(tab.RemoteCWD)
-		lList, _ := mewosftp.ListLocalDir(tab.LocalCWD)
-		c.PostUI(func() {
-			tab.SFTPRefreshing = false
-			if rErr != nil {
-				tab.SFTPError = rErr.Error()
-				c.PushToast(ToastError, "远端刷新失败: "+rErr.Error())
-				return
-			}
-			tab.SFTPError = ""
-			tab.RemoteFiles = rList
-			tab.RemoteMenus = make([]bool, len(rList))
-			tab.LocalFiles = lList
-			tab.LocalMenus = make([]bool, len(lList))
-			c.PushToast(ToastSuccess, "远端目录已同步")
-		})
-	}()
+	c.readSFTPDirectory(tab, tab.LocalCWD, false, tab.IsLocal)
+	if !tab.IsLocal {
+		c.readSFTPDirectory(tab, tab.RemoteCWD, true, true)
+	}
 }
 
 func (c *Controller) NavigateRemoteDir(tab *SessionTab, targetDir string) {
-	if tab == nil {
-		return
+	if tab != nil {
+		c.PostTabUI(tab, func() { c.readSFTPDirectory(tab, targetDir, !tab.IsLocal, false) })
 	}
-	if tab.IsLocal {
-		c.NavigateLocalDir(tab, targetDir)
-		return
-	}
-	if tab.SFTPSvc == nil {
-		return
-	}
-	tab.SFTPRefreshing = true
-	go func() {
-		list, err := tab.SFTPSvc.ListRemoteDir(targetDir)
-		c.PostUI(func() {
-			tab.SFTPRefreshing = false
-			if err != nil {
-				tab.SFTPError = err.Error()
-				c.PushToast(ToastError, "打开目录失败: "+err.Error())
-				return
-			}
-			tab.SFTPError = ""
-			tab.RemoteCWD = targetDir
-			tab.RemoteFiles = list
-			tab.RemoteMenus = make([]bool, len(list))
-		})
-	}()
 }
 
 func (c *Controller) NavigateLocalDir(tab *SessionTab, targetDir string) {
-	if tab == nil {
-		return
+	if tab != nil {
+		c.PostTabUI(tab, func() { c.readSFTPDirectory(tab, targetDir, false, false) })
 	}
-	tab.SFTPRefreshing = true
-	go func() {
-		list, err := mewosftp.ListLocalDir(targetDir)
-		c.PostUI(func() {
-			tab.SFTPRefreshing = false
-			if err != nil {
-				c.PushToast(ToastError, "读取本机目录失败: "+err.Error())
-				return
-			}
-			tab.LocalCWD = targetDir
-			tab.LocalFiles = list
-			tab.LocalMenus = make([]bool, len(list))
-			if tab.IsLocal {
-				tab.RemoteCWD = targetDir
-				tab.RemoteFiles = list
-				tab.RemoteMenus = make([]bool, len(list))
-			}
-		})
-	}()
 }
 
 func (c *Controller) UploadLocalFileToTab(tab *SessionTab, localPath string) {
@@ -1805,7 +1891,7 @@ func (c *Controller) execSingleUpload(ctx context.Context, ctrl *transferControl
 	resume := forceResume
 	if !forceResume {
 		if rst, err := tab.SFTPSvc.StatRemote(remotePath); err == nil && !rst.IsDir() {
-			act, _, cErr := c.promptConflictFromWorker(ctx, mewosftp.ConflictPrompt{
+			act, _, cErr := c.promptConflictFromWorker(ctx, tab, mewosftp.ConflictPrompt{
 				Direction:   "upload",
 				RelPath:     path.Base(remotePath),
 				LocalPath:   localPath,
@@ -1904,7 +1990,7 @@ func (c *Controller) StartUploadTreeToTab(tab *SessionTab, localRoot, remoteRoot
 		prog, err := tab.SFTPSvc.UploadTree(ctx, localRoot, remoteRoot, mewosftp.TransferOptions{
 			Resume:           true,
 			KeepPartOnCancel: true,
-		}, c.promptConflictFromWorker, func(tp mewosftp.TreeProgress) {
+		}, c.sftpConflictPrompt(tab), func(tp mewosftp.TreeProgress) {
 			if time.Since(lastPost) < 160*time.Millisecond && tp.DoneBytes < tp.TotalBytes {
 				return
 			}
@@ -1973,7 +2059,7 @@ func (c *Controller) execSingleDownload(ctx context.Context, ctrl *transferContr
 	resume := forceResume
 	if !forceResume {
 		if lst, err := os.Stat(saveDest); err == nil && !lst.IsDir() {
-			act, _, cErr := c.promptConflictFromWorker(ctx, mewosftp.ConflictPrompt{
+			act, _, cErr := c.promptConflictFromWorker(ctx, tab, mewosftp.ConflictPrompt{
 				Direction:   "download",
 				RelPath:     filepath.Base(saveDest),
 				LocalPath:   saveDest,
@@ -2053,7 +2139,7 @@ func (c *Controller) StartDownloadTreeFromTab(tab *SessionTab, entry mewosftp.Fi
 		prog, err := tab.SFTPSvc.DownloadTree(ctx, entry.FullPath, localRoot, mewosftp.TransferOptions{
 			Resume:           true,
 			KeepPartOnCancel: true,
-		}, c.promptConflictFromWorker, func(tp mewosftp.TreeProgress) {
+		}, c.sftpConflictPrompt(tab), func(tp mewosftp.TreeProgress) {
 			if time.Since(lastPost) < 160*time.Millisecond && tp.DoneBytes < tp.TotalBytes {
 				return
 			}
@@ -2157,7 +2243,7 @@ func (c *Controller) ResumeOrRetryTransfer(id string) {
 	if target.IsDir {
 		if target.Direction == "upload" {
 			go func() {
-				prog, err := tab.SFTPSvc.UploadTree(ctx, target.LocalPath, target.RemotePath, mewosftp.TransferOptions{Resume: true, KeepPartOnCancel: true}, c.promptConflictFromWorker, func(tp mewosftp.TreeProgress) {
+				prog, err := tab.SFTPSvc.UploadTree(ctx, target.LocalPath, target.RemotePath, mewosftp.TransferOptions{Resume: true, KeepPartOnCancel: true}, c.sftpConflictPrompt(tab), func(tp mewosftp.TreeProgress) {
 					c.updateTransferFull(id, tp.DoneBytes, tp.TotalBytes, tp.DoneFiles, tp.TotalFiles, 0, tp.CurrentFile, core.TransferRunning, "", true)
 				})
 				if err == nil {
@@ -2167,7 +2253,7 @@ func (c *Controller) ResumeOrRetryTransfer(id string) {
 			}()
 		} else {
 			go func() {
-				prog, err := tab.SFTPSvc.DownloadTree(ctx, target.RemotePath, target.LocalPath, mewosftp.TransferOptions{Resume: true, KeepPartOnCancel: true}, c.promptConflictFromWorker, func(tp mewosftp.TreeProgress) {
+				prog, err := tab.SFTPSvc.DownloadTree(ctx, target.RemotePath, target.LocalPath, mewosftp.TransferOptions{Resume: true, KeepPartOnCancel: true}, c.sftpConflictPrompt(tab), func(tp mewosftp.TreeProgress) {
 					c.updateTransferFull(id, tp.DoneBytes, tp.TotalBytes, tp.DoneFiles, tp.TotalFiles, 0, tp.CurrentFile, core.TransferRunning, "", true)
 				})
 				if err == nil {
@@ -2202,9 +2288,17 @@ func (c *Controller) updateTransferPaused(id string) {
 }
 
 func (c *Controller) updateTransferFull(id string, done, total int64, doneFiles, totalFiles int, bps int64, curFile string, status core.TransferStatus, errMsg string, resumed bool) {
+	redraw := false
 	c.TransfersMu.Lock()
 	for i := range c.Transfers {
 		if c.Transfers[i].ID == id {
+			// Keep the actual byte counts current without queuing a UI frame for every packet.
+			// Status changes, including terminal states, always redraw immediately.
+			if now := time.Now(); c.Transfers[i].Status != status || status != core.TransferRunning ||
+				now.Sub(c.transferProgressDraw) >= 100*time.Millisecond {
+				c.transferProgressDraw = now
+				redraw = true
+			}
 			if done > 0 || status == core.TransferDone {
 				c.Transfers[i].DoneBytes = done
 			}
@@ -2229,7 +2323,9 @@ func (c *Controller) updateTransferFull(id string, done, total int64, doneFiles,
 		}
 	}
 	c.TransfersMu.Unlock()
-	c.PostUI(func() {})
+	if redraw {
+		c.PostUI(func() {})
+	}
 }
 
 func (c *Controller) OpenFileInEditor(tab *SessionTab, entry mewosftp.FileEntry, isRemote bool) {
@@ -2241,17 +2337,18 @@ func (c *Controller) OpenFileInEditorAt(tab *SessionTab, entry mewosftp.FileEntr
 		return
 	}
 	tid := c.PushToast(ToastLoading, "正在读取 "+entry.Name)
+	svc := tab.SFTPSvc
 	go func() {
 		var content, eol, permTxt string
 		var rSnap mewosftp.RemoteTextSnapshot
 		if isRemote && !tab.IsLocal {
-			if tab.SFTPSvc == nil {
-				c.PostUI(func() { c.DismissToast(tid) })
+			if svc == nil {
+				c.PostTabUI(tab, func() { c.FinishToast(tid, ToastError, "SFTP 通道未就绪") })
 				return
 			}
-			snap, err := tab.SFTPSvc.LoadRemoteTextFile(entry.FullPath)
+			snap, err := svc.LoadRemoteTextFile(entry.FullPath)
 			if err != nil {
-				c.PostUI(func() { c.FinishToast(tid, ToastError, err.Error()) })
+				c.PostTabUI(tab, func() { c.FinishToast(tid, ToastError, vault.RedactDisplay(err.Error(), c.PrivacyMask)) })
 				return
 			}
 			rSnap = snap
@@ -2259,9 +2356,11 @@ func (c *Controller) OpenFileInEditorAt(tab *SessionTab, entry mewosftp.FileEntr
 			eol = snap.LineEnding
 			permTxt = fmt.Sprintf("%04o", snap.Mode.Perm())
 		} else {
-			raw, err := os.ReadFile(entry.FullPath)
+			raw, err := mewosftp.LoadLocalTextFile(entry.FullPath)
 			if err != nil {
-				c.PostUI(func() { c.FinishToast(tid, ToastError, "打开失败: "+err.Error()) })
+				c.PostTabUI(tab, func() {
+					c.FinishToast(tid, ToastError, "打开失败："+vault.RedactDisplay(err.Error(), c.PrivacyMask))
+				})
 				return
 			}
 			content = string(raw)
@@ -2272,14 +2371,14 @@ func (c *Controller) OpenFileInEditorAt(tab *SessionTab, entry mewosftp.FileEntr
 			permTxt = "local"
 		}
 
-		c.PostUI(func() {
+		c.PostTabUI(tab, func() {
 			c.DismissToast(tid)
 			orig := editor.NewBuffer(content)
 			curr := editor.NewBuffer(content)
 			lang := editor.LanguageForText(entry.Name, content)
 			orig.SetLanguage(lang)
 			curr.SetLanguage(lang)
-			codeFont := ui.Font{Family: theme.MonoFont, Size: c.Prefs.TermFontSize, LineHeight: 1.45}
+			codeFont := c.editorFont()
 
 			edSt := &editor.State{
 				Buffer:     curr,
@@ -2313,7 +2412,7 @@ func (c *Controller) OpenFileInEditorAt(tab *SessionTab, entry mewosftp.FileEntr
 					HunkActions: true,
 				},
 			}
-			tab.SelectedFile = entry.Name
+			tab.filePane(isRemote).selectedPath = entry.FullPath
 			c.StageMode = 2
 		})
 	}()
@@ -2426,88 +2525,6 @@ func (c *Controller) ActiveTunnelCount() int {
 		}
 	}
 	return n
-}
-
-func (c *Controller) ToggleTunnelRule(rule core.PortForwardRule) {
-	c.Vault.TouchActivity()
-	if c.ConnectingTunnels[rule.ID] {
-		return
-	}
-	st := c.Tunnels.Stats(rule.ID)
-	if st.Active {
-		c.Tunnels.Stop(rule.ID)
-		c.PushToast(ToastInfo, "已停止转发："+rule.Name)
-		c.RefreshTrayMenu()
-		return
-	}
-
-	for _, s := range c.Sessions {
-		if !s.IsLocal && s.ConnCfg.ID == rule.ConnectionID && s.DialRes != nil && s.DialRes.Client != nil {
-			if err := c.Tunnels.Start(rule, s.DialRes.Client); err != nil {
-				c.PushToast(ToastError, "启动转发失败: "+err.Error())
-			} else {
-				c.PushToast(ToastSuccess, fmt.Sprintf("已开启 -%s %s (:%d)", rule.Kind, rule.Name, rule.BindPort))
-				c.RefreshTrayMenu()
-			}
-			return
-		}
-	}
-
-	var targetConn *core.Connection
-	for i := range c.Connections {
-		if c.Connections[i].ID == rule.ConnectionID {
-			targetConn = &c.Connections[i]
-			break
-		}
-	}
-	if targetConn == nil {
-		c.PushToast(ToastError, "请先绑定有效承载主机")
-		return
-	}
-
-	c.ConnectingTunnels[rule.ID] = true
-	connCopy := *targetConn
-	go func() {
-		c.standaloneMu.Lock()
-		existing := c.standaloneConns[connCopy.ID]
-		c.standaloneMu.Unlock()
-
-		if existing == nil || existing.Client == nil {
-			chain, err := c.resolveHopChain(context.Background(), connCopy)
-			if err != nil {
-				c.PostUI(func() {
-					delete(c.ConnectingTunnels, rule.ID)
-					c.PushToast(ToastError, err.Error())
-				})
-				return
-			}
-			res, err := mewossh.DialChain(context.Background(), chain, c.Verifier, func(hostLabel, q string, echo bool) (string, error) {
-				return c.promptInteractiveAuthFromWorker(context.Background(), connCopy.ID, hostLabel, q, echo)
-			})
-			if err != nil {
-				c.PostUI(func() {
-					delete(c.ConnectingTunnels, rule.ID)
-					c.PushToast(ToastError, "隧道主机握手失败: "+err.Error())
-				})
-				return
-			}
-			c.standaloneMu.Lock()
-			c.standaloneConns[connCopy.ID] = res
-			existing = res
-			c.standaloneMu.Unlock()
-		}
-
-		err := c.Tunnels.Start(rule, existing.Client)
-		c.PostUI(func() {
-			delete(c.ConnectingTunnels, rule.ID)
-			if err != nil {
-				c.PushToast(ToastError, "启动转发失败: "+err.Error())
-			} else {
-				c.PushToast(ToastSuccess, fmt.Sprintf("已开启 -%s %s (%s:%d)", rule.Kind, rule.Name, rule.BindAddr, rule.BindPort))
-				c.RefreshTrayMenu()
-			}
-		})
-	}()
 }
 
 func (c *Controller) ScanLocalSSHConfig() {
