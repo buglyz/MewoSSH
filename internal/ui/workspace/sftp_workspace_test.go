@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mewossh/assets"
+	"mewossh/internal/core"
 	mewosftp "mewossh/internal/sftp"
 	"mewossh/internal/ui/theme"
 
@@ -158,6 +159,31 @@ func TestSFTPInitialReadFailureDistinguishesEmptyDirectory(t *testing.T) {
 	}
 }
 
+func TestSFTPDockFollowsAvailableWorkspaceWidth(t *testing.T) {
+	for _, w := range []int{390, 480, 680, 950, 1200} {
+		t.Run(fmt.Sprint(w), func(t *testing.T) {
+			tab := &SessionTab{ID: "sftp-dock", IsLocal: true, LocalCWD: "."}
+			ctrl := &Controller{ShowWing: true}
+			tt := ui.NewTester(func(u *ui.Context) {
+				ctrl.renderSFTPToolbar(u, theme.Apply(u, true), tab, false)
+			}, w, 240)
+			tt.Frame()
+			_, shown := tt.Find("停靠到右侧")
+			if shown != (w == 1200) {
+				t.Fatalf("宽度 %d 的右侧停靠入口状态不正确：%v", w, tt.Texts())
+			}
+			if !tt.HasText("新建文件夹") {
+				t.Fatal("新建文件夹入口应保持可用")
+			}
+			if shown {
+				if err := tt.Click("停靠到右侧"); err != nil || !ctrl.SftpRightSide {
+					t.Fatalf("桌面停靠按钮不可操作：%v", err)
+				}
+			}
+		})
+	}
+}
+
 func waitSFTP(t *testing.T, tt *ui.Tester, dispatch <-chan func(), done func() bool) {
 	t.Helper()
 	deadline := time.NewTimer(2 * time.Second)
@@ -171,4 +197,150 @@ func waitSFTP(t *testing.T, tt *ui.Tester, dispatch <-chan func(), done func() b
 		}
 	}
 	tt.Frame()
+}
+
+func TestCompactSFTPHasTouchActionsForBothSites(t *testing.T) {
+	dir := t.TempDir()
+	filename := filepath.Join(dir, "本机配置.ini")
+	if err := os.WriteFile(filename, []byte("mode=dev\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	items, err := mewosftp.ListLocalDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab := &SessionTab{ID: "sftp-phone", LocalCWD: dir, RemoteCWD: "/opt/project",
+		LocalFiles: items, LocalMenus: make([]bool, len(items))}
+	ctrl := &Controller{DualPaneSFTP: true, closed: make(chan struct{})}
+	defer close(ctrl.closed)
+	tt := ui.NewTester(func(u *ui.Context) {
+		p := theme.Apply(u, true)
+		ctrl.renderSftpSheet(u, p, tab, false)
+		ctrl.renderAllModals(u, p)
+	}, 480, 640)
+	tt.Frame()
+	touch := func(label string) {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok || r.W < 40 || r.H < 40 || r.X < 0 || r.X+r.W > 480 {
+			t.Fatalf("控件 %q 无完整触屏命中区：%+v / %v", label, r, tt.Texts())
+		}
+		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.Frame()
+	}
+	if tt.HasText("本机配置.ini") || !tt.HasText("上传目录") {
+		t.Fatal("远端应为紧凑文件区的默认页")
+	}
+	touch("本机")
+	if !tt.HasText("本机配置.ini") || tt.HasText("上传目录") {
+		t.Fatalf("切换到本机后仍混有远端工具：%v", tt.Texts())
+	}
+	touch("文件操作：本机配置.ini")
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("编辑本机文件") || !tt.HasText("上传至远端") || tab.localFilePane.selectedPath != filename {
+		t.Fatalf("触屏文件菜单没有呈现可用动作：%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	touch("新建文件夹")
+	if ctrl.SFTPPromptModal == nil || ctrl.SFTPPromptModal.IsRemote || ctrl.SFTPPromptModal.Dir != dir {
+		t.Fatal("本机页创建目录没有绑定正确路径")
+	}
+}
+
+func TestEditorExplicitOverwriteKeepsLatestExternalChanges(t *testing.T) {
+	dir := t.TempDir()
+	filename := filepath.Join(dir, "本机配置.ini")
+	other := filepath.Join(dir, "另一个.ini")
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filename, "port=80\r\n")
+	write(other, "port=90\n")
+	dispatch := make(chan func(), 16)
+	ctrl := &Controller{closed: make(chan struct{}), postUITest: func(fn func()) { dispatch <- fn }}
+	defer close(ctrl.closed)
+	tab := &SessionTab{ID: "editor-phone", IsLocal: true, LocalCWD: dir}
+	tt := ui.NewTester(func(u *ui.Context) { ctrl.renderEditorPane(u, theme.Apply(u, true), tab) }, 480, 650)
+	ctrl.OpenFileInEditor(tab, mewosftp.FileEntry{Name: "本机配置.ini", FullPath: filename}, false)
+	waitSFTP(t, tt, dispatch, func() bool { return tab.Editor != nil })
+	ed := tab.Editor
+	ed.EditBuf.Set("port=82\n")
+	tt.Frame()
+	ctrl.OpenFileInEditor(tab, mewosftp.FileEntry{Name: "另一个.ini", FullPath: other}, false)
+	if tab.Editor != ed || tab.EditorLoading {
+		t.Fatal("打开另一文件覆盖了尚未保存的编辑")
+	}
+	write(filename, "port=81\r\n")
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	waitSFTP(t, tt, dispatch, func() bool { return ed.HasConflict && !ed.Saving })
+	if !tt.HasText("确认覆盖") || !ed.ShowDiff {
+		t.Fatalf("应在窄屏显示冲突确认和差异：%v", tt.Texts())
+	}
+	ctrl.SaveActiveEditor(tab, false)
+	if ed.Saving {
+		t.Fatal("普通保存快捷键自动确认了覆盖")
+	}
+	write(filename, "port=83\r\n")
+	if err := tt.Click("确认覆盖"); err != nil {
+		t.Fatal(err)
+	}
+	waitSFTP(t, tt, dispatch, func() bool { return ed.reviewedContent == "port=83\r\n" && !ed.Saving })
+	if err := tt.Click("确认覆盖"); err != nil {
+		t.Fatal(err)
+	}
+	waitSFTP(t, tt, dispatch, func() bool { return !ed.HasConflict && !ed.Saving && !tab.localFilePane.loading })
+	if got, err := os.ReadFile(filename); err != nil || string(got) != "port=82\r\n" || ed.EditBuf.Modified() {
+		t.Fatalf("复核后未按原文件行尾保存：%q (%v)", got, err)
+	}
+}
+
+func TestTransferQueueKeepsFailuresAndReachesOlderActiveWork(t *testing.T) {
+	ctrl := &Controller{ShowTransfers: true}
+	for i := range 8 {
+		id := fmt.Sprintf("transfer-%d", i)
+		ctrl.Transfers = append(ctrl.Transfers, core.TransferItem{
+			ID: id, LocalPath: id + ".ini", HostName: "测试会话", Status: core.TransferDone,
+		})
+	}
+	ctrl.Transfers = append(ctrl.Transfers,
+		core.TransferItem{ID: "failure", LocalPath: "failure.ini", Status: core.TransferFailed},
+		core.TransferItem{ID: "older", LocalPath: "older.ini", Status: core.TransferRunning},
+	)
+	tt := ui.NewTester(func(u *ui.Context) {
+		p := theme.Apply(u, true)
+		ui.Row(u).FillWidth().Justify(ui.End).Padding(8).Children(func() {
+			a := ui.ButtonBase(u.Key("xf-anchor")).Size(44, 44)
+			ctrl.renderAnchoredTransferPopover(u, p, a)
+		})
+	}, 480, 660)
+	tt.Frame()
+	tt.Advance(280 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText("older.ini") {
+		t.Fatal("传输队列应先呈现视口内的条目")
+	}
+	r, ok := tt.Find("↑ transfer-0.ini")
+	if !ok {
+		t.Fatalf("初始传输不可见: %v", tt.Texts())
+	}
+	tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 1000)
+	tt.Advance(280 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("older.ini") || !tt.HasText("暂停传输") {
+		t.Fatalf("滚动后未出现较早的活动任务: %v", tt.Texts())
+	}
+	if err := tt.Click("清理已结束"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(ctrl.Transfers) != 2 || !tt.HasText("重试传输") {
+		t.Fatalf("清理删除了失败或活动任务: %v", tt.Texts())
+	}
 }

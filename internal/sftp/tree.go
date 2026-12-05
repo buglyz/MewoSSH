@@ -2,6 +2,7 @@ package sftp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -153,7 +154,10 @@ func (s *Service) UploadTree(ctx context.Context, localRoot, remoteRoot string, 
 				}
 				continue
 			case ConflictRename:
-				dstRemote = s.nextAvailableRemotePath(dstRemote)
+				dstRemote, err = s.NextAvailableRemotePath(dstRemote)
+				if err != nil {
+					return prog, err
+				}
 			case ConflictResume:
 				fileOpts.Resume = true
 			}
@@ -255,7 +259,10 @@ func (s *Service) DownloadTree(ctx context.Context, remoteRoot, localRoot string
 				}
 				continue
 			case ConflictRename:
-				dstLocal = nextAvailableLocalPath(dstLocal)
+				dstLocal, err = NextAvailableLocalPath(dstLocal)
+				if err != nil {
+					return prog, err
+				}
 			case ConflictResume:
 				fileOpts.Resume = true
 			}
@@ -399,6 +406,9 @@ func (s *Service) scanRemoteTree(root string) (nodes []scannedNode, totalBytes i
 			if name == "." || name == ".." || strings.HasSuffix(name, ".mewopart") {
 				continue
 			}
+			if !LocalEntryName(name) {
+				return fmt.Errorf("远端名称不适用于本机文件系统：%q", name)
+			}
 			full := path.Join(curDir, name)
 			rel := name
 			if relPrefix != "" {
@@ -461,30 +471,40 @@ func (s *Service) scanRemoteTree(root string) (nodes []scannedNode, totalBytes i
 	return nodes, totalBytes, totalFiles, skippedLinks, nil
 }
 
-func (s *Service) nextAvailableRemotePath(p string) string {
+// LocalEntryName requires one local name even when the SFTP peer supplies it.
+func LocalEntryName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00") &&
+		filepath.IsLocal(name) && filepath.Base(name) == name
+}
+
+func (s *Service) NextAvailableRemotePath(p string) (string, error) {
 	dir := path.Dir(p)
 	base := path.Base(p)
 	ext := path.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
 	for n := 1; n < 1000; n++ {
 		cand := path.Join(dir, fmt.Sprintf("%s (%d)%s", stem, n, ext))
-		if _, err := s.client.Stat(cand); err != nil {
-			return cand
+		if _, err := s.client.Lstat(cand); errors.Is(err, os.ErrNotExist) {
+			return cand, nil
+		} else if err != nil {
+			return "", err
 		}
 	}
-	return p + ".copy"
+	return "", fmt.Errorf("%s 无可用的副本名称", p)
 }
 
-func nextAvailableLocalPath(p string) string {
+func NextAvailableLocalPath(p string) (string, error) {
 	dir := filepath.Dir(p)
 	base := filepath.Base(p)
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
 	for n := 1; n < 1000; n++ {
 		cand := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, n, ext))
-		if _, err := os.Stat(cand); err != nil {
-			return cand
+		if _, err := os.Lstat(cand); errors.Is(err, os.ErrNotExist) {
+			return cand, nil
+		} else if err != nil {
+			return "", err
 		}
 	}
-	return p + ".copy"
+	return "", fmt.Errorf("%s 无可用的副本名称", p)
 }

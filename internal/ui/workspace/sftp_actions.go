@@ -21,6 +21,7 @@ type filePaneState struct {
 	readSerial   uint64
 	loading      bool
 	targetDir    string
+	readError    string
 
 	// Keep filtering out of the row builder and reuse the index across pointer frames.
 	filterSource *mewosftp.FileEntry
@@ -110,12 +111,14 @@ func (c *Controller) readSFTPDirectory(tab *SessionTab, dir string, remote, refr
 			pane.loading = false
 			if err != nil {
 				msg := vault.RedactDisplay(err.Error(), c.PrivacyMask)
+				pane.readError = msg
 				if remote {
 					tab.SFTPError = msg
 				}
 				c.PushToast(ToastError, "读取目录失败："+msg)
 				return
 			}
+			pane.readError = ""
 			if dir != tab.fileDirectory(remote) {
 				pane.selectedPath = ""
 				pane.list = ui.ListState{}
@@ -146,7 +149,7 @@ func (c *Controller) openSFTPEntry(tab *SessionTab, entry mewosftp.FileEntry, re
 
 func (c *Controller) showSFTPPrompt(tab *SessionTab, kind string, remote bool, oldPath, name string) {
 	dir := tab.fileDirectory(remote)
-	if kind == "rename" {
+	if kind == "rename" || kind == "delete" {
 		if remote {
 			dir = path.Dir(oldPath)
 		} else {
@@ -159,7 +162,7 @@ func (c *Controller) showSFTPPrompt(tab *SessionTab, kind string, remote bool, o
 }
 
 func validateSFTPEntryName(name string, remote bool) error {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") ||
+	if strings.TrimSpace(name) == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") ||
 		(!remote && (!filepath.IsLocal(name) || filepath.Base(name) != name)) {
 		return errors.New("请输入单个文件或文件夹名称")
 	}
@@ -170,10 +173,12 @@ func (c *Controller) submitSFTPPrompt(st *SFTPPromptState) {
 	if !st.Open || st.Busy || st.Tab == nil {
 		return
 	}
-	name := strings.TrimSpace(st.InputName)
-	if err := validateSFTPEntryName(name, st.IsRemote); err != nil {
-		st.Error = err.Error()
-		return
+	name := st.InputName
+	if st.Kind != "delete" {
+		if err := validateSFTPEntryName(name, st.IsRemote); err != nil {
+			st.Error = err.Error()
+			return
+		}
 	}
 	tab, remote, dir, kind, oldPath := st.Tab, st.IsRemote, st.Dir, st.Kind, st.OldPath
 	svc := tab.SFTPSvc
@@ -186,6 +191,10 @@ func (c *Controller) submitSFTPPrompt(st *SFTPPromptState) {
 	if remote {
 		target = path.Join(dir, name)
 	}
+	if kind == "rename" && target == oldPath {
+		st.Busy, st.Open = false, false
+		return
+	}
 	go func() {
 		var err error
 		if remote {
@@ -196,6 +205,8 @@ func (c *Controller) submitSFTPPrompt(st *SFTPPromptState) {
 				err = svc.CreateEmptyRemoteFile(target)
 			case "rename":
 				err = svc.RenameRemote(oldPath, target)
+			case "delete":
+				err = svc.RemoveRemoteRecursive(oldPath)
 			}
 		} else {
 			switch kind {
@@ -224,11 +235,16 @@ func (c *Controller) submitSFTPPrompt(st *SFTPPromptState) {
 			subject := "已创建"
 			if kind == "rename" {
 				subject = "已重命名为"
+			} else if kind == "delete" {
+				subject = "已删除"
 			}
 			c.PushToast(ToastSuccess, subject+" "+vault.RedactDisplay(name, c.PrivacyMask))
 			pane := tab.filePane(remote)
 			if dir == tab.fileDirectory(remote) && (!pane.loading || pane.targetDir == dir) {
 				pane.selectedPath = target
+				if kind == "delete" {
+					pane.selectedPath = ""
+				}
 				c.readSFTPDirectory(tab, dir, remote, false)
 			}
 		})

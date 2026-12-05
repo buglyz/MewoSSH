@@ -39,20 +39,24 @@ const (
 )
 
 type EditorSession struct {
-	FilePath    string
-	DisplayName string
-	IsRemote    bool
-	Encoding    string
-	PermText    string
-	RemoteSnap  mewosftp.RemoteTextSnapshot
-	OrigBuf     *editor.Buffer
-	EditBuf     *editor.Buffer
-	EdState     *editor.State
-	DiffState   *editor.DiffState
-	ShowDiff    bool
-	HasConflict bool
-	Saving      bool
-	StatusMsg   string
+	FilePath        string
+	DisplayName     string
+	IsRemote        bool
+	Encoding        string
+	PermText        string
+	RemoteSnap      mewosftp.RemoteTextSnapshot
+	LocalSnap       mewosftp.LocalTextSnapshot
+	OrigBuf         *editor.Buffer
+	EditBuf         *editor.Buffer
+	EdState         *editor.State
+	DiffState       *editor.DiffState
+	ShowDiff        bool
+	HasConflict     bool
+	Saving          bool
+	StatusMsg       string
+	SaveError       bool
+	DiscardOpen     bool
+	reviewedContent string
 }
 
 type SessionTab struct {
@@ -94,6 +98,8 @@ type SessionTab struct {
 	remoteFilePane  filePaneState
 
 	Editor           *EditorSession
+	EditorLoading    bool
+	sftpLocalSide    bool
 	Metrics          core.HostMetricsSnapshot
 	metricRefresh    chan struct{}
 	RefreshingVitals bool
@@ -1892,29 +1898,38 @@ func (c *Controller) StartUploadFileToTab(tab *SessionTab, localPath, targetDir 
 
 func (c *Controller) execSingleUpload(ctx context.Context, ctrl *transferControl, tab *SessionTab, xferID, localPath, remotePath string, total int64, localMod time.Time, forceResume, allowTmpFallback bool, onDone func(string, bool)) {
 	resume := forceResume
-	if !forceResume {
-		if rst, err := tab.SFTPSvc.StatRemote(remotePath); err == nil && !rst.IsDir() {
-			act, _, cErr := c.promptConflictFromWorker(ctx, tab, mewosftp.ConflictPrompt{
-				Direction:   "upload",
-				RelPath:     path.Base(remotePath),
-				LocalPath:   localPath,
-				RemotePath:  remotePath,
-				LocalSize:   total,
-				RemoteSize:  rst.Size(),
-				LocalMTime:  localMod,
-				RemoteMTime: rst.ModTime(),
-			})
-			if cErr != nil || act == mewosftp.ConflictAbort || act == mewosftp.ConflictSkip {
-				c.updateTransferFull(xferID, total, total, 1, 1, 0, "", core.TransferCanceled, "已跳过同名文件", false)
+	if rst, err := tab.SFTPSvc.StatRemote(remotePath); err == nil {
+		if rst.IsDir() {
+			c.updateTransferFull(xferID, 0, total, 0, 1, 0, "", core.TransferFailed, "目标已是文件夹", false)
+			return
+		}
+		act, _, cErr := c.promptConflictFromWorker(ctx, tab, mewosftp.ConflictPrompt{
+			Direction:   "upload",
+			RelPath:     path.Base(remotePath),
+			LocalPath:   localPath,
+			RemotePath:  remotePath,
+			LocalSize:   total,
+			RemoteSize:  rst.Size(),
+			LocalMTime:  localMod,
+			RemoteMTime: rst.ModTime(),
+		})
+		if cErr != nil || act == mewosftp.ConflictAbort || act == mewosftp.ConflictSkip {
+			c.updateTransferFull(xferID, total, total, 1, 1, 0, "", core.TransferCanceled, "已跳过同名文件", false)
+			return
+		}
+		resume = act == mewosftp.ConflictResume
+		if act == mewosftp.ConflictRename {
+			candidate, err := tab.SFTPSvc.NextAvailableRemotePath(remotePath)
+			if err != nil {
+				c.updateTransferFull(xferID, 0, total, 0, 1, 0, "", core.TransferFailed, err.Error(), false)
 				return
 			}
-			if act == mewosftp.ConflictRename {
-				ext := path.Ext(remotePath)
-				remotePath = strings.TrimSuffix(remotePath, ext) + " (1)" + ext
-			} else if act == mewosftp.ConflictResume {
-				resume = true
-			}
+			remotePath = candidate
+			c.recordTransferPath(xferID, "", remotePath)
 		}
+	} else if !errors.Is(err, os.ErrNotExist) && !(allowTmpFallback && mewosftp.IsPermissionDeniedError(err)) {
+		c.updateTransferFull(xferID, 0, total, 0, 1, 0, "", core.TransferFailed, err.Error(), false)
+		return
 	}
 
 	start := time.Now()
@@ -1937,6 +1952,7 @@ func (c *Controller) execSingleUpload(ctx context.Context, ctrl *transferControl
 		fbPath := path.Join("/tmp", filepath.Base(localPath))
 		if fbResumed, fbErr := tab.SFTPSvc.UploadFileOpts(ctx, localPath, fbPath, mewosftp.TransferOptions{KeepPartOnCancel: true}, progressCb); fbErr == nil {
 			remotePath = fbPath
+			c.recordTransferPath(xferID, "", remotePath)
 			resumed = fbResumed
 			usedFallback = true
 			err = nil
@@ -2060,35 +2076,44 @@ func (c *Controller) DownloadRemoteFileFromTab(tab *SessionTab, entry mewosftp.F
 
 func (c *Controller) execSingleDownload(ctx context.Context, ctrl *transferControl, tab *SessionTab, xferID, remotePath, saveDest string, total int64, remoteMod time.Time, forceResume bool) {
 	resume := forceResume
-	if !forceResume {
-		if lst, err := os.Stat(saveDest); err == nil && !lst.IsDir() {
-			act, _, cErr := c.promptConflictFromWorker(ctx, tab, mewosftp.ConflictPrompt{
-				Direction:   "download",
-				RelPath:     filepath.Base(saveDest),
-				LocalPath:   saveDest,
-				RemotePath:  remotePath,
-				LocalSize:   lst.Size(),
-				RemoteSize:  total,
-				LocalMTime:  lst.ModTime(),
-				RemoteMTime: remoteMod,
-			})
-			if cErr != nil || act == mewosftp.ConflictAbort || act == mewosftp.ConflictSkip {
-				c.updateTransferFull(xferID, total, total, 1, 1, 0, "", core.TransferCanceled, "已跳过同名文件", false)
+	if lst, err := os.Stat(saveDest); err == nil {
+		if lst.IsDir() {
+			c.updateTransferFull(xferID, 0, total, 0, 1, 0, "", core.TransferFailed, "目标已是文件夹", false)
+			return
+		}
+		act, _, cErr := c.promptConflictFromWorker(ctx, tab, mewosftp.ConflictPrompt{
+			Direction:   "download",
+			RelPath:     filepath.Base(saveDest),
+			LocalPath:   saveDest,
+			RemotePath:  remotePath,
+			LocalSize:   lst.Size(),
+			RemoteSize:  total,
+			LocalMTime:  lst.ModTime(),
+			RemoteMTime: remoteMod,
+		})
+		if cErr != nil || act == mewosftp.ConflictAbort || act == mewosftp.ConflictSkip {
+			c.updateTransferFull(xferID, total, total, 1, 1, 0, "", core.TransferCanceled, "已跳过同名文件", false)
+			return
+		}
+		resume = act == mewosftp.ConflictResume
+		if act == mewosftp.ConflictRename {
+			candidate, err := mewosftp.NextAvailableLocalPath(saveDest)
+			if err != nil {
+				c.updateTransferFull(xferID, 0, total, 0, 1, 0, "", core.TransferFailed, err.Error(), false)
 				return
 			}
-			if act == mewosftp.ConflictRename {
-				ext := filepath.Ext(saveDest)
-				saveDest = strings.TrimSuffix(saveDest, ext) + " (1)" + ext
-			} else if act == mewosftp.ConflictResume {
-				resume = true
-			}
+			saveDest = candidate
+			c.recordTransferPath(xferID, saveDest, "")
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		c.updateTransferFull(xferID, 0, total, 0, 1, 0, "", core.TransferFailed, err.Error(), false)
+		return
 	}
 
 	start := time.Now()
 	var lastPost time.Time
 	resumed, err := tab.SFTPSvc.DownloadFileOpts(ctx, remotePath, saveDest, mewosftp.TransferOptions{
-		Resume:           true,
+		Resume:           resume,
 		KeepPartOnCancel: true,
 	}, func(done, tot int64) {
 		if time.Since(lastPost) < 160*time.Millisecond && done < tot {
@@ -2225,7 +2250,8 @@ func (c *Controller) ResumeOrRetryTransfer(id string) {
 	}
 	ctrl := c.transferCtrl[id]
 	c.TransfersMu.Unlock()
-	if target == nil || ctrl == nil || ctrl.tab == nil || ctrl.tab.SFTPSvc == nil {
+	if target == nil || (target.Status != core.TransferPaused && target.Status != core.TransferFailed) ||
+		ctrl == nil || ctrl.tab == nil || ctrl.tab.SFTPSvc == nil {
 		return
 	}
 
@@ -2249,8 +2275,7 @@ func (c *Controller) ResumeOrRetryTransfer(id string) {
 				prog, err := tab.SFTPSvc.UploadTree(ctx, target.LocalPath, target.RemotePath, mewosftp.TransferOptions{Resume: true, KeepPartOnCancel: true}, c.sftpConflictPrompt(tab), func(tp mewosftp.TreeProgress) {
 					c.updateTransferFull(id, tp.DoneBytes, tp.TotalBytes, tp.DoneFiles, tp.TotalFiles, 0, tp.CurrentFile, core.TransferRunning, "", true)
 				})
-				if err == nil {
-					c.updateTransferFull(id, prog.TotalBytes, prog.TotalBytes, prog.TotalFiles, prog.TotalFiles, 0, "", core.TransferDone, "", true)
+				if c.finishRetriedTree(id, newCtrl, prog, err) {
 					c.NavigateRemoteDir(tab, tab.RemoteCWD)
 				}
 			}()
@@ -2259,8 +2284,7 @@ func (c *Controller) ResumeOrRetryTransfer(id string) {
 				prog, err := tab.SFTPSvc.DownloadTree(ctx, target.RemotePath, target.LocalPath, mewosftp.TransferOptions{Resume: true, KeepPartOnCancel: true}, c.sftpConflictPrompt(tab), func(tp mewosftp.TreeProgress) {
 					c.updateTransferFull(id, tp.DoneBytes, tp.TotalBytes, tp.DoneFiles, tp.TotalFiles, 0, tp.CurrentFile, core.TransferRunning, "", true)
 				})
-				if err == nil {
-					c.updateTransferFull(id, prog.TotalBytes, prog.TotalBytes, prog.TotalFiles, prog.TotalFiles, 0, "", core.TransferDone, "", true)
+				if c.finishRetriedTree(id, newCtrl, prog, err) {
 					c.NavigateLocalDir(tab, tab.LocalCWD)
 				}
 			}()
@@ -2272,6 +2296,42 @@ func (c *Controller) ResumeOrRetryTransfer(id string) {
 		go c.execSingleUpload(ctx, newCtrl, tab, id, target.LocalPath, target.RemotePath, target.TotalBytes, time.Now(), true, false, nil)
 	} else {
 		go c.execSingleDownload(ctx, newCtrl, tab, id, target.RemotePath, target.LocalPath, target.TotalBytes, time.Now(), true)
+	}
+}
+
+func (c *Controller) finishRetriedTree(id string, ctrl *transferControl, prog mewosftp.TreeProgress, err error) bool {
+	if err == nil {
+		c.updateTransferFull(id, prog.TotalBytes, prog.TotalBytes, prog.TotalFiles, prog.TotalFiles, 0, "", core.TransferDone, "", prog.ResumedAny)
+		return true
+	}
+	ctrl.mu.Lock()
+	paused := ctrl.pauseRequested
+	ctrl.mu.Unlock()
+	if paused {
+		c.updateTransferPaused(id)
+		return false
+	}
+	state, msg := core.TransferFailed, err.Error()
+	if errors.Is(err, context.Canceled) {
+		state, msg = core.TransferCanceled, "已取消"
+	}
+	c.updateTransferFull(id, prog.DoneBytes, prog.TotalBytes, prog.DoneFiles, prog.TotalFiles, 0, prog.CurrentFile, state, msg, prog.ResumedAny)
+	return false
+}
+
+func (c *Controller) recordTransferPath(id, local, remote string) {
+	c.TransfersMu.Lock()
+	defer c.TransfersMu.Unlock()
+	for i := range c.Transfers {
+		if c.Transfers[i].ID == id {
+			if local != "" {
+				c.Transfers[i].LocalPath = local
+			}
+			if remote != "" {
+				c.Transfers[i].RemotePath = remote
+			}
+			return
+		}
 	}
 }
 
@@ -2335,154 +2395,168 @@ func (c *Controller) OpenFileInEditor(tab *SessionTab, entry mewosftp.FileEntry,
 	c.OpenFileInEditorAt(tab, entry, isRemote, 1, 1)
 }
 
+func (c *Controller) showFileEditor(tab *SessionTab) {
+	// A transfer from an inactive session must not take over the active view.
+	if c.Win == nil || c.ActiveSession() == tab || tab.DetachedWin != nil {
+		c.StageMode = 2
+	}
+}
+
 func (c *Controller) OpenFileInEditorAt(tab *SessionTab, entry mewosftp.FileEntry, isRemote bool, line, col int) {
-	if tab == nil || entry.IsDir {
+	if tab == nil || entry.IsDir || tab.EditorLoading {
 		return
 	}
+	isRemote = isRemote && !tab.IsLocal
+	if ed := tab.Editor; ed != nil {
+		if ed.FilePath == entry.FullPath && ed.IsRemote == isRemote {
+			jumpEditorToLine(ed.EdState, line, col)
+			c.showFileEditor(tab)
+			return
+		}
+		if ed.Saving || ed.EditBuf.Modified() {
+			c.showFileEditor(tab)
+			c.PushToast(ToastInfo, "请先保存或放弃当前文件的更改")
+			return
+		}
+	}
+	tab.EditorLoading = true
 	tid := c.PushToast(ToastLoading, "正在读取 "+entry.Name)
 	svc := tab.SFTPSvc
 	go func() {
 		var content, eol, permTxt string
 		var rSnap mewosftp.RemoteTextSnapshot
-		if isRemote && !tab.IsLocal {
+		var lSnap mewosftp.LocalTextSnapshot
+		var err error
+		if isRemote {
 			if svc == nil {
-				c.PostTabUI(tab, func() { c.FinishToast(tid, ToastError, "SFTP 通道未就绪") })
-				return
+				err = errors.New("SFTP 通道未就绪")
+			} else {
+				rSnap, err = svc.LoadRemoteTextFile(entry.FullPath)
+				content, eol, permTxt = rSnap.Content, rSnap.LineEnding, fmt.Sprintf("%04o", rSnap.Mode.Perm())
 			}
-			snap, err := svc.LoadRemoteTextFile(entry.FullPath)
-			if err != nil {
-				c.PostTabUI(tab, func() { c.FinishToast(tid, ToastError, vault.RedactDisplay(err.Error(), c.PrivacyMask)) })
-				return
-			}
-			rSnap = snap
-			content = snap.Content
-			eol = snap.LineEnding
-			permTxt = fmt.Sprintf("%04o", snap.Mode.Perm())
 		} else {
-			raw, err := mewosftp.LoadLocalTextFile(entry.FullPath)
-			if err != nil {
-				c.PostTabUI(tab, func() {
-					c.FinishToast(tid, ToastError, "打开失败："+vault.RedactDisplay(err.Error(), c.PrivacyMask))
-				})
-				return
-			}
-			content = string(raw)
-			eol = "LF"
-			if strings.Contains(content, "\r\n") {
-				eol = "CRLF"
-			}
-			permTxt = "local"
+			lSnap, err = mewosftp.LoadLocalTextFile(entry.FullPath)
+			content, eol, permTxt = lSnap.Content, lSnap.LineEnding, "本机"
 		}
 
 		c.PostTabUI(tab, func() {
+			tab.EditorLoading = false
+			if err != nil {
+				msg := vault.RedactDisplay(err.Error(), c.PrivacyMask)
+				if isRemote && (errors.Is(err, mewosftp.ErrBinaryFile) || errors.Is(err, mewosftp.ErrFileTooLarge)) {
+					msg = "请下载后打开此文件"
+				}
+				c.FinishToast(tid, ToastError, "打开失败："+msg)
+				return
+			}
+			if ed := tab.Editor; ed != nil && (ed.Saving || ed.EditBuf.Modified()) {
+				c.FinishToast(tid, ToastInfo, "请先保存或放弃当前文件的更改")
+				return
+			}
 			c.DismissToast(tid)
-			orig := editor.NewBuffer(content)
-			curr := editor.NewBuffer(content)
+			orig, curr := editor.NewBuffer(content), editor.NewBuffer(content)
 			lang := editor.LanguageForText(entry.Name, content)
 			orig.SetLanguage(lang)
 			curr.SetLanguage(lang)
 			codeFont := c.editorFont()
-
-			edSt := &editor.State{
-				Buffer:     curr,
-				DiffBase:   orig,
-				Font:       codeFont,
-				LineHeight: 1.45,
-				SoftWrap:   true,
-			}
+			edSt := &editor.State{Buffer: curr, DiffBase: orig, Font: codeFont, LineHeight: 1.45, SoftWrap: true}
 			jumpEditorToLine(edSt, line, col)
-
 			tab.Editor = &EditorSession{
-				FilePath:    entry.FullPath,
-				DisplayName: entry.Name,
-				IsRemote:    isRemote && !tab.IsLocal,
-				Encoding:    "UTF-8 · " + eol,
-				PermText:    permTxt,
-				RemoteSnap:  rSnap,
-				OrigBuf:     orig,
-				EditBuf:     curr,
-				ShowDiff:    false,
-				EdState:     edSt,
-				DiffState: &editor.DiffState{
-					Old:         orig,
-					New:         curr,
-					Font:        codeFont,
-					LineHeight:  1.45,
-					Layout:      editor.DiffSplit,
-					Indicators:  editor.DiffClassic,
-					Wrap:        true,
-					Editable:    true,
-					HunkActions: true,
-				},
+				FilePath: entry.FullPath, DisplayName: entry.Name, IsRemote: isRemote,
+				Encoding: "UTF-8 · " + eol, PermText: permTxt, LocalSnap: lSnap, RemoteSnap: rSnap,
+				OrigBuf: orig, EditBuf: curr, EdState: edSt,
+				DiffState: &editor.DiffState{Old: orig, New: curr, Font: codeFont, LineHeight: 1.45,
+					Layout: editor.DiffSplit, Indicators: editor.DiffClassic, Wrap: true, Editable: true, HunkActions: true},
 			}
 			tab.filePane(isRemote).selectedPath = entry.FullPath
-			c.StageMode = 2
+			c.showFileEditor(tab)
 		})
 	}()
 }
 
-func (c *Controller) SaveActiveEditor(tab *SessionTab, forceOverwrite bool) {
-	if tab == nil || tab.Editor == nil || tab.Editor.Saving {
+func (c *Controller) SaveActiveEditor(tab *SessionTab, confirmedConflict bool) {
+	if tab == nil || tab.Editor == nil || tab.Editor.Saving || !tab.Editor.EditBuf.Modified() {
 		return
 	}
 	ed := tab.Editor
-	ed.Saving = true
+	if ed.HasConflict && !confirmedConflict {
+		ed.ShowDiff = true
+		c.PushToast(ToastInfo, "核对差异后点击「确认覆盖」")
+		return
+	}
+	ed.Saving, ed.SaveError = true, false
+	ed.EdState.ReadOnly = true
+	ed.DiffState.Editable, ed.DiffState.HunkActions = false, false
+	tid := c.PushToast(ToastLoading, "正在保存 "+ed.DisplayName)
+	version := ed.EditBuf.Version()
 	var outBuf bytes.Buffer
 	_, _ = ed.EditBuf.WriteTo(&outBuf)
 	newText := outBuf.String()
+	svc, rSnap, lSnap := tab.SFTPSvc, ed.RemoteSnap, ed.LocalSnap
+	if ed.HasConflict {
+		// Bind the overwrite to what the user reviewed, so another edit after
+		// the warning must be reviewed separately.
+		rSnap.Content, lSnap.Content = ed.reviewedContent, ed.reviewedContent
+	}
 
 	go func() {
+		var err error
 		if ed.IsRemote {
-			if tab.SFTPSvc == nil {
-				c.PostUI(func() {
-					ed.Saving = false
-					c.PushToast(ToastError, "SFTP 通道未就绪")
-				})
-				return
+			if svc == nil {
+				err = errors.New("SFTP 通道未就绪")
+			} else {
+				rSnap, err = svc.SaveRemoteTextFile(rSnap, newText, false)
 			}
-			newSnap, err := tab.SFTPSvc.SaveRemoteTextFile(ed.RemoteSnap, newText, forceOverwrite)
-			c.PostUI(func() {
-				ed.Saving = false
-				var conflictErr *mewosftp.RemoteConflictError
-				if errors.As(err, &conflictErr) {
-					ed.OrigBuf.Set(conflictErr.LatestContent)
-					ed.ShowDiff = true
-					ed.HasConflict = true
-					ed.StatusMsg = "检测到远端修改，请对比差异后确认覆盖"
-					c.PushToast(ToastError, "检测到远端并发修改")
-					return
-				}
-				if err != nil {
-					ed.StatusMsg = "保存失败: " + err.Error()
-					c.PushToast(ToastError, ed.StatusMsg)
-					return
-				}
-				ed.RemoteSnap = newSnap
-				ed.OrigBuf.Reset(newText)
-				ed.EditBuf.MarkSaved()
-				ed.HasConflict = false
-				ed.StatusMsg = "已保存 " + time.Now().Format("15:04:05")
-				c.PushToast(ToastSuccess, "已写回 "+ed.DisplayName)
-				c.NavigateRemoteDir(tab, tab.RemoteCWD)
-			})
-			return
+		} else {
+			lSnap, err = mewosftp.SaveLocalTextFile(lSnap, newText)
 		}
-
-		err := os.WriteFile(ed.FilePath, []byte(newText), 0o644)
-		c.PostUI(func() {
+		c.PostTabUI(tab, func() {
 			ed.Saving = false
-			if err != nil {
-				ed.StatusMsg = "保存失败: " + err.Error()
-				c.PushToast(ToastError, ed.StatusMsg)
-				return
+			ed.EdState.ReadOnly = false
+			ed.DiffState.Editable, ed.DiffState.HunkActions = true, true
+			var conflict *mewosftp.TextConflictError
+			switch {
+			case errors.As(err, &conflict):
+				ed.reviewedContent = conflict.LatestContent
+				ed.OrigBuf.Reset(conflict.LatestContent)
+				ed.ShowDiff, ed.HasConflict, ed.SaveError = true, true, true
+				ed.StatusMsg = "文件已被修改，请核对差异"
+				c.FinishToast(tid, ToastError, ed.StatusMsg)
+			case err != nil:
+				ed.SaveError = true
+				ed.StatusMsg = "保存失败：" + vault.RedactDisplay(err.Error(), c.PrivacyMask)
+				c.FinishToast(tid, ToastError, ed.StatusMsg)
+			default:
+				ed.RemoteSnap, ed.LocalSnap = rSnap, lSnap
+				ed.OrigBuf.Reset(newText)
+				if ed.EditBuf.Version() == version {
+					ed.EditBuf.MarkSaved()
+				}
+				ed.HasConflict, ed.SaveError = false, false
+				ed.StatusMsg = "已保存 " + time.Now().Format("15:04:05")
+				c.FinishToast(tid, ToastSuccess, "已保存 "+ed.DisplayName)
+				pane := tab.filePane(ed.IsRemote)
+				if !pane.loading {
+					c.readSFTPDirectory(tab, tab.fileDirectory(ed.IsRemote), ed.IsRemote, false)
+				}
 			}
-			ed.OrigBuf.Reset(newText)
-			ed.EditBuf.MarkSaved()
-			ed.StatusMsg = "已保存 " + time.Now().Format("15:04:05")
-			c.PushToast(ToastSuccess, "已保存 "+ed.DisplayName)
-			c.NavigateLocalDir(tab, tab.LocalCWD)
 		})
 	}()
+}
+
+func (c *Controller) discardActiveEditor(ed *EditorSession) {
+	content := ed.LocalSnap.Content
+	if ed.IsRemote {
+		content = ed.RemoteSnap.Content
+	}
+	if ed.HasConflict {
+		content = ed.reviewedContent
+		ed.RemoteSnap.Content, ed.LocalSnap.Content = content, content
+	}
+	ed.OrigBuf.Reset(content)
+	ed.EditBuf.Reset(content)
+	ed.ShowDiff, ed.HasConflict, ed.SaveError, ed.DiscardOpen = false, false, false, false
+	ed.StatusMsg = ""
 }
 
 func (c *Controller) SendCommandToSession(cmd string) {

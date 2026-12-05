@@ -3,6 +3,7 @@ package sftp
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	pkgsftp "github.com/pkg/sftp"
 	gossh "golang.org/x/crypto/ssh"
@@ -26,18 +28,21 @@ const (
 var (
 	ErrBinaryFile    = errors.New("二进制文件，请用对应的外部应用打开")
 	ErrFileTooLarge  = errors.New("文件超过 10 MiB 文本编辑上限")
+	ErrNotRegular    = errors.New("请选择普通文件")
 	ErrStalledStream = errors.New("sftp: 连续 20 秒无字节进展，看门狗已熔断僵死通道")
 )
 
-type RemoteConflictError struct {
+type TextConflictError struct {
 	RemotePath    string
 	LatestContent string
 	LatestModTime time.Time
 }
 
-func (e *RemoteConflictError) Error() string {
-	return fmt.Sprintf("远端文件 %s 已被外部进程修改，请先核对差异", e.RemotePath)
+func (e *TextConflictError) Error() string {
+	return "文件已被外部修改，请核对差异"
 }
+
+type RemoteConflictError = TextConflictError
 
 type FileEntry struct {
 	Name      string
@@ -60,6 +65,12 @@ type RemoteTextSnapshot struct {
 	LineEnding string // "LF" or "CRLF"
 	Mode       os.FileMode
 	ModTime    time.Time
+}
+
+type LocalTextSnapshot struct {
+	Path       string
+	Content    string
+	LineEnding string
 }
 
 type Service struct {
@@ -178,8 +189,14 @@ func (s *Service) MkdirRemote(remotePath string) error {
 }
 
 func (s *Service) RenameRemote(oldPath, newPath string) error {
-	if err := s.client.PosixRename(oldPath, newPath); err == nil {
-		return nil
+	// SFTP v3 RENAME refuses an existing destination; the POSIX extension
+	// replaces it and is reserved for already authorized writeback.
+	return s.client.Rename(oldPath, newPath)
+}
+
+func (s *Service) replaceRemote(oldPath, newPath string) error {
+	if _, ok := s.client.HasExtension("posix-rename@openssh.com"); ok {
+		return s.client.PosixRename(oldPath, newPath)
 	}
 	return s.client.Rename(oldPath, newPath)
 }
@@ -291,13 +308,17 @@ func (s *Service) uploadReader(ctx context.Context, r io.Reader, total int64, re
 		return err
 	}
 	err = copyWithStallWatchdog(ctx, out, r, 0, total, func() { _ = out.Close() }, onProgress)
-	_ = out.Close()
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		_ = s.client.Remove(tmpRemote)
 		return err
 	}
-	_ = s.client.Remove(remotePath)
-	return s.RenameRemote(tmpRemote, remotePath)
+	return s.replaceRemote(tmpRemote, remotePath)
 }
 
 // UploadFile streams a local file to remotePath via a temporary .mewopart file with a 20s stall watchdog.
@@ -316,6 +337,9 @@ func (s *Service) UploadFileOpts(ctx context.Context, localPath, remotePath stri
 	st, err := in.Stat()
 	if err != nil {
 		return false, err
+	}
+	if !st.Mode().IsRegular() {
+		return false, ErrNotRegular
 	}
 	total := st.Size()
 
@@ -343,7 +367,12 @@ func (s *Service) UploadFileOpts(ctx context.Context, localPath, remotePath stri
 	}
 
 	err = copyWithStallWatchdog(ctx, out, in, offset, total, func() { _ = out.Close() }, onProgress)
-	_ = out.Close()
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		if !opts.KeepPartOnCancel {
 			_ = s.client.Remove(tmpRemote)
@@ -351,8 +380,7 @@ func (s *Service) UploadFileOpts(ctx context.Context, localPath, remotePath stri
 		return resumed, err
 	}
 
-	_ = s.client.Remove(remotePath)
-	return resumed, s.RenameRemote(tmpRemote, remotePath)
+	return resumed, s.replaceRemote(tmpRemote, remotePath)
 }
 
 // DownloadFile downloads remotePath to localPath using a .mewopart file, supporting automatic breakpoint resume.
@@ -364,6 +392,9 @@ func (s *Service) DownloadFileOpts(ctx context.Context, remotePath, localPath st
 	rst, err := s.client.Stat(remotePath)
 	if err != nil {
 		return false, err
+	}
+	if !rst.Mode().IsRegular() {
+		return false, ErrNotRegular
 	}
 	total := rst.Size()
 
@@ -402,7 +433,12 @@ func (s *Service) DownloadFileOpts(ctx context.Context, remotePath, localPath st
 	}
 
 	err = copyWithStallWatchdog(ctx, out, in, offset, total, func() { _ = in.Close() }, onProgress)
-	_ = out.Close()
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		if !opts.KeepPartOnCancel {
 			_ = os.Remove(partPath)
@@ -410,7 +446,6 @@ func (s *Service) DownloadFileOpts(ctx context.Context, remotePath, localPath st
 		return resumed, err
 	}
 
-	_ = os.Remove(localPath)
 	if err := os.Rename(partPath, localPath); err != nil {
 		return resumed, err
 	}
@@ -419,52 +454,64 @@ func (s *Service) DownloadFileOpts(ctx context.Context, remotePath, localPath st
 
 // LoadRemoteTextFile safely loads a UTF-8/ASCII config or script file for mygo/ui/editor.
 func (s *Service) LoadRemoteTextFile(remotePath string) (RemoteTextSnapshot, error) {
-	st, err := s.client.Stat(remotePath)
+	st, err := s.client.Lstat(remotePath)
+	if err == nil && st.Mode()&os.ModeSymlink != 0 {
+		if remotePath, err = s.client.RealPath(remotePath); err == nil {
+			st, err = s.client.Stat(remotePath)
+		}
+	}
 	if err != nil {
 		return RemoteTextSnapshot{}, err
 	}
-	if st.Size() > maxEditableBytes {
-		return RemoteTextSnapshot{}, ErrFileTooLarge
+	if err = checkEditableFile(st); err != nil {
+		return RemoteTextSnapshot{}, err
 	}
-
 	f, err := s.client.Open(remotePath)
 	if err != nil {
 		return RemoteTextSnapshot{}, err
 	}
 	defer f.Close()
-
 	raw, err := readEditableText(f)
 	if err != nil {
 		return RemoteTextSnapshot{}, err
 	}
-
-	eol := "LF"
-	if bytes.Contains(raw, []byte("\r\n")) {
-		eol = "CRLF"
-	}
-
-	return RemoteTextSnapshot{
-		RemotePath: remotePath,
-		Content:    string(raw),
-		LineEnding: eol,
-		Mode:       st.Mode().Perm(),
-		ModTime:    st.ModTime(),
-	}, nil
+	return RemoteTextSnapshot{RemotePath: remotePath, Content: string(raw), LineEnding: textLineEnding(raw),
+		Mode: st.Mode().Perm(), ModTime: st.ModTime()}, nil
 }
 
-// LoadLocalTextFile shares the workspace editor's text and size checks with SFTP.
-func LoadLocalTextFile(localPath string) ([]byte, error) {
-	f, err := os.Open(localPath)
+// LoadLocalTextFile resolves symlinks so atomic writeback updates the file rather than replacing the link.
+func LoadLocalTextFile(localPath string) (LocalTextSnapshot, error) {
+	realPath, err := filepath.EvalSymlinks(localPath)
 	if err != nil {
-		return nil, err
+		return LocalTextSnapshot{}, err
+	}
+	info, err := os.Stat(realPath)
+	if err != nil {
+		return LocalTextSnapshot{}, err
+	}
+	if err = checkEditableFile(info); err != nil {
+		return LocalTextSnapshot{}, err
+	}
+	f, err := os.Open(realPath)
+	if err != nil {
+		return LocalTextSnapshot{}, err
 	}
 	defer f.Close()
-	if info, err := f.Stat(); err != nil {
-		return nil, err
-	} else if info.Size() > maxEditableBytes {
-		return nil, ErrFileTooLarge
+	raw, err := readEditableText(f)
+	if err != nil {
+		return LocalTextSnapshot{}, err
 	}
-	return readEditableText(f)
+	return LocalTextSnapshot{Path: realPath, Content: string(raw), LineEnding: textLineEnding(raw)}, nil
+}
+
+func checkEditableFile(info os.FileInfo) error {
+	if !info.Mode().IsRegular() {
+		return ErrNotRegular
+	}
+	if info.Size() > maxEditableBytes {
+		return ErrFileTooLarge
+	}
+	return nil
 }
 
 func readEditableText(r io.Reader) ([]byte, error) {
@@ -475,66 +522,115 @@ func readEditableText(r io.Reader) ([]byte, error) {
 	if len(raw) > maxEditableBytes {
 		return nil, ErrFileTooLarge
 	}
-	if bytes.IndexByte(raw[:min(len(raw), 8192)], 0) >= 0 {
+	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
 		return nil, ErrBinaryFile
 	}
 	return raw, nil
 }
 
-// SaveRemoteTextFile checks remote mtime for concurrent conflicts before atomic writeback + permission restore.
+func textLineEnding(raw []byte) string {
+	if bytes.Contains(raw, []byte("\r\n")) {
+		return "CRLF"
+	}
+	return "LF"
+}
+
+func textPayload(content, eol string) string {
+	if eol == "CRLF" {
+		content = strings.ReplaceAll(strings.ReplaceAll(content, "\r\n", "\n"), "\n", "\r\n")
+	}
+	return content
+}
+
+// SaveRemoteTextFile checks contents even when the SFTP timestamp has not changed.
+// A server without safe replacement support leaves the original file intact.
 func (s *Service) SaveRemoteTextFile(snap RemoteTextSnapshot, newContent string, forceOverwrite bool) (RemoteTextSnapshot, error) {
-	if !forceOverwrite {
-		if curStat, err := s.client.Stat(snap.RemotePath); err == nil {
-			if !snap.ModTime.IsZero() && !curStat.ModTime().Equal(snap.ModTime) {
-				latest, lErr := s.LoadRemoteTextFile(snap.RemotePath)
-				if lErr == nil && latest.Content != snap.Content {
-					return snap, &RemoteConflictError{
-						RemotePath:    snap.RemotePath,
-						LatestContent: latest.Content,
-						LatestModTime: curStat.ModTime(),
-					}
-				}
-			}
-		}
+	payload := textPayload(newContent, snap.LineEnding)
+	if len(payload) > maxEditableBytes {
+		return snap, ErrFileTooLarge
 	}
-
-	// Preserve CRLF if original file used CRLF and editor normalized lines
-	payload := newContent
-	if snap.LineEnding == "CRLF" && !strings.Contains(payload, "\r\n") {
-		payload = strings.ReplaceAll(payload, "\n", "\r\n")
-	}
-
-	tmpPath := snap.RemotePath + ".mewotmp"
-	f, err := s.client.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC)
+	tmp := path.Join(path.Dir(snap.RemotePath), ".mewossh-edit-"+rand.Text())
+	f, err := s.client.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
 	if err != nil {
 		return snap, err
 	}
-	_, wErr := f.Write([]byte(payload))
-	cErr := f.Close()
-	if wErr != nil {
-		_ = s.client.Remove(tmpPath)
-		return snap, wErr
-	}
-	if cErr != nil {
-		_ = s.client.Remove(tmpPath)
-		return snap, cErr
-	}
-
-	if snap.Mode != 0 {
-		_ = s.client.Chmod(tmpPath, snap.Mode)
-	}
-	if err := s.client.PosixRename(tmpPath, snap.RemotePath); err != nil {
-		_ = s.client.Remove(snap.RemotePath)
-		if rErr := s.client.Rename(tmpPath, snap.RemotePath); rErr != nil {
-			return snap, rErr
+	committed := false
+	defer func() {
+		if !committed {
+			_ = s.client.Remove(tmp)
 		}
+	}()
+	_, writeErr := f.Write([]byte(payload))
+	closeErr := f.Close()
+	if writeErr != nil {
+		return snap, writeErr
 	}
+	if closeErr != nil {
+		return snap, closeErr
+	}
+	latest, err := s.LoadRemoteTextFile(snap.RemotePath)
+	if err != nil {
+		return snap, err
+	}
+	if latest.RemotePath != snap.RemotePath {
+		return snap, errors.New("目标已变为符号链接，请重新打开后编辑")
+	}
+	if latest.Content != snap.Content && !forceOverwrite {
+		return snap, &TextConflictError{RemotePath: snap.RemotePath, LatestContent: latest.Content, LatestModTime: latest.ModTime}
+	}
+	if err := s.client.Chmod(tmp, latest.Mode); err != nil {
+		return snap, err
+	}
+	if err := s.replaceRemote(tmp, snap.RemotePath); err != nil {
+		return snap, err
+	}
+	committed = true
+	snap.Content, snap.Mode = payload, latest.Mode
+	if st, err := s.client.Stat(snap.RemotePath); err == nil {
+		snap.ModTime = st.ModTime()
+	}
+	return snap, nil
+}
 
-	updatedStat, err := s.client.Stat(snap.RemotePath)
-	if err == nil {
-		snap.ModTime = updatedStat.ModTime()
+func SaveLocalTextFile(snap LocalTextSnapshot, newContent string) (LocalTextSnapshot, error) {
+	payload := textPayload(newContent, snap.LineEnding)
+	if len(payload) > maxEditableBytes {
+		return snap, ErrFileTooLarge
 	}
-	snap.Content = newContent
+	f, err := os.CreateTemp(filepath.Dir(snap.Path), ".mewossh-edit-*")
+	if err != nil {
+		return snap, err
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := io.WriteString(f, payload)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return snap, writeErr
+	}
+	if closeErr != nil {
+		return snap, closeErr
+	}
+	latest, err := LoadLocalTextFile(snap.Path)
+	if err != nil {
+		return snap, err
+	}
+	if latest.Path != snap.Path {
+		return snap, errors.New("目标已变为符号链接，请重新打开后编辑")
+	}
+	if latest.Content != snap.Content {
+		return snap, &TextConflictError{LatestContent: latest.Content}
+	}
+	info, err := os.Stat(snap.Path)
+	if err != nil {
+		return snap, err
+	}
+	if err := os.Chmod(f.Name(), info.Mode().Perm()); err != nil {
+		return snap, err
+	}
+	if err := os.Rename(f.Name(), snap.Path); err != nil {
+		return snap, err
+	}
+	snap.Content = payload
 	return snap, nil
 }
 
@@ -598,6 +694,9 @@ func copyWithStallWatchdog(ctx context.Context, dst io.Writer, src io.Reader, in
 		}
 		if rErr != nil {
 			if rErr == io.EOF {
+				if done != total {
+					return errors.New("传输期间源文件大小发生变化")
+				}
 				return nil
 			}
 			if stalled.Load() {
@@ -617,7 +716,7 @@ func toFileEntry(fullPath string, fi os.FileInfo) FileEntry {
 	isCode := !isDir && (ext == ".conf" || ext == ".yml" || ext == ".yaml" || ext == ".json" || ext == ".toml" || ext == ".env" || ext == ".sh" || ext == ".go" || ext == ".py" || ext == ".js" || ext == ".ts" || ext == ".md" || ext == ".ini" || ext == ".service" || ext == ".log" || ext == ".txt")
 	isExec := !isDir && (oct&0o111) != 0
 
-	sizeText := "4.0 KiB"
+	sizeText := "—"
 	if !isDir {
 		sizeText = FormatIECBytes(fi.Size())
 	}

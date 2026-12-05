@@ -1614,13 +1614,17 @@ func (c *Controller) renderSFTPPromptModal(u *ui.Context, p theme.Palette) {
 		heading = "新建文件"
 	} else if st.Kind == "rename" {
 		heading, action = "重命名", "保存"
+	} else if st.Kind == "delete" {
+		heading, action = "删除远端项目", "删除"
 	}
 	renderModalShell(u, p, &st.Open, 420, func() {
 		ui.Column(u).FillWidth().Children(func() {
 			ui.Row(u).Height(46).Padding(0, 16, 0, 18).Gap(9).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
 				icon := theme.IconFolderPlus
-				if st.Kind != "mkdir" {
+				if st.Kind == "delete" {
+					icon = theme.IconTrash
+				} else if st.Kind != "mkdir" {
 					icon = theme.IconFile
 				}
 				ui.Icon(u, icon).Size(16, 16).FontSize(16).TextColor(p.Accent)
@@ -1640,12 +1644,20 @@ func (c *Controller) renderSFTPPromptModal(u *ui.Context, p theme.Palette) {
 					ui.Text(u, dir).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.TextSecondary).
 						Grow(1).MinWidth(0).SingleLine().TruncateMiddle().Tooltip(dir)
 				})
+				if st.Kind == "delete" {
+					ui.Text(u, "确认删除「"+vault.RedactDisplay(st.InputName, c.PrivacyMask)+"」？").FillWidth().
+						FontSize(12.5).FontWeight(500).TextColor(p.TextPrimary)
+					if st.Error != "" {
+						ui.Text(u, st.Error).FillWidth().FontSize(11.5).TextColor(p.Vermilion)
+					}
+					return
+				}
 				ui.Text(u, "名称").FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
 				border := p.BorderStrong
 				if st.Error != "" {
 					border = p.Vermilion
 				}
-				ui.Row(u).Height(35).Padding(0, 10).Radius(8).Background(p.SubSheet).
+				ui.Row(u).Height(controlSize(u, 35)).Padding(0, 10).Radius(8).Background(p.SubSheet).
 					Border(1, border).AlignItems(ui.Center).Children(func() {
 					ui.TextInputBase(u.Key("sftp-pr-in"), &st.InputName).Font(theme.ContextMono(u)).FontSize(12).
 						Label("名称").Placeholder("输入名称").PlaceholderColor(p.TextMuted).AutoFocus().Grow(1).Disabled(st.Busy).
@@ -1661,9 +1673,9 @@ func (c *Controller) renderSFTPPromptModal(u *ui.Context, p theme.Palette) {
 					ui.Text(u, st.Error).FillWidth().FontSize(11.5).TextColor(p.Vermilion)
 				}
 			})
-			ui.Row(u).Height(48).Padding(0, 18).Gap(8).BorderWidth(1, 0, 0, 0).
+			ui.Row(u).Height(controlSize(u, 30)+18).Padding(0, 18).Gap(8).BorderWidth(1, 0, 0, 0).
 				BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-				cancel := applyPressMicro(ui.ButtonBase(u.Key("sftp-pr-cancel")).Height(30).Padding(0, 13).Radius(7).
+				cancel := applyPressMicro(ui.ButtonBase(u.Key("sftp-pr-cancel")).Height(controlSize(u, 30)).Padding(0, 13).Radius(7).
 					Border(1, p.BorderStrong).AlignItems(ui.Center))
 				if cancel.Hovered() {
 					cancel.Background(p.Hover)
@@ -1672,12 +1684,17 @@ func (c *Controller) renderSFTPPromptModal(u *ui.Context, p theme.Palette) {
 				if cancel.Clicked() {
 					st.Open = false
 				}
-				disabled := st.Busy || strings.TrimSpace(st.InputName) == ""
-				ok := applyPressMicro(ui.ButtonBase(u.Key("sftp-pr-ok")).Height(30).MinWidth(65).Padding(0, 13).Gap(6).
+				disabled := st.Busy || st.Kind != "delete" && strings.TrimSpace(st.InputName) == ""
+				ok := applyPressMicro(ui.ButtonBase(u.Key("sftp-pr-ok")).Height(controlSize(u, 30)).MinWidth(65).Padding(0, 13).Gap(6).
 					Radius(7).Justify(ui.Center).AlignItems(ui.Center).Disabled(disabled))
 				bg, fg := p.InvertBg, p.InvertFg
 				if disabled {
 					bg, fg = p.Dock, p.TextMuted
+				} else if st.Kind == "delete" {
+					bg, fg = p.VermilionSoft, p.Vermilion
+					if ok.Pressed() || ok.Hovered() {
+						bg, fg = p.Vermilion, p.Chassis
+					}
 				} else if ok.Pressed() || ok.Hovered() {
 					bg, fg = p.Accent, p.Island
 				}

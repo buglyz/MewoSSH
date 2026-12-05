@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -90,6 +91,115 @@ func startLoopbackSFTP(t *testing.T, rootDir string) *mewosftp.Service {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 	return svc
+}
+
+func TestSFTPWritebackProtectsOriginalAndDetectsSameSecondChange(t *testing.T) {
+	root := t.TempDir()
+	dest := filepath.Join(root, "settings.ini")
+	stamp := time.Now().Truncate(time.Second).Add(-time.Second)
+	put := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(dest, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(dest, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantFile := func(want string) {
+		t.Helper()
+		got, err := os.ReadFile(dest)
+		if err != nil || string(got) != want {
+			t.Fatalf("实际文件 = %q, want %q (%v)", got, want, err)
+		}
+	}
+	put("port=80\r\n")
+	svc := startLoopbackSFTP(t, root)
+	snap, err := svc.LoadRemoteTextFile("settings.ini")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put("port=81\r\n")
+	_, err = svc.SaveRemoteTextFile(snap, "port=82\n", false)
+	var conflict *mewosftp.TextConflictError
+	if !errors.As(err, &conflict) || conflict.LatestContent != "port=81\r\n" {
+		t.Fatalf("同秒写入应保留原文件并返回差异，得到 %v", err)
+	}
+	wantFile("port=81\r\n")
+	snap.Content = conflict.LatestContent
+	if _, err := svc.SaveRemoteTextFile(snap, "port=82\n", false); err != nil {
+		t.Fatal(err)
+	}
+	wantFile("port=82\r\n")
+
+	if err := pkgsftp.SetSFTPExtensions(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = pkgsftp.SetSFTPExtensions("hardlink@openssh.com", "posix-rename@openssh.com", "statvfs@openssh.com")
+	})
+	legacy := startLoopbackSFTP(t, root)
+	snap, err = legacy.LoadRemoteTextFile("settings.ini")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.SaveRemoteTextFile(snap, "port=83\n", false); err == nil {
+		t.Fatal("服务器不支持原子替换时应返回失败")
+	}
+	wantFile("port=82\r\n")
+	source := filepath.Join(t.TempDir(), "replacement.ini")
+	if err := os.WriteFile(source, []byte("port=84"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.UploadFile(context.Background(), source, "settings.ini", nil); err == nil {
+		t.Fatal("旧服务器上传覆盖应保留已有目标")
+	}
+	wantFile("port=82\r\n")
+	if err := legacy.UploadFile(context.Background(), source, "new.ini", nil); err != nil {
+		t.Fatalf("缺少 POSIX 替换扩展仍应允许新建：%v", err)
+	}
+	if err := legacy.RenameRemote("new.ini", "settings.ini"); err == nil {
+		t.Fatal("普通重命名错误地覆盖了已有文件")
+	}
+	wantFile("port=82\r\n")
+}
+
+func TestLocalEditorWritebackAndCopyTargets(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "settings.ini")
+	if err := os.WriteFile(name, []byte("port=80\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := mewosftp.LoadLocalTextFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte("port=81\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = mewosftp.SaveLocalTextFile(snap, "port=82\n")
+	var conflict *mewosftp.TextConflictError
+	if !errors.As(err, &conflict) || conflict.LatestContent != "port=81\r\n" {
+		t.Fatalf("应返回本机文件冲突，得到 %v", err)
+	}
+	snap.Content = conflict.LatestContent
+	if _, err := mewosftp.SaveLocalTextFile(snap, "port=82\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(name); err != nil || string(got) != "port=82\r\n" {
+		t.Fatalf("保存后实际文件 = %q (%v)", got, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings (1).ini"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := mewosftp.NextAvailableLocalPath(name); err != nil || filepath.Base(got) != "settings (2).ini" {
+		t.Fatalf("副本路径未避开已有副本，得到 %q (%v)", got, err)
+	}
+	for _, name := range []string{".", "..", "../config", "nested/config", "bad\x00file"} {
+		if mewosftp.LocalEntryName(name) {
+			t.Fatalf("将 %q 错误接受为单个本地文件名", name)
+		}
+	}
 }
 
 func TestRecursiveDirectoryTreeConflictResolutionAndShellQuote(t *testing.T) {
