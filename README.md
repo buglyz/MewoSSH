@@ -1,6 +1,6 @@
 # MewoSSH
 
-一款基于 [`egoist/mygo`](https://github.com/egoist/mygo) 构建的纯 Go（`CGO_ENABLED=0`）原生 GPU 桌面端 **SSH + SFTP 远程运维工作台**。无 Electron / WebView 内存负担，原生 Direct3D 11 / Metal 渲染，全局采用 **HarmonyOS Sans** 字体与「曜石与原铝悬浮画板台」深浅双色设计系统。
+一款基于 [`egoist/mygo`](https://github.com/egoist/mygo) 构建的纯 Go（`CGO_ENABLED=0`）原生 GPU 桌面端 **SSH + SFTP 远程运维工作台**。采用 Direct3D 11 / Metal 渲染；默认使用 **HarmonyOS Sans** 和「曜石与原铝悬浮画板台」深浅外观。按 `Ctrl+,` 打开设置，调整工作台配色、全局字体、缩放及终端配色，修改即时生效并自动保存。
 
 ---
 
@@ -19,6 +19,7 @@
 
 - **SFTP 双向工作台与内置代码编辑器**
   - 终端与 SFTP 同步跟随（OSC 7 目录自动联动）、支持右侧分栏 / 底部停靠与双栏本地-远端对照视图。
+  - 在本机或远端文件栏新建目录；单击选中文件或目录，双击进入目录或打开受支持的文本文件。
   - 支持文件夹递归上传 / 下载（32 层限深与符号链接防环）、`.mewopart` 断点续传、暂停 / 继续 / 取消 / 重试以及同名冲突策略裁决。
   - 集成内置代码编辑器与 Diff 对比视图（`Ctrl+S` 直接回写远端并校验并发修改冲突）。
 
@@ -29,10 +30,12 @@
 - **凭据保险箱、拖拽导入密钥与安全机制**
   - 信封加密保险箱（AES-256-GCM + Windows DPAPI 系统静默保护或 Argon2id 主密码保护），支持闲置自动锁定与输错指数退避冷却。
   - 密钥管理主视图与导入弹窗均支持**直接拖拽私钥文件导入**（悬停高亮、格式校验、加密密钥自动唤起口令解锁）。
-  - 支持一键「隐私脱敏」快门（全局隐藏真实 IP / 主机名，适合投屏演示）与 `.mwb` 全量加密备份 / 恢复。
+  - 托管密钥可在分组之间移动；删除分组后，密钥归入「未分组」，已有主机引用照常使用。
+  - 可隐藏工作台显示的主机地址和用户名；用 `.mwb` 加密备份和恢复主机、密钥、凭据、代理、转发、指纹等连接资料。
 
 - **端口转发与系统托盘保活**
   - 统一管理 `-L` 本地转发、`-R` 远端暴露与 `-D` 动态 SOCKS5 代理，展示实时连接数与吞吐速率。
+  - 可编辑、启停已保存的规则，并使用端口 `0` 让系统分配空闲端口。规则启动后会显示实际监听地址和端口。
   - 存在活跃隧道时关闭窗口可自动最小化至系统托盘保活，并通过托盘菜单快捷直连收藏主机。
 
 ---
@@ -44,7 +47,7 @@
 | 应用与 GPU UI 框架 | `github.com/egoist/mygo` (`v0.11.1`, Direct3D 11 / Metal) |
 | 终端与编辑器 | `mygo/plugins/terminal` (`libghostty-vt`) · `mygo/ui/editor` |
 | SSH / SFTP 协议 | `golang.org/x/crypto/ssh` · `github.com/pkg/sftp` |
-| 本地存储与加密 | `mygo/plugins/sqlite` (Schema v2) · AES-256-GCM · Argon2id · Windows DPAPI |
+| 本地存储与加密 | `mygo/plugins/sqlite` (Schema v3) · AES-256-GCM · Argon2id · Windows DPAPI |
 | 字体与视觉体系 | 内嵌 `HarmonyOS Sans SC` (`Regular`/`Medium`/`Bold`) · 统一 GPU 动效规范 |
 
 ---
@@ -53,24 +56,43 @@
 
 ### 环境要求
 
-- Go `1.27+`（纯 Go 构建，`CGO_ENABLED=0`，无需 C 编译器）
+- 从源码启动：Go `1.27.4+` 和 PowerShell，首次启动需要下载 Go 模块和原生运行库。安装包已包含运行库。
 - Windows 10/11（Direct3D 11）或 macOS 13+（Metal）
 
-### 构建与运行（Windows PowerShell）
+### 从源码启动（Windows PowerShell）
 
 ```powershell
-# 1. 运行静态检查与全套单元测试（含无头 UI 回归测试）
+.scriptsstart.ps1
+```
+
+命令会下载依赖并打开应用。首次试用开发构建时，可传入独立资料目录：
+
+```powershell
+.scriptsstart.ps1 --data-dir "$env:TEMP\MewoSSH-dev" --local-shell
+```
+
+### 检查与打包
+
+```powershell
 $env:CGO_ENABLED="0"
 go vet ./...
-go test -v ./internal/... ./cmd/...
-
-# 2. 编译桌面客户端（请勿在普通 go build 中添加 -trimpath）
-$env:CGO_ENABLED="0"
-go build -ldflags="-H=windowsgui" -o "bin\mewossh.exe" ./cmd/mewossh
-
-# 3. 启动客户端
-.\bin\mewossh.exe
+go test ./...
 ```
+
+在其他 Windows 机器上安装时，使用 MyGo 打包，让安装器一并携带终端和数据库运行库：
+
+```powershell
+$env:CGO_ENABLED="0"
+$previousGoFlags = $env:GOFLAGS
+try {
+  $env:GOFLAGS="-tags=mygo_nowebview"
+  go run github.com/egoist/mygo/cmd/mygo@v0.11.1 build -platform windows/amd64 -o "bin\release"
+} finally {
+  $env:GOFLAGS = $previousGoFlags
+}
+```
+
+安装器与可直接运行的目录版都位于 `bin/release/windows-amd64/`。复制目录版时，请一起保留配套 DLL 和资源。
 
 ### 可选启动参数与便携模式
 
@@ -90,7 +112,7 @@ go build -ldflags="-H=windowsgui" -o "bin\mewossh.exe" ./cmd/mewossh
 
 | 快捷键 | 功能 |
 | :--- | :--- |
-| `Ctrl+K` | 打开全局命令面板（支持 `@` 筛选主机、`>` 筛选隧道） |
+| `Ctrl+K` | 打开全局命令面板（`@` 主机、`:` 转发、`>` 指令） |
 | `Ctrl+N` | 新建远程主机 |
 | `Ctrl+T` | 新建本机终端标签页 |
 | `Ctrl+B` | 折叠 / 展开左侧导航栏 |
@@ -99,6 +121,14 @@ go build -ldflags="-H=windowsgui" -o "bin\mewossh.exe" ./cmd/mewossh
 | `Ctrl+Shift+Enter` | 放大 / 还原当前焦点分屏 |
 | `Ctrl+Shift+N` | 将当前会话弹出为独立窗口 |
 | `Ctrl+S` | 在内置代码编辑器中保存文件至远端 / 本机 |
+
+## 已知限制
+
+- 应用直接使用原生 SSH 和 SFTP。窄窗支持 390 DIP 起的单区布局；此版本提供桌面客户端，浏览器、Android 和 iOS 安装包留在产品规划之外。
+- 远端编辑限 UTF-8 文本、单文件最多 10 MiB。服务端缺少原子替换扩展时，仍能上传新文件；覆盖原文件会失败并保留原件，可另存或先下载备份。
+- `.mwb` 覆盖连接资料；界面偏好和会话快照仍保存在本机数据库。
+- 隐私脱敏作用于工作台的连接信息；终端原样显示 Shell 输出。投屏前请检查终端内容。
+- Windows 安装包已做实机解包和原生启动检查；macOS 实机体验与安装流程需在对应平台验收。
 
 ---
 
@@ -113,8 +143,8 @@ MewoSSH/
 ├── internal/
 │   ├── core/              # 领域模型、快捷建连与 ~/.ssh/config 解析
 │   ├── vault/             # 信封加密保险箱、DPAPI/Argon2id 与日志/隐私脱敏
-│   ├── storage/           # SQLite Schema v2 存储与迁移
-│   ├── backup/            # .mwb 全量加密备份导出与恢复
+│   ├── storage/           # SQLite Schema v3 存储与迁移
+│   ├── backup/            # .mwb 连接资料加密备份导出与恢复
 │   ├── ssh/               # 多跳板拨号、代理、密钥/PPK、TOTP、Agent 与指纹校验
 │   ├── sftp/              # SFTP 递归目录树传输、断点续传与冲突裁决
 │   ├── tunnel/            # -L / -R / -D 端口转发与流量统计
@@ -134,4 +164,5 @@ MewoSSH/
 ## 相关文档
 
 - 架构与开发协作规范：[Agent.md](Agent.md)
+- 交付清单与复验命令：[docs/DELIVERY_CHECKLIST.md](docs/DELIVERY_CHECKLIST.md)
 - 产品规划、功能与 UI 设计文档：[docs/PRODUCT_AND_UI_PLAN.md](docs/PRODUCT_AND_UI_PLAN.md)
