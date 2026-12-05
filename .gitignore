@@ -1,0 +1,33 @@
+# Compiled binaries & build outputs
+bin/
+dist/
+build/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Local runtime state, databases & encrypted backups
+data/
+portable.flag
+*.db
+*.db-wal
+*.db-shm
+*.bak
+*.bak.*
+*.mwb
+device.kek
+
+# Logs & OS artifacts
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE & editor metadata
+.idea/
+.vscode/
+*.swp
+*.swo

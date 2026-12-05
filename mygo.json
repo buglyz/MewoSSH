@@ -1,0 +1,7 @@
+{
+  "name": "MewoSSH",
+  "appId": "dev.mewossh.app",
+  "version": "0.1.0",
+  "entry": "./cmd/mewossh",
+  "minimumSystemVersion": "13.0"
+}
