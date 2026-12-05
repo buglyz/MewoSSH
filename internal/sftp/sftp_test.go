@@ -148,3 +148,31 @@ func TestRecursiveDirectoryTreeConflictResolutionAndShellQuote(t *testing.T) {
 		t.Fatalf("downloaded nested file mismatch: %q (%v)", rawYAML, err)
 	}
 }
+
+func TestCreateDirectoryAndFileDoNotReplaceExistingEntries(t *testing.T) {
+	root := t.TempDir()
+	svc := startLoopbackSFTP(t, root)
+	if err := svc.MkdirRemote("部署配置"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.MkdirRemote("部署配置"); err == nil {
+		t.Fatal("duplicate mkdir should fail")
+	}
+	entries, err := svc.ListRemoteDir(".")
+	if err != nil || len(entries) != 2 || entries[1].Name != "部署配置" || !entries[1].IsDir {
+		t.Fatalf("directory did not round-trip through SFTP: %+v (%v)", entries, err)
+	}
+	if err := svc.CreateEmptyRemoteFile("部署配置/config.ini"); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(root, "部署配置", "config.ini")
+	if err := os.WriteFile(dest, []byte("port=8080"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.CreateEmptyRemoteFile("部署配置/config.ini"); err == nil {
+		t.Fatal("new file with a duplicate name should fail")
+	}
+	if got, err := os.ReadFile(dest); err != nil || string(got) != "port=8080" {
+		t.Fatalf("existing configuration was modified: %q (%v)", got, err)
+	}
+}

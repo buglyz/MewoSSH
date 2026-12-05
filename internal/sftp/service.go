@@ -24,8 +24,8 @@ const (
 )
 
 var (
-	ErrBinaryFile    = errors.New("sftp: 检测到二进制文件，已阻止在文本编辑器打开")
-	ErrFileTooLarge  = errors.New("sftp: 文件体积超过 10 MiB 在线编辑上限，请下载至本机查看")
+	ErrBinaryFile    = errors.New("二进制文件，请用对应的外部应用打开")
+	ErrFileTooLarge  = errors.New("文件超过 10 MiB 文本编辑上限")
 	ErrStalledStream = errors.New("sftp: 连续 20 秒无字节进展，看门狗已熔断僵死通道")
 )
 
@@ -174,7 +174,7 @@ func (s *Service) StatRemote(remotePath string) (os.FileInfo, error) {
 }
 
 func (s *Service) MkdirRemote(remotePath string) error {
-	return s.client.MkdirAll(remotePath)
+	return s.client.Mkdir(remotePath)
 }
 
 func (s *Service) RenameRemote(oldPath, newPath string) error {
@@ -185,7 +185,7 @@ func (s *Service) RenameRemote(oldPath, newPath string) error {
 }
 
 func (s *Service) CreateEmptyRemoteFile(remotePath string) error {
-	f, err := s.client.OpenFile(remotePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC)
+	f, err := s.client.OpenFile(remotePath, os.O_CREATE|os.O_WRONLY|os.O_EXCL)
 	if err != nil {
 		return err
 	}
@@ -433,13 +433,9 @@ func (s *Service) LoadRemoteTextFile(remotePath string) (RemoteTextSnapshot, err
 	}
 	defer f.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(f, maxEditableBytes+1))
+	raw, err := readEditableText(f)
 	if err != nil {
 		return RemoteTextSnapshot{}, err
-	}
-	probeLen := min(len(raw), 8192)
-	if bytes.IndexByte(raw[:probeLen], 0) >= 0 {
-		return RemoteTextSnapshot{}, ErrBinaryFile
 	}
 
 	eol := "LF"
@@ -454,6 +450,35 @@ func (s *Service) LoadRemoteTextFile(remotePath string) (RemoteTextSnapshot, err
 		Mode:       st.Mode().Perm(),
 		ModTime:    st.ModTime(),
 	}, nil
+}
+
+// LoadLocalTextFile shares the workspace editor's text and size checks with SFTP.
+func LoadLocalTextFile(localPath string) ([]byte, error) {
+	f, err := os.Open(localPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil {
+		return nil, err
+	} else if info.Size() > maxEditableBytes {
+		return nil, ErrFileTooLarge
+	}
+	return readEditableText(f)
+}
+
+func readEditableText(r io.Reader) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, maxEditableBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxEditableBytes {
+		return nil, ErrFileTooLarge
+	}
+	if bytes.IndexByte(raw[:min(len(raw), 8192)], 0) >= 0 {
+		return nil, ErrBinaryFile
+	}
+	return raw, nil
 }
 
 // SaveRemoteTextFile checks remote mtime for concurrent conflicts before atomic writeback + permission restore.
