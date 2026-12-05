@@ -117,29 +117,30 @@ func ParseProbeOutput(output string, st *SampleState, now time.Time) core.HostMe
 
 	// Loadavg
 	if lf := strings.Fields(get(2)); len(lf) >= 3 {
-		snap.Load1, _ = strconv.ParseFloat(lf[0], 64)
-		snap.Load5, _ = strconv.ParseFloat(lf[1], 64)
-		snap.Load15, _ = strconv.ParseFloat(lf[2], 64)
+		var e1, e2, e3 error
+		snap.Load1, e1 = strconv.ParseFloat(lf[0], 64)
+		snap.Load5, e2 = strconv.ParseFloat(lf[1], 64)
+		snap.Load15, e3 = strconv.ParseFloat(lf[2], 64)
+		snap.LoadAvailable = e1 == nil && e2 == nil && e3 == nil
 	}
 
 	// CPU delta from /proc/stat: cpu user nice system idle iowait irq softirq steal
 	if cf := strings.Fields(get(3)); len(cf) >= 5 && cf[0] == "cpu" {
 		var total, idle uint64
-		for i := 1; i < len(cf); i++ {
+		for i := 1; i < min(len(cf), 9); i++ {
 			v, _ := strconv.ParseUint(cf[i], 10, 64)
 			total += v
 			if i == 4 || i == 5 { // idle + iowait
 				idle += v
 			}
 		}
-		if st != nil && st.PrevCPUTotal > 0 && total > st.PrevCPUTotal {
+		if st != nil && st.PrevCPUTotal > 0 && total > st.PrevCPUTotal && idle >= st.PrevCPUIdle {
 			dTotal := float64(total - st.PrevCPUTotal)
 			dIdle := float64(idle - st.PrevCPUIdle)
 			if dTotal > 0 {
 				snap.CPUPercent = max(0, min(100, (1.0-dIdle/dTotal)*100.0))
+				snap.CPUAvailable = true
 			}
-		} else if total > 0 {
-			snap.CPUPercent = max(0, min(100, (1.0-float64(idle)/float64(total))*100.0))
 		}
 		if st != nil {
 			st.PrevCPUTotal = total
@@ -149,18 +150,23 @@ func ParseProbeOutput(output string, st *SampleState, now time.Time) core.HostMe
 
 	// Memory & Swap from /proc/meminfo
 	var memTotalKB, memAvailKB, memFreeKB, buffersKB, cachedKB uint64
+	var haveMemAvail bool
 	var swapTotalKB, swapFreeKB uint64
 	for _, line := range strings.Split(get(4), "\n") {
 		f := strings.Fields(line)
 		if len(f) < 2 {
 			continue
 		}
-		val, _ := strconv.ParseUint(f[1], 10, 64)
+		val, err := strconv.ParseUint(f[1], 10, 64)
+		if err != nil {
+			continue
+		}
 		switch strings.TrimSuffix(f[0], ":") {
 		case "MemTotal":
 			memTotalKB = val
 		case "MemAvailable":
 			memAvailKB = val
+			haveMemAvail = true
 		case "MemFree":
 			memFreeKB = val
 		case "Buffers":
@@ -174,7 +180,7 @@ func ParseProbeOutput(output string, st *SampleState, now time.Time) core.HostMe
 		}
 	}
 	if memTotalKB > 0 {
-		if memAvailKB == 0 {
+		if !haveMemAvail {
 			memAvailKB = memFreeKB + buffersKB + cachedKB
 		}
 		snap.MemTotalBytes = memTotalKB * 1024
@@ -202,8 +208,12 @@ func ParseProbeOutput(output string, st *SampleState, now time.Time) core.HostMe
 		}
 		f := strings.Fields(line[idx+1:])
 		if len(f) >= 9 {
-			rx, _ := strconv.ParseUint(f[0], 10, 64)
-			tx, _ := strconv.ParseUint(f[8], 10, 64)
+			rx, rxErr := strconv.ParseUint(f[0], 10, 64)
+			tx, txErr := strconv.ParseUint(f[8], 10, 64)
+			if rxErr != nil || txErr != nil {
+				continue
+			}
+			snap.NetAvailable = true
 			rxSum += rx
 			txSum += tx
 			if snap.NetInterface == "" {
@@ -211,22 +221,7 @@ func ParseProbeOutput(output string, st *SampleState, now time.Time) core.HostMe
 			}
 		}
 	}
-	snap.NetRxTotal = rxSum
-	snap.NetTxTotal = txSum
-	if st != nil && !st.PrevTime.IsZero() && now.After(st.PrevTime) {
-		dt := now.Sub(st.PrevTime).Seconds()
-		if dt > 0 && rxSum >= st.PrevNetRx {
-			snap.NetRxBps = uint64(float64(rxSum-st.PrevNetRx) / dt)
-		}
-		if dt > 0 && txSum >= st.PrevNetTx {
-			snap.NetTxBps = uint64(float64(txSum-st.PrevNetTx) / dt)
-		}
-	}
-	if st != nil {
-		st.PrevNetRx = rxSum
-		st.PrevNetTx = txSum
-		st.PrevTime = now
-	}
+	applyNetworkCounters(&snap, st, now, rxSum, txSum)
 
 	// Disk mounts from df -Pk
 	for _, line := range strings.Split(get(6), "\n") {
@@ -299,6 +294,26 @@ func ParseProbeOutput(output string, st *SampleState, now time.Time) core.HostMe
 	snap.CPUModel = firstLine(get(11))
 
 	return snap
+}
+
+func applyNetworkCounters(snap *core.HostMetricsSnapshot, st *SampleState, now time.Time, rx, tx uint64) {
+	if !snap.NetAvailable {
+		if st != nil {
+			st.PrevTime = time.Time{}
+		}
+		return
+	}
+	snap.NetRxTotal, snap.NetTxTotal = rx, tx
+	if st == nil {
+		return
+	}
+	if !st.PrevTime.IsZero() && now.After(st.PrevTime) && rx >= st.PrevNetRx && tx >= st.PrevNetTx {
+		dt := now.Sub(st.PrevTime).Seconds()
+		snap.NetRxBps = uint64(float64(rx-st.PrevNetRx) / dt)
+		snap.NetTxBps = uint64(float64(tx-st.PrevNetTx) / dt)
+		snap.NetRateReady = true
+	}
+	st.PrevNetRx, st.PrevNetTx, st.PrevTime = rx, tx, now
 }
 
 func isVirtualFS(fsName, mount string) bool {

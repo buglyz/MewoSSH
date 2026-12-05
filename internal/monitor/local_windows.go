@@ -122,11 +122,12 @@ func CollectLocal(st *SampleState) core.HostMetricsSnapshot {
 	); r1 != 0 {
 		idle := filetimeToUint64(idleFT)
 		total := filetimeToUint64(kernelFT) + filetimeToUint64(userFT)
-		if st != nil && st.PrevCPUTotal > 0 && total > st.PrevCPUTotal {
+		if st != nil && st.PrevCPUTotal > 0 && total > st.PrevCPUTotal && idle >= st.PrevCPUIdle {
 			dTotal := float64(total - st.PrevCPUTotal)
 			dIdle := float64(idle - st.PrevCPUIdle)
 			if dTotal > 0 {
 				snap.CPUPercent = max(0, min(100, (1.0-dIdle/dTotal)*100.0))
+				snap.CPUAvailable = true
 			}
 		}
 		if st != nil {
@@ -180,7 +181,6 @@ func CollectLocal(st *SampleState) core.HostMetricsSnapshot {
 			pct := float64(usedB) / float64(totalB) * 100.0
 			mnt := core.DiskMountSnapshot{
 				Mount:      root,
-				Filesystem: "NTFS",
 				UsedBytes:  usedB,
 				TotalBytes: totalB,
 				UsedPct:    pct,
@@ -206,9 +206,7 @@ func CollectLocal(st *SampleState) core.HostMetricsSnapshot {
 			}
 			row := windows.MibIfRow2{InterfaceIndex: uint32(ifc.Index)}
 			if r1, _, _ := procGetIfEntry2.Call(uintptr(unsafe.Pointer(&row))); r1 == 0 {
-				if row.InOctets == 0 && row.OutOctets == 0 {
-					continue
-				}
+				snap.NetAvailable = true
 				rxSum += row.InOctets
 				txSum += row.OutOctets
 				if snap.NetInterface == "" {
@@ -216,22 +214,7 @@ func CollectLocal(st *SampleState) core.HostMetricsSnapshot {
 				}
 			}
 		}
-		snap.NetRxTotal = rxSum
-		snap.NetTxTotal = txSum
-		if st != nil && !st.PrevTime.IsZero() && now.After(st.PrevTime) {
-			dt := now.Sub(st.PrevTime).Seconds()
-			if dt > 0 && rxSum >= st.PrevNetRx {
-				snap.NetRxBps = uint64(float64(rxSum-st.PrevNetRx) / dt)
-			}
-			if dt > 0 && txSum >= st.PrevNetTx {
-				snap.NetTxBps = uint64(float64(txSum-st.PrevNetTx) / dt)
-			}
-		}
-		if st != nil {
-			st.PrevNetRx = rxSum
-			st.PrevNetTx = txSum
-			st.PrevTime = now
-		}
+		applyNetworkCounters(&snap, st, now, rxSum, txSum)
 	}
 
 	return snap
