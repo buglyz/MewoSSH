@@ -7,6 +7,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"mewossh/assets"
@@ -16,6 +18,21 @@ import (
 	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 )
+
+const (
+	minWindowWidth  = 390
+	minWindowHeight = 520
+)
+
+func parseSmokeSize(value string) (width, height int, err error) {
+	w, h, ok := strings.Cut(strings.ToLower(strings.TrimSpace(value)), "x")
+	width, wErr := strconv.Atoi(w)
+	height, hErr := strconv.Atoi(h)
+	if !ok || wErr != nil || hErr != nil || width < minWindowWidth || height < minWindowHeight || width > 4096 || height > 4096 {
+		return 0, 0, fmt.Errorf("invalid --smoke-size %q; use WIDTHxHEIGHT, for example 420x760", value)
+	}
+	return width, height, nil
+}
 
 func resolveDataDir(override string) string {
 	if override != "" {
@@ -39,8 +56,33 @@ func main() {
 	dataDirFlag := flag.String("data-dir", "", "Custom directory for mewossh.db and device KEK")
 	openLocalFlag := flag.Bool("local-shell", false, "Automatically open a local shell tab on launch")
 	smokeShotFlag := flag.String("smoke-shot", "", "Capture production app window PNG for verification and exit")
-	smokeSceneFlag := flag.String("smoke-scene", "default", "Scene for --smoke-shot (default | split | keys | keys-dialog | tunnels | transfers | settings | about | sftp | server-info)")
+	smokeSceneFlag := flag.String("smoke-scene", "default", "Scene for --smoke-shot (default | terminal | split | keys | keys-dialog | tunnels | transfers | settings | about | sftp | server-info | new-host)")
+	smokeSizeFlag := flag.String("smoke-size", "1360x840", "Smoke window size in DIPs (WIDTHxHEIGHT)")
 	flag.Parse()
+
+	smoke := *smokeShotFlag != ""
+	width, height := 1360, 840
+	if smoke {
+		var err error
+		width, height, err = parseSmokeSize(*smokeSizeFlag)
+		if err != nil {
+			log.Fatal(err)
+		}
+		switch *smokeSceneFlag {
+		case "default", "terminal", "split", "keys", "keys-dialog", "tunnels", "transfers", "settings", "about", "sftp", "server-info", "new-host":
+		default:
+			log.Fatalf("unknown smoke scene %q", *smokeSceneFlag)
+		}
+	}
+	dataDir := *dataDirFlag
+	if smoke && dataDir == "" {
+		path, err := os.MkdirTemp("", "mewossh-smoke-*")
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer os.RemoveAll(path)
+		dataDir = path
+	}
 
 	mygo.App.SetName("MewoSSH")
 	if mygo.App.Version() == "" {
@@ -49,11 +91,18 @@ func main() {
 	mygo.Use(updater.Plugin)
 	assets.RegisterFonts()
 
+	smokeResult := make(chan error, 1)
+	var startupErr error
 	mygo.App.WhenReady(func() {
-		dataDir := resolveDataDir(*dataDirFlag)
-		ctrl, err := workspace.NewController(context.Background(), dataDir)
+		ctrl, err := workspace.NewController(context.Background(), resolveDataDir(dataDir))
 		if err != nil {
-			log.Fatalf("init MewoSSH workspace failed: %v", err)
+			startupErr = fmt.Errorf("启动 MewoSSH 失败：%w", err)
+			if !smoke {
+				_, _ = mygo.Dialog.Message(mygo.MessageOptions{Type: mygo.MessageError,
+					Message: "MewoSSH 启动失败", Detail: err.Error()})
+			}
+			mygo.App.Quit()
+			return
 		}
 		ctrl.CaptureMetrics = *smokeShotFlag != ""
 
@@ -64,10 +113,10 @@ func main() {
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "MewoSSH",
 			StateKey:        stateKey,
-			Width:           1360,
-			Height:          840,
-			MinWidth:        860,
-			MinHeight:       540,
+			Width:           width,
+			Height:          height,
+			MinWidth:        minWindowWidth,
+			MinHeight:       minWindowHeight,
 			TitleBarStyle:   mygo.TitleBarHidden,
 			BackgroundColor: ctrl.BackgroundColor(),
 			Content:         ui.View(ctrl.View),
@@ -91,6 +140,8 @@ func main() {
 
 		if *smokeShotFlag != "" {
 			switch *smokeSceneFlag {
+			case "terminal":
+				ctrl.StageMode = 0
 			case "split":
 				if tab := ctrl.ActiveSession(); tab != nil {
 					ctrl.SplitSessionPane(tab, workspace.SplitHorizontal)
@@ -118,15 +169,20 @@ func main() {
 				ctrl.SftpRightSide = true
 			case "server-info":
 				ctrl.ServerInfoModalOpen = true
+			case "new-host":
+				ctrl.OpenNewHostModal()
 			}
 			go func() {
 				time.Sleep(900 * time.Millisecond)
-				if png, err := win.CapturePage(); err == nil {
-					_ = os.MkdirAll(filepath.Dir(*smokeShotFlag), 0o755)
-					_ = os.WriteFile(*smokeShotFlag, png, 0o644)
-					fmt.Printf("Smoke screenshot saved: %s (%d bytes)\n", *smokeShotFlag, len(png))
+				png, err := win.CapturePage()
+				if err == nil {
+					err = os.MkdirAll(filepath.Dir(*smokeShotFlag), 0o755)
 				}
-				ctrl.Quitting = true
+				if err == nil {
+					err = os.WriteFile(*smokeShotFlag, png, 0o644)
+				}
+				smokeResult <- err
+				win.Update(func() { ctrl.Quitting = true })
 				mygo.App.Quit()
 			}()
 		}
@@ -134,5 +190,18 @@ func main() {
 
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
+	}
+	if startupErr != nil {
+		log.Fatal(startupErr)
+	}
+	if smoke {
+		select {
+		case err := <-smokeResult:
+			if err != nil {
+				log.Fatalf("capture failed: %v", err)
+			}
+		default:
+			log.Fatal("window closed before the smoke capture completed")
+		}
 	}
 }

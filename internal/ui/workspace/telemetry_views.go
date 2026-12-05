@@ -135,7 +135,7 @@ func (c *Controller) renderSessionBottomLeftDock(u *ui.Context, p theme.Palette,
 						for idx, label := range []string{"核心", "存储", "网络"} {
 							active := c.PerfPanelTab == idx
 							seg := applyPressMicro(ui.ButtonBase(u.Key(fmt.Sprintf("perf-seg-%d", idx))).
-								Height(21).Padding(0, 5).Radius(5).AlignItems(ui.Center))
+								Label(label).Selected(active).MinWidth(controlSize(u, 0)).Height(controlSize(u, 21)).Padding(0, 5).Radius(5).AlignItems(ui.Center))
 							col := p.TextSecondary
 							switch {
 							case seg.Pressed(), active && seg.Hovered():
@@ -212,7 +212,7 @@ func (c *Controller) renderSessionBottomLeftDock(u *ui.Context, p theme.Palette,
 				})
 			})
 
-		btn := applyPressMicro(ui.ButtonBase(u.Key("sess-server-info-btn")).FillWidth().Padding(8, 10).Radius(theme.RadiusSurface).
+		btn := applyPressMicro(ui.ButtonBase(u.Key("sess-server-info-btn")).Label("服务器信息").MinHeight(controlSize(u, 0)).FillWidth().Padding(8, 10).Radius(theme.RadiusSurface).
 			Background(p.Island).Border(1, p.BorderSubtle).Gap(8).AlignItems(ui.Center))
 		if btn.Hovered() || btn.Pressed() {
 			btn.Background(p.Hover).Border(1, p.BorderStrong)
