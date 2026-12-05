@@ -218,6 +218,8 @@ type ProxyDraft struct {
 	Port      string
 	Username  string
 	Password  string
+	Busy      bool
+	Error     string
 }
 
 type FolderDraft struct {
@@ -279,6 +281,7 @@ type AppPreferences struct {
 type Controller struct {
 	Win         *mygo.Window
 	postUITest  func(func()) // serial frame dispatcher for a windowless UI tester
+	sshPrompt   chan struct{}
 	Tray        *mygo.Tray
 	Quitting    bool
 	DataDir     string
@@ -457,6 +460,7 @@ func NewController(ctx context.Context, dataDir string) (*Controller, error) {
 		KeyGroupView:      allKeyGroups,
 		standaloneConns:   make(map[string]*mewossh.DialResult),
 		closed:            make(chan struct{}),
+		sshPrompt:         make(chan struct{}, 1),
 		prefsWrites:       make(chan AppPreferences, 1),
 		prefsDone:         make(chan struct{}),
 	}
@@ -1377,7 +1381,7 @@ func (c *Controller) ConnectSSH(conn core.Connection) {
 		ConnCfg:         conn,
 		State:           SessionConnecting,
 		ConnectProgress: 0.25,
-		StepText:        fmt.Sprintf("正在连接 %s:%d ...", conn.Host, max(conn.Port, 22)),
+		StepText:        "正在建立 SSH 连接…",
 		CancelDial:      cancel,
 		LocalCWD:        localDir,
 		RemoteCWD:       conn.InitialDir,
@@ -1390,7 +1394,7 @@ func (c *Controller) ConnectSSH(conn core.Connection) {
 	c.RefreshTrayMenu()
 	c.readSFTPDirectory(tab, localDir, false, false)
 
-	go c.runSSHSessionWorker(dialCtx, tab)
+	go c.runSSHSessionWorker(dialCtx, tab, c.dialCatalog())
 }
 
 func (c *Controller) ReconnectSessionInPlace(tab *SessionTab) {
@@ -1404,12 +1408,12 @@ func (c *Controller) ReconnectSessionInPlace(tab *SessionTab) {
 	tab.State = SessionConnecting
 	tab.ConnectProgress = 0.25
 	tab.ErrorMsg = ""
-	tab.StepText = fmt.Sprintf("正在重连 %s:%d ...", tab.ConnCfg.Host, max(tab.ConnCfg.Port, 22))
-	go c.runSSHSessionWorker(dialCtx, tab)
+	tab.StepText = "正在重新建立 SSH 连接…"
+	go c.runSSHSessionWorker(dialCtx, tab, c.dialCatalog())
 }
 
-func (c *Controller) runSSHSessionWorker(ctx context.Context, tab *SessionTab) {
-	chain, err := c.resolveHopChain(ctx, tab.ConnCfg)
+func (c *Controller) runSSHSessionWorker(ctx context.Context, tab *SessionTab, catalog dialCatalog) {
+	chain, err := c.resolveRoute(ctx, tab.ConnCfg, catalog, hostDraftSecrets{})
 	if err != nil {
 		c.PostUI(func() {
 			tab.State = SessionDisconnected
@@ -1422,13 +1426,14 @@ func (c *Controller) runSSHSessionWorker(ctx context.Context, tab *SessionTab) {
 	if len(chain) > 1 {
 		c.PostUI(func() {
 			tab.ConnectProgress = 0.45
-			tab.StepText = fmt.Sprintf("正在穿透 %d 级跳板 (%s → %s)...", len(chain)-1, chain[0].Conn.Name, tab.ConnCfg.Name)
+			tab.StepText = fmt.Sprintf("正在通过 %d 级 SSH 跳板…", len(chain)-1)
 		})
 	}
 
 	res, err := mewossh.DialChain(ctx, chain, c.Verifier, func(hostLabel, question string, echo bool) (string, error) {
-		return c.promptInteractiveAuthFromWorker(ctx, tab.ConnCfg.ID, hostLabel, question, echo)
+		return c.promptInteractiveAuthFromWorker(ctx, authConnectionID(chain, hostLabel), hostLabel, question, echo)
 	})
+	clearRouteSecrets(chain)
 	if err != nil {
 		c.PostUI(func() {
 			tab.State = SessionDisconnected
@@ -1663,104 +1668,30 @@ func (c *Controller) runSessionOSCSyncLoop(tab *SessionTab) {
 	}
 }
 
-func (c *Controller) resolveHopChain(ctx context.Context, target core.Connection) ([]mewossh.ResolvedHop, error) {
-	return c.resolveHopChainFrom(ctx, target, c.Connections, c.SSHKeys, c.Proxies)
-}
-
-func (c *Controller) resolveHopChainFrom(ctx context.Context, target core.Connection, connections []core.Connection, keys []core.SSHKeyRecord, proxies []core.ProxyConfig) ([]mewossh.ResolvedHop, error) {
-	var hops []core.Connection
-	visited := make(map[string]bool)
-
-	var expand func(conn core.Connection) error
-	expand = func(conn core.Connection) error {
-		key := conn.ID
-		if key == "" {
-			key = conn.Name + "@" + conn.Host
-		}
-		if visited[key] {
-			return errors.New("检测到循环 ProxyJump 跳板配置")
-		}
-		visited[key] = true
-
-		for _, jRef := range conn.JumpChain {
-			jRef = strings.TrimSpace(jRef)
-			if jRef == "" {
-				continue
-			}
-			var found *core.Connection
-			for i := range connections {
-				cand := &connections[i]
-				if cand.ID == jRef || strings.EqualFold(cand.Name, jRef) || cand.Host == jRef {
-					found = cand
-					break
-				}
-			}
-			if found != nil {
-				if err := expand(*found); err != nil {
-					return err
-				}
-			} else if qc, err := core.ParseQuickConnect(jRef); err == nil {
-				hops = append(hops, qc)
-			}
-		}
-		hops = append(hops, conn)
+func (c *Controller) acquireSSHPrompt(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case c.sshPrompt <- struct{}{}:
 		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.closed:
+		return context.Canceled
 	}
-
-	if err := expand(target); err != nil {
-		return nil, err
-	}
-
-	resolved := make([]mewossh.ResolvedHop, 0, len(hops))
-	for _, h := range hops {
-		rh := mewossh.ResolvedHop{Conn: h}
-		if h.CredentialSecretID != "" {
-			if pw, err := c.Store.GetSecret(ctx, c.Vault, h.CredentialSecretID, core.SecretPassword); err == nil {
-				rh.Password = string(pw)
-			}
-		}
-		if h.KeyID != "" {
-			for _, k := range keys {
-				if k.ID == h.KeyID {
-					if pemBytes, err := c.Store.GetSecret(ctx, c.Vault, k.PrivateKeySecretID, core.SecretPrivateKey); err == nil {
-						rh.PrivateKey = pemBytes
-					}
-					if k.PassphraseSecretID != "" {
-						if pp, err := c.Store.GetSecret(ctx, c.Vault, k.PassphraseSecretID, core.SecretKeyPassphrase); err == nil {
-							rh.Passphrase = pp
-						}
-					}
-					break
-				}
-			}
-		}
-		if h.TOTPSecretID != "" {
-			if seed, err := c.Store.GetSecret(ctx, c.Vault, h.TOTPSecretID, core.SecretTOTPSeed); err == nil {
-				rh.TOTPSeed = string(seed)
-			}
-		}
-		if h.ProxyID != "" {
-			for i := range proxies {
-				if proxies[i].ID == h.ProxyID {
-					prx := proxies[i]
-					rh.Proxy = &prx
-					if prx.PasswordSecretID != "" {
-						if pp, err := c.Store.GetSecret(ctx, c.Vault, prx.PasswordSecretID, core.SecretProxyPassword); err == nil {
-							rh.ProxyPass = string(pp)
-						}
-					}
-					break
-				}
-			}
-		}
-		resolved = append(resolved, rh)
-	}
-	return resolved, nil
 }
 
 func (c *Controller) promptHostKeyFromWorker(ctx context.Context, prompt mewossh.HostKeyPrompt) (mewossh.HostKeyDecision, error) {
+	if err := c.acquireSSHPrompt(ctx); err != nil {
+		return mewossh.HostKeyReject, err
+	}
+	defer func() { <-c.sshPrompt }()
 	ch := make(chan mewossh.HostKeyDecision, 1)
 	c.PostUI(func() {
+		if ctx.Err() != nil {
+			return
+		}
 		c.PendingHostKey = &PendingHostKeyDialog{
 			Prompt:     prompt,
 			DecisionCh: ch,
@@ -1768,16 +1699,35 @@ func (c *Controller) promptHostKeyFromWorker(ctx context.Context, prompt mewossh
 	})
 	select {
 	case <-ctx.Done():
-		c.PostUI(func() { c.PendingHostKey = nil })
+		c.PostUI(func() {
+			if dlg := c.PendingHostKey; dlg != nil && dlg.DecisionCh == ch {
+				c.PendingHostKey = nil
+			}
+		})
 		return mewossh.HostKeyReject, ctx.Err()
+	case <-c.closed:
+		return mewossh.HostKeyReject, context.Canceled
 	case dec := <-ch:
 		return dec, nil
 	}
 }
 
 func (c *Controller) promptInteractiveAuthFromWorker(ctx context.Context, connID, hostLabel, question string, echo bool) (string, error) {
+	if err := c.acquireSSHPrompt(ctx); err != nil {
+		return "", err
+	}
+	defer func() { <-c.sshPrompt }()
+	q := strings.ToLower(question)
+	if echo || strings.Contains(q, "otp") || strings.Contains(q, "one-time") ||
+		strings.Contains(q, "动态") || strings.Contains(q, "验证码") ||
+		!strings.Contains(q, "password") && !strings.Contains(q, "密码") {
+		connID = ""
+	}
 	ch := make(chan authReply, 1)
 	c.PostUI(func() {
+		if ctx.Err() != nil {
+			return
+		}
 		c.PendingAuth = &PendingAuthDialog{
 			HostLabel:   hostLabel,
 			PromptLabel: question,
@@ -1789,8 +1739,14 @@ func (c *Controller) promptInteractiveAuthFromWorker(ctx context.Context, connID
 	})
 	select {
 	case <-ctx.Done():
-		c.PostUI(func() { c.PendingAuth = nil })
+		c.PostUI(func() {
+			if dlg := c.PendingAuth; dlg != nil && dlg.ReplyCh == ch {
+				c.PendingAuth = nil
+			}
+		})
 		return "", ctx.Err()
+	case <-c.closed:
+		return "", context.Canceled
 	case rep := <-ch:
 		if !rep.ok {
 			return "", errors.New("用户取消了交互认证输入")

@@ -1433,11 +1433,12 @@ func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette) {
 										if delBtn.Clicked() {
 											if len(boundHosts) > 0 {
 												c.PushToast(ToastError, fmt.Sprintf("正被 %s 等 %d 台主机引用，无法删除", boundHosts[0], len(boundHosts)))
+											} else if err := c.Store.DeleteSSHKey(context.Background(), sk.ID); err != nil {
+												c.PushToast(ToastError, "移除密钥失败："+vault.SanitizeLogText(err.Error()))
 											} else {
-												_ = c.Store.DeleteSSHKey(context.Background(), sk.ID)
 												c.ReloadAllFromDB(context.Background())
 												c.SelectedKey = 0
-												c.PushToast(ToastInfo, "已移除密钥："+sk.Name)
+												c.PushToast(ToastSuccess, "已移除密钥："+sk.Name)
 											}
 										}
 									})

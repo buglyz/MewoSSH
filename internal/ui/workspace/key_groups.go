@@ -82,7 +82,7 @@ func assetAction(u *ui.Context, p theme.Palette, key, label string, primary, dan
 	} else if danger {
 		fg = p.Vermilion
 	}
-	btn := applyPressMicro(ui.ButtonBase(u.Key(key)).Label(label).Height(30).Padding(0, 11).Gap(6).
+	btn := applyPressMicro(ui.ButtonBase(u.Key(key)).Label(label).Height(controlSize(u, 30)).Padding(0, 11).Gap(6).
 		Radius(7).Background(bg).Border(1, p.BorderSubtle).AlignItems(ui.Center).Disabled(busy))
 	if busy {
 		btn.Opacity(0.58)

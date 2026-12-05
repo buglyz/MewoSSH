@@ -7,7 +7,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -310,115 +309,25 @@ func (c *Controller) OpenEditHostModal(cn core.Connection) {
 	c.HostModalOpen = true
 }
 
-func (c *Controller) buildConnectionFromForm(ctx context.Context) (core.Connection, error) {
-	host := strings.TrimSpace(c.HostForm.Host)
-	if host == "" {
-		return core.Connection{}, fmt.Errorf("请填写主机地址")
-	}
-	name := strings.TrimSpace(c.HostForm.Name)
-	if name == "" {
-		name = host
-	}
-	user := strings.TrimSpace(c.HostForm.User)
-	if user == "" {
-		user = "root"
-	}
-	port, err := strconv.Atoi(strings.TrimSpace(c.HostForm.Port))
-	if err != nil || port <= 0 || port > 65535 {
-		port = 22
-	}
-
-	var auth core.AuthMethod
-	switch c.HostForm.AuthTypeIdx {
-	case 0:
-		auth = core.AuthKey
-	case 1:
-		auth = core.AuthPassword
-	default:
-		auth = core.AuthAgent
-	}
-
-	var existing core.Connection
-	for _, item := range c.Connections {
-		if item.ID == c.HostForm.EditingID {
-			existing = item
-			break
-		}
-	}
-
-	credSecID := existing.CredentialSecretID
-	if strings.TrimSpace(c.HostForm.PasswordInput) != "" {
-		credSecID, err = c.Store.PutSecret(ctx, c.Vault, credSecID, core.SecretPassword, []byte(c.HostForm.PasswordInput))
-		if err != nil {
-			return core.Connection{}, err
-		}
-	}
-
-	totpSecID := existing.TOTPSecretID
-	if strings.TrimSpace(c.HostForm.TOTPSeedInput) != "" {
-		totpSecID, err = c.Store.PutSecret(ctx, c.Vault, totpSecID, core.SecretTOTPSeed, []byte(strings.TrimSpace(c.HostForm.TOTPSeedInput)))
-		if err != nil {
-			return core.Connection{}, err
-		}
-	}
-
-	var jumps []string
-	for _, j := range strings.Split(c.HostForm.JumpHost, ",") {
-		if j = strings.TrimSpace(j); j != "" {
-			jumps = append(jumps, j)
-		}
-	}
-	var tags []string
-	for _, tg := range strings.Split(c.HostForm.TagsInput, ",") {
-		tg = strings.TrimPrefix(strings.TrimSpace(tg), "#")
-		if tg != "" {
-			tags = append(tags, tg)
-		}
-	}
-
-	ka := 0
-	if c.HostForm.KeepAlive {
-		ka = 15
-	}
-
-	return core.Connection{
-		ID:                 c.HostForm.EditingID,
-		FolderID:           c.HostForm.FolderID,
-		GroupName:          strings.TrimSpace(c.HostForm.Group),
-		Name:               name,
-		Host:               host,
-		Port:               port,
-		Username:           user,
-		AuthType:           auth,
-		CredentialSecretID: credSecID,
-		KeyID:              c.HostForm.SelectedKeyID,
-		TOTPSecretID:       totpSecID,
-		JumpChain:          jumps,
-		ProxyID:            c.HostForm.ProxyID,
-		Tags:               tags,
-		Favorite:           c.HostForm.Favorite,
-		InitialDir:         strings.TrimSpace(c.HostForm.InitialDir),
-		KeepAliveSec:       ka,
-		AllowLegacyCrypto:  c.HostForm.LegacyCrypto,
-		MonitorEnabled:     false,
-		AllowMCP:           c.HostForm.AllowMCP,
-		LastConnectedAt:    existing.LastConnectedAt,
-	}, nil
-}
-
 func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 	heading := "新建主机"
 	if c.HostForm.EditingID != "" {
 		heading = "编辑主机"
 	}
 
-	renderModalShell(u, p, &c.HostModalOpen, 540, func() {
+	busy := c.HostForm.Saving || c.HostForm.Testing
+	open := &c.HostModalOpen
+	if busy {
+		stayOpen := true
+		open = &stayOpen
+	}
+	renderModalShell(u, p, open, 540, func() {
 		ui.Column(u).FillWidth().Children(func() {
 			ui.Row(u).Height(48).Padding(0, 20).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
 					ui.Text(u, heading).FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					xBtn := closeButton(u, p, "hf-x", "关闭主机设置", 28)
+					xBtn := closeButton(u, p, "hf-x", "关闭主机设置", 28).Disabled(busy)
 					if xBtn.Clicked() {
 						c.HostModalOpen = false
 					}
@@ -429,223 +338,178 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 					"连接",
 					"跳板与代理",
 					"高级",
-				}, c.HostForm.Tab, func(idx int) { c.HostForm.Tab = idx })
+				}, c.HostForm.Tab, func(idx int) {
+					if !busy {
+						c.HostForm.Tab = idx
+					}
+				})
 			})
 
-			ui.Column(u.Key(fmt.Sprintf("hf-body-%d", c.HostForm.Tab))).Padding(14, 20).Gap(12).FillWidth().
-				Transition(theme.TransPage(0)).Children(func() {
-				switch c.HostForm.Tab {
-				case 0:
-					ui.Row(u).Gap(12).FillWidth().Children(func() {
-						ui.Column(u).Grow(2).Children(func() {
-							renderFormInputRow(u, p, "hf-name", "名称", "prod-api-01", &c.HostForm.Name, true)
+			renderDialogBody(u, "host-fields", 162, func() {
+				ui.Column(u.Key(fmt.Sprintf("hf-body-%d", c.HostForm.Tab))).Disabled(busy).Padding(14, 20).Gap(12).FillWidth().
+					Transition(theme.TransPage(0)).Children(func() {
+					switch c.HostForm.Tab {
+					case 0:
+						ui.Row(u).Gap(12).FillWidth().Children(func() {
+							ui.Column(u).Grow(2).Children(func() {
+								renderFormInputRow(u, p, "hf-name", "名称", "prod-api-01", &c.HostForm.Name, true)
+							})
+							ui.Column(u).Grow(1).Children(func() {
+								renderFormInputRow(u, p, "hf-grp", "分组", "默认分组", &c.HostForm.Group, false)
+							})
 						})
-						ui.Column(u).Grow(1).Children(func() {
-							renderFormInputRow(u, p, "hf-grp", "分组", "默认分组", &c.HostForm.Group, false)
+						ui.Row(u).Gap(12).FillWidth().Children(func() {
+							ui.Column(u).Grow(3).Children(func() {
+								renderFormInputRow(u, p, "hf-host", "主机地址", "192.168.1.10", &c.HostForm.Host, true)
+							})
+							ui.Column(u).Width(88).Children(func() {
+								renderFormInputRow(u, p, "hf-port", "端口", "22", &c.HostForm.Port, true)
+							})
+							ui.Column(u).Width(120).Children(func() {
+								renderFormInputRow(u, p, "hf-user", "用户名", "root", &c.HostForm.User, true)
+							})
 						})
-					})
-					ui.Row(u).Gap(12).FillWidth().Children(func() {
-						ui.Column(u).Grow(3).Children(func() {
-							renderFormInputRow(u, p, "hf-host", "主机地址", "192.168.1.10", &c.HostForm.Host, true)
+						ui.Column(u).Gap(5).FillWidth().Children(func() {
+							ui.Text(u, "认证方式").FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
+							renderSegmentedPills(u, p, "hf-auth", []string{"SSH 密钥", "密码", "SSH Agent"}, c.HostForm.AuthTypeIdx, func(idx int) {
+								c.HostForm.AuthTypeIdx = idx
+							})
 						})
-						ui.Column(u).Width(88).Children(func() {
-							renderFormInputRow(u, p, "hf-port", "端口", "22", &c.HostForm.Port, true)
-						})
-						ui.Column(u).Width(120).Children(func() {
-							renderFormInputRow(u, p, "hf-user", "用户名", "root", &c.HostForm.User, true)
-						})
-					})
-					ui.Column(u).Gap(5).FillWidth().Children(func() {
-						ui.Text(u, "认证方式").FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
-						renderSegmentedPills(u, p, "hf-auth", []string{"SSH 密钥", "密码", "SSH Agent"}, c.HostForm.AuthTypeIdx, func(idx int) {
-							c.HostForm.AuthTypeIdx = idx
-						})
-					})
 
-					if c.HostForm.AuthTypeIdx == 0 {
-						keyLabel := "未选择密钥（点击创建或导入）"
-						for _, k := range c.SSHKeys {
-							if k.ID == c.HostForm.SelectedKeyID {
-								keyLabel = k.Name + " (" + k.Algorithm + ")"
-								break
-							}
-						}
-						kBtn := applyPressMicro(ui.ButtonBase(u.Key("hf-key-cycle")).Height(36).Padding(0, 12).Radius(8).
-							Background(p.SubSheet).Border(1, p.BorderStrong).FillWidth().AlignItems(ui.Center))
-						kBtn.Children(func() {
-							ui.Icon(u, theme.IconKey).FontSize(13).TextColor(p.TextSecondary).MarginRight(8)
-							ui.Text(u, keyLabel).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextPrimary).Grow(1).SingleLine()
-							ui.Text(u, "切换 ▾").FontSize(11.5).TextColor(p.TextSecondary)
-						})
-						if kBtn.Clicked() {
-							if len(c.SSHKeys) == 0 {
-								c.HostModalOpen = false
-								c.KeyModal = KeyModalState{Open: true, ModeIdx: 0, Name: "mewossh-ed25519"}
-							} else {
-								next := c.SSHKeys[0].ID
-								for i, k := range c.SSHKeys {
-									if k.ID == c.HostForm.SelectedKeyID {
-										next = c.SSHKeys[(i+1)%len(c.SSHKeys)].ID
-										break
-									}
-								}
-								c.HostForm.SelectedKeyID = next
-							}
-						}
-					} else if c.HostForm.AuthTypeIdx == 1 {
-						renderFormInputRow(u, p, "hf-pw", "密码", "输入登录密码...", &c.HostForm.PasswordInput, true)
-					}
-
-				case 1:
-					renderFormInputRow(u, p, "hf-jump", "跳板链 ProxyJump", "bastion 或 user@ip:22", &c.HostForm.JumpHost, true)
-					prxLabel := "直连（无前置代理）"
-					for _, prx := range c.Proxies {
-						if prx.ID == c.HostForm.ProxyID {
-							prxLabel = fmt.Sprintf("%s (%s://%s:%d)", prx.Name, prx.Protocol, prx.Host, prx.Port)
-							break
-						}
-					}
-					pBtn := applyPressMicro(ui.ButtonBase(u.Key("hf-proxy-cycle")).Height(36).Padding(0, 12).Radius(8).
-						Background(p.SubSheet).Border(1, p.BorderStrong).FillWidth().AlignItems(ui.Center))
-					pBtn.Children(func() {
-						ui.Icon(u, theme.IconRoute).FontSize(13).TextColor(p.TextSecondary).MarginRight(8)
-						ui.Text(u, prxLabel).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextPrimary).Grow(1).SingleLine()
-						ui.Text(u, "切换 ▾").FontSize(11.5).TextColor(p.TextSecondary)
-					})
-					if pBtn.Clicked() {
-						if len(c.Proxies) == 0 {
-							c.HostModalOpen = false
-							c.SwitchActiveTab(0)
-							c.SwitchHubSection(2)
-							c.TunnelsSub = 1
-							c.ProxyModal = ProxyDraft{Open: true, Name: "Local-SOCKS5", Host: "127.0.0.1", Port: "7890"}
-						} else if c.HostForm.ProxyID == "" {
-							c.HostForm.ProxyID = c.Proxies[0].ID
-						} else {
-							next := ""
-							for i, prx := range c.Proxies {
-								if prx.ID == c.HostForm.ProxyID {
-									if i+1 < len(c.Proxies) {
-										next = c.Proxies[i+1].ID
-									}
+						if c.HostForm.AuthTypeIdx == 0 {
+							keyLabel := "未选择密钥（点击创建或导入）"
+							for _, k := range c.SSHKeys {
+								if k.ID == c.HostForm.SelectedKeyID {
+									keyLabel = k.Name + " (" + k.Algorithm + ")"
 									break
 								}
 							}
-							c.HostForm.ProxyID = next
-						}
-					}
+							kBtn := applyPressMicro(ui.ButtonBase(u.Key("hf-key-cycle")).Height(36).Padding(0, 12).Radius(8).
+								Background(p.SubSheet).Border(1, p.BorderStrong).FillWidth().AlignItems(ui.Center))
+							kBtn.Children(func() {
+								ui.Icon(u, theme.IconKey).FontSize(13).TextColor(p.TextSecondary).MarginRight(8)
+								ui.Text(u, keyLabel).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextPrimary).Grow(1).SingleLine()
+								ui.Text(u, "切换 ▾").FontSize(11.5).TextColor(p.TextSecondary)
+							})
+							if kBtn.Clicked() {
+								if len(c.SSHKeys) == 0 {
 
-				case 2:
-					ui.Row(u).Gap(12).FillWidth().Children(func() {
-						ui.Column(u).Grow(1).Children(func() {
-							renderFormInputRow(u, p, "hf-dir", "初始目录", "/etc/nginx", &c.HostForm.InitialDir, true)
+									c.KeyModal = KeyModalState{Open: true, ModeIdx: 0, Name: "mewossh-ed25519"}
+								} else {
+									next := c.SSHKeys[0].ID
+									for i, k := range c.SSHKeys {
+										if k.ID == c.HostForm.SelectedKeyID {
+											next = c.SSHKeys[(i+1)%len(c.SSHKeys)].ID
+											break
+										}
+									}
+									c.HostForm.SelectedKeyID = next
+								}
+							}
+						} else if c.HostForm.AuthTypeIdx == 1 {
+							ph := "输入登录密码"
+							for _, conn := range c.Connections {
+								if conn.ID == c.HostForm.EditingID && conn.CredentialSecretID != "" {
+									ph = "留空保留已保存密码"
+									break
+								}
+							}
+							renderCredentialInput(u, p, "hf-pw", "密码", ph, &c.HostForm.PasswordInput)
+						}
+
+					case 1:
+						renderFormInputRow(u, p, "hf-jump", "跳板链 ProxyJump", "bastion 或 user@ip:22", &c.HostForm.JumpHost, true)
+						prxLabel := "直连（无前置代理）"
+						for _, prx := range c.Proxies {
+							if prx.ID == c.HostForm.ProxyID {
+								prxLabel = fmt.Sprintf("%s (%s://%s:%d)", prx.Name, prx.Protocol, prx.Host, prx.Port)
+								break
+							}
+						}
+						pBtn := applyPressMicro(ui.ButtonBase(u.Key("hf-proxy-cycle")).Height(36).Padding(0, 12).Radius(8).
+							Background(p.SubSheet).Border(1, p.BorderStrong).FillWidth().AlignItems(ui.Center))
+						pBtn.Children(func() {
+							ui.Icon(u, theme.IconRoute).FontSize(13).TextColor(p.TextSecondary).MarginRight(8)
+							ui.Text(u, prxLabel).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextPrimary).Grow(1).SingleLine()
+							ui.Text(u, "切换 ▾").FontSize(11.5).TextColor(p.TextSecondary)
 						})
-						ui.Column(u).Grow(1).Children(func() {
-							renderFormInputRow(u, p, "hf-tags", "标签", "k8s, gateway", &c.HostForm.TagsInput, true)
+						if pBtn.Clicked() {
+							if len(c.Proxies) == 0 {
+
+								c.ProxyModal = ProxyDraft{Open: true, Name: "Local-SOCKS5", Host: "127.0.0.1", Port: "7890"}
+							} else if c.HostForm.ProxyID == "" {
+								c.HostForm.ProxyID = c.Proxies[0].ID
+							} else {
+								next := ""
+								for i, prx := range c.Proxies {
+									if prx.ID == c.HostForm.ProxyID {
+										if i+1 < len(c.Proxies) {
+											next = c.Proxies[i+1].ID
+										}
+										break
+									}
+								}
+								c.HostForm.ProxyID = next
+							}
+						}
+
+					case 2:
+						ui.Row(u).Gap(12).FillWidth().Children(func() {
+							ui.Column(u).Grow(1).Children(func() {
+								renderFormInputRow(u, p, "hf-dir", "初始目录", "/etc/nginx", &c.HostForm.InitialDir, true)
+							})
+							ui.Column(u).Grow(1).Children(func() {
+								renderFormInputRow(u, p, "hf-tags", "标签", "k8s, gateway", &c.HostForm.TagsInput, true)
+							})
 						})
-					})
-					renderFormInputRow(u, p, "hf-totp", "TOTP 密钥 (可选)", "Base32 或 otpauth://", &c.HostForm.TOTPSeedInput, true)
-					renderPrefSwitchCompact(u, p, "hf-fav", "置顶收藏", c.HostForm.Favorite, func() {
-						c.HostForm.Favorite = !c.HostForm.Favorite
-					})
-					renderPrefSwitchCompact(u, p, "hf-legacy", "兼容旧版加密算法 (ssh-rsa)", c.HostForm.LegacyCrypto, func() {
-						c.HostForm.LegacyCrypto = !c.HostForm.LegacyCrypto
-					})
-				}
+						renderCredentialInput(u, p, "hf-totp", "TOTP 密钥", "Base32 或 otpauth://", &c.HostForm.TOTPSeedInput)
+						renderPrefSwitchCompact(u, p, "hf-fav", "置顶收藏", c.HostForm.Favorite, func() {
+							c.HostForm.Favorite = !c.HostForm.Favorite
+						})
+						renderPrefSwitchCompact(u, p, "hf-keepalive", "SSH 保活", c.HostForm.KeepAlive, func() {
+							c.HostForm.KeepAlive = !c.HostForm.KeepAlive
+						})
+						renderPrefSwitchCompact(u, p, "hf-legacy", "兼容旧版加密算法 (ssh-rsa)", c.HostForm.LegacyCrypto, func() {
+							c.HostForm.LegacyCrypto = !c.HostForm.LegacyCrypto
+						})
+					}
+				})
+
 			})
-
-			ui.Row(u).Height(52).Padding(0, 20).Gap(10).
-				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).AlignItems(ui.Center).
+			if v := c.HostForm.TestMsg; v != "" {
+				ink := p.Vermilion
+				if c.HostForm.TestOK {
+					ink = p.Live
+				}
+				ui.Text(u, v).Padding(0, 18, 8, 18).FontSize(11.5).TextColor(ink).
+					SingleLine().Ellipsis("…").Tooltip(v)
+			}
+			ui.Row(u).Height(controlSize(u, 52)+8).Padding(0, 14).Gap(6).
+				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
-					testBtn := applyPressMicro(ui.ButtonBase(u.Key("hf-test")).Height(32).Padding(0, 12).Gap(6).Radius(7).
-						Border(1, p.BorderStrong).AlignItems(ui.Center).Disabled(c.HostForm.Testing))
-					testBtn.Children(func() {
-						if c.HostForm.Testing {
-							ui.Spinner(u).FontSize(11.5).TextColor(p.Live)
-							ui.Text(u, "测试中...").FontSize(12).TextColor(p.TextPrimary)
-						} else {
-							ui.Text(u, "测试连接").FontSize(12).TextColor(p.TextPrimary)
-						}
-					})
-					if testBtn.Clicked() && !c.HostForm.Testing {
-						conn, err := c.buildConnectionFromForm(context.Background())
-						if err != nil {
-							c.HostForm.TestOK = false
-							c.HostForm.TestMsg = err.Error()
-						} else {
-							c.HostForm.Testing = true
-							c.HostForm.TestMsg = ""
-							go func() {
-								tCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-								defer cancel()
-								chain, err := c.resolveHopChain(tCtx, conn)
-								if err != nil {
-									c.PostUI(func() { c.HostForm.Testing = false; c.HostForm.TestOK = false; c.HostForm.TestMsg = err.Error() })
-									return
-								}
-								res, err := mewossh.DialChain(tCtx, chain, c.Verifier, func(h, q string, echo bool) (string, error) {
-									return c.promptInteractiveAuthFromWorker(tCtx, conn.ID, h, q, echo)
-								})
-								if err != nil {
-									c.PostUI(func() { c.HostForm.Testing = false; c.HostForm.TestOK = false; c.HostForm.TestMsg = err.Error() })
-									return
-								}
-								rtt := res.HandshakeRTT.Milliseconds()
-								_ = res.CloseAll()
-								c.PostUI(func() {
-									c.HostForm.Testing = false
-									c.HostForm.TestOK = true
-									c.HostForm.TestMsg = fmt.Sprintf("✓ 可达 (%dms)", max(1, rtt))
-								})
-							}()
-						}
+					test := "测试连接"
+					if c.HostForm.Testing {
+						test = "测试中…"
 					}
-
-					if c.HostForm.TestMsg != "" {
-						col := p.Vermilion
-						if c.HostForm.TestOK {
-							col = p.Live
-						}
-						ui.Text(u, c.HostForm.TestMsg).Font(theme.ContextMono(u)).FontSize(11).TextColor(col).SingleLine()
+					if assetAction(u, p, "hf-test", test, false, false, busy).Clicked() {
+						c.runHostFormAction(true, false)
 					}
-
-					ui.Spacer(u)
-
-					saveConnBtn := applyPressMicro(ui.ButtonBase(u.Key("hf-save-conn")).Height(32).Padding(0, 13).Radius(7).
-						Border(1, p.BorderStrong).AlignItems(ui.Center))
-					saveConnBtn.Children(func() { ui.Text(u, "保存并连接").FontSize(12).TextColor(p.TextPrimary) })
-					if saveConnBtn.Clicked() {
-						if conn, err := c.buildConnectionFromForm(context.Background()); err == nil {
-							saved, sErr := c.Store.SaveConnection(context.Background(), conn)
-							if sErr == nil {
-								c.ReloadAllFromDB(context.Background())
-								c.HostModalOpen = false
-								c.ConnectSSH(saved)
-							}
-						} else {
-							c.HostForm.TestOK = false
-							c.HostForm.TestMsg = err.Error()
-						}
+					if assetAction(u, p, "hf-save-conn", "保存并连接", false, false, busy).Clicked() {
+						c.runHostFormAction(false, true)
 					}
-
-					saveBtn := applyPressMicro(ui.ButtonBase(u.Key("hf-save")).Height(32).Padding(0, 16).Radius(7).
-						Background(p.InvertBg).AlignItems(ui.Center))
-					saveBtn.Children(func() { ui.Text(u, "保存").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
-					if saveBtn.Clicked() {
-						if conn, err := c.buildConnectionFromForm(context.Background()); err == nil {
-							if saved, sErr := c.Store.SaveConnection(context.Background(), conn); sErr == nil {
-								c.ReloadAllFromDB(context.Background())
-								c.HostModalOpen = false
-								c.PushToast(ToastSuccess, "已保存主机："+saved.Name)
-							}
-						} else {
-							c.HostForm.TestOK = false
-							c.HostForm.TestMsg = err.Error()
-						}
+					save := "保存"
+					if c.HostForm.Saving {
+						save = "保存中…"
+					}
+					if assetAction(u, p, "hf-save", save, true, false, busy).Clicked() {
+						c.runHostFormAction(false, false)
 					}
 				})
 		})
-	})
+	}, heading)
+	if !c.HostModalOpen {
+		c.HostForm = HostFormState{}
+	}
 }
 
 // --- Live Blocking Host Key TOFU / MITM Blocker Modal (UI-OV-02) ---
@@ -788,7 +652,11 @@ func (c *Controller) renderPendingAuthModal(u *ui.Context, p theme.Palette) {
 					}
 				})
 			ui.Column(u).Padding(16, 20).Gap(10).FillWidth().Children(func() {
-				renderFormInputRow(u, p, "pauth-in", dlg.PromptLabel, "输入凭据...", &dlg.InputValue, true)
+				if dlg.Echo {
+					renderFormInputRow(u, p, "pauth-in", dlg.PromptLabel, "", &dlg.InputValue, true)
+				} else {
+					renderCredentialInput(u, p, "pauth-in", dlg.PromptLabel, "", &dlg.InputValue)
+				}
 				if dlg.ConnID != "" {
 					svRow := applyPressMicro(ui.ButtonBase(u.Key("pauth-save")).Padding(6, 8).Gap(8).Radius(6).AlignItems(ui.Center))
 					svRow.Children(func() {
@@ -813,17 +681,8 @@ func (c *Controller) renderPendingAuthModal(u *ui.Context, p theme.Palette) {
 					okBtn.Children(func() { ui.Text(u, "确定").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 					if okBtn.Clicked() {
 						val := dlg.InputValue
-						if dlg.SaveToVault && dlg.ConnID != "" && strings.Contains(strings.ToLower(dlg.PromptLabel), "password") {
-							if secID, err := c.Store.PutSecret(context.Background(), c.Vault, "", core.SecretPassword, []byte(val)); err == nil {
-								for i := range c.Connections {
-									if c.Connections[i].ID == dlg.ConnID {
-										cn := c.Connections[i]
-										cn.CredentialSecretID = secID
-										_, _ = c.Store.SaveConnection(context.Background(), cn)
-										break
-									}
-								}
-							}
+						if dlg.SaveToVault && dlg.ConnID != "" && val != "" {
+							c.rememberInteractivePassword(dlg.ConnID, val)
 						}
 						c.PendingAuth = nil
 						dlg.ReplyCh <- authReply{value: val, ok: true}
@@ -1382,76 +1241,73 @@ func renderKeyPassphrase(u *ui.Context, p theme.Palette, key, label string, valu
 // --- Port-Forward Rule & Outbound Proxy Modals (UI-OV-06 / UI-OV-07) ---
 
 func (c *Controller) renderProxyModal(u *ui.Context, p theme.Palette) {
-	renderModalShell(u, p, &c.ProxyModal.Open, 440, func() {
+	d := &c.ProxyModal
+	open := &d.Open
+	if d.Busy {
+		keepOpen := true
+		open = &keepOpen
+	}
+	renderModalShell(u, p, open, 440, func() {
 		ui.Column(u).FillWidth().Children(func() {
 			ui.Row(u).Height(46).Padding(0, 20).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
 					ui.Text(u, "出站代理").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					xBtn := closeButton(u, p, "prx-x", "关闭代理设置", 28)
+					xBtn := closeButton(u, p, "prx-x", "关闭代理设置", 28).Disabled(d.Busy)
 					if xBtn.Clicked() {
 						c.ProxyModal.Open = false
 					}
 				})
-			ui.Column(u).Padding(14, 20).Gap(11).FillWidth().Children(func() {
-				renderFormInputRow(u, p, "prx-name", "名称", "Corp-SOCKS5", &c.ProxyModal.Name, true)
-				renderSegmentedPills(u, p, "prx-proto", []string{"SOCKS5", "HTTP CONNECT"}, c.ProxyModal.ProtoIdx, func(idx int) {
-					c.ProxyModal.ProtoIdx = idx
-				})
-				ui.Row(u).Gap(10).FillWidth().Children(func() {
-					ui.Column(u).Grow(2).Children(func() {
-						renderFormInputRow(u, p, "prx-host", "代理地址", "127.0.0.1", &c.ProxyModal.Host, true)
+			renderDialogBody(u, "proxy-fields", 104, func() {
+				ui.Column(u).Disabled(d.Busy).Padding(14, 20).Gap(11).FillWidth().Children(func() {
+					renderFormInputRow(u, p, "prx-name", "名称", "Corp-SOCKS5", &c.ProxyModal.Name, true)
+					renderSegmentedPills(u, p, "prx-proto", []string{"SOCKS5", "HTTP CONNECT"}, c.ProxyModal.ProtoIdx, func(idx int) {
+						c.ProxyModal.ProtoIdx = idx
 					})
-					ui.Column(u).Width(96).Children(func() {
-						renderFormInputRow(u, p, "prx-port", "端口", "7890", &c.ProxyModal.Port, true)
+					ui.Row(u).Gap(10).FillWidth().Children(func() {
+						ui.Column(u).Grow(2).Children(func() {
+							renderFormInputRow(u, p, "prx-host", "代理地址", "127.0.0.1", &c.ProxyModal.Host, true)
+						})
+						ui.Column(u).Width(96).Children(func() {
+							renderFormInputRow(u, p, "prx-port", "端口", "7890", &c.ProxyModal.Port, true)
+						})
 					})
-				})
-				ui.Row(u).Gap(10).FillWidth().Children(func() {
-					ui.Column(u).Grow(1).Children(func() {
-						renderFormInputRow(u, p, "prx-user", "用户名 (可选)", "", &c.ProxyModal.Username, true)
-					})
-					ui.Column(u).Grow(1).Children(func() {
-						renderFormInputRow(u, p, "prx-pass", "密码 (可选)", "", &c.ProxyModal.Password, true)
+					ui.Row(u).Gap(10).FillWidth().Children(func() {
+						ui.Column(u).Grow(1).Children(func() {
+							renderFormInputRow(u, p, "prx-user", "用户名 (可选)", "", &c.ProxyModal.Username, true)
+						})
+						ui.Column(u).Grow(1).Children(func() {
+							ph := "输入代理密码"
+							for _, proxy := range c.Proxies {
+								if proxy.ID == d.EditingID && proxy.PasswordSecretID != "" {
+									ph = "留空保留原密码"
+									break
+								}
+							}
+							renderCredentialInput(u, p, "prx-pass", "密码（可选）", ph, &d.Password)
+						})
 					})
 				})
 			})
-			ui.Row(u).Height(50).Padding(0, 20).Gap(10).
+			if d.Error != "" {
+				ui.Text(u, d.Error).Padding(0, 20, 8, 20).FontSize(11.5).TextColor(p.Vermilion)
+			}
+			ui.Row(u).Height(55).Padding(0, 16).
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
-					saveB := applyPressMicro(ui.ButtonBase(u.Key("prx-save")).Height(31).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
-					saveB.Children(func() { ui.Text(u, "保存").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
-					if saveB.Clicked() && strings.TrimSpace(c.ProxyModal.Host) != "" {
-						ctx := context.Background()
-						port, _ := strconv.Atoi(strings.TrimSpace(c.ProxyModal.Port))
-						if port <= 0 {
-							port = 1080
-						}
-						proto := "socks5"
-						if c.ProxyModal.ProtoIdx == 1 {
-							proto = "http"
-						}
-						var secID string
-						if c.ProxyModal.Password != "" {
-							secID, _ = c.Store.PutSecret(ctx, c.Vault, "", core.SecretProxyPassword, []byte(c.ProxyModal.Password))
-						}
-						saved, err := c.Store.SaveProxy(ctx, core.ProxyConfig{
-							ID:               c.ProxyModal.EditingID,
-							Name:             strings.TrimSpace(c.ProxyModal.Name),
-							Protocol:         proto,
-							Host:             strings.TrimSpace(c.ProxyModal.Host),
-							Port:             port,
-							Username:         strings.TrimSpace(c.ProxyModal.Username),
-							PasswordSecretID: secID,
-						})
-						if err == nil {
-							c.ReloadAllFromDB(ctx)
-							c.ProxyModal.Open = false
-							c.PushToast(ToastSuccess, "已保存代理："+saved.Name)
-						}
+					label := "保存"
+					if d.Busy {
+						label = "保存中…"
+					}
+					if assetAction(u, p, "prx-save", label, true, false, d.Busy).Clicked() {
+						c.saveProxyDraft()
 					}
 				})
 		})
-	})
+	}, "出站代理")
+	if !d.Open {
+		*d = ProxyDraft{}
+	}
 }
 
 // --- Folder Creation, .mwb Encrypted Backup, SFTP Mkdir/Touch/Rename & Chmod Modals ---
@@ -1494,7 +1350,12 @@ func (c *Controller) renderFolderModal(u *ui.Context, p theme.Palette) {
 }
 
 func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
-	renderModalShell(u, p, &c.BackupModal.Open, 440, func() {
+	open := &c.BackupModal.Open
+	if c.BackupModal.Busy {
+		keepOpen := true
+		open = &keepOpen
+	}
+	renderModalShell(u, p, open, 440, func() {
 		ui.Column(u).FillWidth().Children(func() {
 			ui.Row(u).Height(46).Padding(0, 20).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
 				ui.Text(u, "加密备份 (.mwb)").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
@@ -1514,7 +1375,7 @@ func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
 				})
 			})
 			ui.Column(u).Padding(14, 20).Gap(11).FillWidth().Children(func() {
-				renderFormInputRow(u, p, "mwb-pw", "备份加密口令", "至少 4 位...", &c.BackupModal.Passphrase, true)
+				renderCredentialInput(u, p, "mwb-pw", "备份加密口令", "至少 4 位", &c.BackupModal.Passphrase)
 				if c.BackupModal.StatusMsg != "" {
 					col := p.Live
 					if c.BackupModal.IsErr {

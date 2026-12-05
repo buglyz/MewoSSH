@@ -385,8 +385,9 @@ func (c *Controller) dialForwardHost(target core.Connection, connections []core.
 	if err != nil {
 		return nil, err
 	}
+	defer clearRouteSecrets(chain)
 	return mewossh.DialChain(ctx, chain, c.Verifier, func(host, question string, echo bool) (string, error) {
-		return c.promptInteractiveAuthFromWorker(ctx, target.ID, host, question, echo)
+		return c.promptInteractiveAuthFromWorker(ctx, authConnectionID(chain, host), host, question, echo)
 	})
 }
 
