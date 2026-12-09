@@ -1,6 +1,8 @@
 package theme
 
 import (
+	"math"
+
 	"github.com/egoist/mygo/ui"
 )
 
@@ -19,14 +21,17 @@ const (
 	SchemeJade    ColorScheme = "jade"
 	SchemeGlacier ColorScheme = "glacier"
 	SchemeIris    ColorScheme = "iris"
+	SchemeAmber   ColorScheme = "amber"
 )
 
 type FontChoice string
 
 const (
-	FontHarmony FontChoice = "harmony"
-	FontSystem  FontChoice = "system"
-	FontCode    FontChoice = "code"
+	FontHarmony     FontChoice = "harmony"
+	FontSystem      FontChoice = "system"
+	FontCode        FontChoice = "code"
+	FontCustomSans  FontChoice = "custom-sans"
+	FontCustomSerif FontChoice = "custom-serif"
 )
 
 func (f FontChoice) Family() string {
@@ -52,6 +57,15 @@ func ContextMono(c *ui.Context) string {
 		return f
 	}
 	return MonoFont
+}
+
+// ContextMonoWithFontFamily uses a resolved code font stack independently of
+// the UI font. An empty stack keeps the context's existing behavior.
+func ContextMonoWithFontFamily(c *ui.Context, codeFamily string) string {
+	if codeFamily != "" {
+		return codeFamily
+	}
+	return ContextMono(c)
 }
 
 // Palette implements the "Monolithic Island & Recessed Chassis" visual system:
@@ -161,7 +175,17 @@ func WorkspacePalette(dark bool, scheme ColorScheme) Palette {
 		} else {
 			p.Chassis, p.Island, p.SubSheet, p.Dock, p.Accent = ui.Hex("#E6DFEE"), ui.Hex("#FBF8FF"), ui.Hex("#F0EBF8"), ui.Hex("#FFFFFF"), ui.Hex("#7045A7")
 		}
+	case SchemeAmber:
+		if dark {
+			p.Chassis, p.Island, p.SubSheet, p.Dock, p.Accent = ui.Hex("#181411"), ui.Hex("#211C18"), ui.Hex("#1B1713"), ui.Hex("#2E251D"), ui.Hex("#F2BD76")
+		} else {
+			p.Chassis, p.Island, p.SubSheet, p.Dock, p.Accent = ui.Hex("#EAE0D1"), ui.Hex("#FFFBF5"), ui.Hex("#F5EEE3"), ui.Hex("#FFFFFF"), ui.Hex("#8C4D15")
+		}
 	}
+	return p.withAccentStates()
+}
+
+func (p Palette) withAccentStates() Palette {
 	a := p.Accent
 	p.AccentSoft = ui.RGBA(a.R, a.G, a.B, 0.14)
 	p.RowSelect = p.AccentSoft
@@ -169,17 +193,79 @@ func WorkspacePalette(dark bool, scheme ColorScheme) Palette {
 	return p
 }
 
+// WithCustomAccent preserves the selected hue while adjusting its contrast on
+// the palette's surfaces. The original color is kept in preferences so it can
+// be rendered appropriately in both light and dark appearance.
+func (p Palette) WithCustomAccent(color ui.Color) Palette {
+	if color.A == 0 {
+		return p
+	}
+	color = ui.RGB(color.R, color.G, color.B)
+	bound, toward := luminance(p.Dock), ui.RGB(255, 255, 255)
+	for _, surface := range []ui.Color{p.Chassis, p.Island, p.SubSheet} {
+		if p.Dark {
+			bound = max(bound, luminance(surface))
+		} else {
+			bound = min(bound, luminance(surface))
+		}
+	}
+	if !p.Dark {
+		toward = ui.RGB(0, 0, 0)
+	}
+	visible := func(c ui.Color) bool {
+		l := luminance(c)
+		if p.Dark {
+			return (l+0.05)/(bound+0.05) >= 4.5
+		}
+		return (bound+0.05)/(l+0.05) >= 4.5
+	}
+	if !visible(color) {
+		lo, hi := float32(0), float32(1)
+		for range 9 {
+			mid := (hi + lo) / 2
+			if visible(color.Mix(toward, mid)) {
+				hi = mid
+			} else {
+				lo = mid
+			}
+		}
+		color = color.Mix(toward, hi)
+	}
+	p.Accent = color
+	return p.withAccentStates()
+}
+
+func luminance(c ui.Color) float64 {
+	linear := func(channel uint8) float64 {
+		x := float64(channel) / 255
+		if x <= 0.04045 {
+			return x / 12.92
+		}
+		return math.Pow((x+0.055)/1.055, 2.4)
+	}
+	return 0.2126*linear(c.R) + 0.7152*linear(c.G) + 0.0722*linear(c.B)
+}
+
 func Apply(c *ui.Context, dark bool) Palette {
 	return ApplyWorkspace(c, dark, SchemeJade, FontHarmony)
 }
 
 func ApplyWorkspace(c *ui.Context, dark bool, scheme ColorScheme, font FontChoice) Palette {
+	return ApplyPalette(c, WorkspacePalette(dark, scheme), font)
+}
+
+func ApplyPalette(c *ui.Context, p Palette, font FontChoice) Palette {
+	return ApplyPaletteWithFontFamily(c, p, font.Family())
+}
+
+// ApplyPaletteWithFontFamily applies p with a resolved UI font stack.
+// An empty stack uses the default UI font.
+func ApplyPaletteWithFontFamily(c *ui.Context, p Palette, uiFamily string) Palette {
 	base := ui.LightTheme()
-	if dark {
+	if p.Dark {
 		base = ui.DarkTheme()
 	}
-	p := WorkspacePalette(dark, scheme)
-	cp := *base
+	cp := *base.WithAccent(p.Accent)
 	cp.Background = p.Island
 	cp.Surface = p.SubSheet
 	cp.Border = p.BorderSubtle
@@ -187,16 +273,17 @@ func ApplyWorkspace(c *ui.Context, dark bool, scheme ColorScheme, font FontChoic
 	cp.TextMuted = p.TextSecondary
 	cp.SurfaceHover = p.Dock
 	cp.SurfacePressed = p.RowSelect
-	cp.Accent = p.Accent
-	cp.AccentHover = p.Accent
-	cp.AccentPressed = p.Accent
-	cp.AccentText = p.InvertFg
-	if !dark {
-		cp.AccentText = p.Dock
+	// Pick the stronger of black and white against the solid accent.
+	if luminance(p.Accent) >= 0.179 {
+		cp.AccentText = ui.RGB(0, 0, 0)
+	} else {
+		cp.AccentText = ui.RGB(255, 255, 255)
 	}
-	cp.Selection = p.AccentSoft
 	cp.Focus = p.Accent
-	cp.Font = font.Family()
+	if uiFamily == "" {
+		uiFamily = UIFont
+	}
+	cp.Font = uiFamily
 	cp.FontSize = 13
 	cp.Radius = 8
 	cp.Spacing = 4
