@@ -55,12 +55,13 @@ func newIndependentSSHFixture(t *testing.T) *independentSSHFixture {
 	}()
 
 	ctx := context.Background()
+	localDir := t.TempDir()
 	c, err := NewController(ctx, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(c.Close)
-	c.Prefs.LocalDefaultDir = t.TempDir()
+	c.Prefs.LocalDefaultDir = localDir
 	c.postUITest = func(fn func()) { fixture.actions <- fn }
 	keyPub := signer.PublicKey()
 	if err := c.Store.UpsertKnownHost(ctx, core.KnownHostRecord{

@@ -62,9 +62,10 @@ func TestPinnedNavDefaultSessionSidebar(t *testing.T) {
 }
 
 func TestPinnedNavFullSidebarNavigatesAndCollapsesToRail(t *testing.T) {
+	localDir := t.TempDir()
 	c, queue := newPhase1TestController(t)
 	c.ShowWing = false
-	c.Prefs.LocalDefaultDir = t.TempDir()
+	c.Prefs.LocalDefaultDir = localDir
 	c.SetPinnedNavBar(true)
 	if !c.ShowWing || c.effectivePinnedNavBarStyle() != "full" {
 		t.Fatal("enabling the default pinned style should expand the drawer")
@@ -125,8 +126,9 @@ func TestPinnedNavFullSidebarNavigatesAndCollapsesToRail(t *testing.T) {
 }
 
 func TestPinnedNavRailStaysLeftAndOpensDestinations(t *testing.T) {
+	localDir := t.TempDir()
 	c, queue := newPhase1TestController(t)
-	c.Prefs.LocalDefaultDir = t.TempDir()
+	c.Prefs.LocalDefaultDir = localDir
 	c.SetPinnedNavBarStyle("rail")
 	c.SetPinnedNavBar(true)
 	tt := pinnedNavTester(c, 1280)

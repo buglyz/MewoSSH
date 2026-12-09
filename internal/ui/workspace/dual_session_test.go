@@ -410,10 +410,11 @@ func TestDualSessionRightPickerStartsIndependentSSH(t *testing.T) {
 }
 
 func TestDualSessionRightPickerStartsLocalShell(t *testing.T) {
+	localDir := t.TempDir()
 	c, queue := newPhase1TestController(t)
 	left, _, _ := dualTestTabs()
 	c.Sessions, c.ActiveTabIdx = []*SessionTab{left}, 1
-	c.Prefs.LocalDefaultDir = t.TempDir()
+	c.Prefs.LocalDefaultDir = localDir
 	c.ToggleDualSessionSplit()
 	tt := newDualWorkspaceTester(c, 1280, 800)
 	clickDualRect(tt, dualControlAt(t, tt, "新建本机终端", func(r ui.Rect) bool {
