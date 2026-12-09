@@ -15,7 +15,7 @@ import (
 // CollectLocal samples POSIX local host metrics and system info for non-Windows builds.
 func CollectLocal(st *SampleState) core.HostMetricsSnapshot {
 	now := time.Now()
-	cmd := exec.Command("sh", "-c", probeScript)
+	cmd := exec.Command("sh", "-c", probeCommand(st))
 	if out, err := cmd.CombinedOutput(); err == nil && len(out) > 0 {
 		snap := ParseProbeOutput(string(out), st, now)
 		if snap.CPUCores == 0 {

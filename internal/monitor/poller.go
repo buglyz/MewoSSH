@@ -22,8 +22,7 @@ const probeScript = `uname -srm 2>/dev/null; echo "---MEWO_SEC---"; ` +
 	`ps -eo pid,user,pcpu,pmem,comm 2>/dev/null | head -n 10; echo "---MEWO_SEC---"; ` +
 	`(hostname 2>/dev/null || uname -n 2>/dev/null); echo "---MEWO_SEC---"; ` +
 	`((. /etc/os-release 2>/dev/null && printf '%s\n' "${PRETTY_NAME:-$NAME}") || sw_vers -productName 2>/dev/null || uname -s 2>/dev/null); echo "---MEWO_SEC---"; ` +
-	`(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null); echo "---MEWO_SEC---"; ` +
-	`(awk -F: '/model name|Hardware|Processor/{gsub(/^[ \t]+/,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null || sysctl -n machdep.cpu.brand_string 2>/dev/null)`
+	`(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null) | head -n 1`
 
 type SampleState struct {
 	PrevCPUTotal uint64
@@ -33,9 +32,10 @@ type SampleState struct {
 	PrevTime     time.Time
 	Failures     int
 	Unsupported  bool
+	hardware     *hostHardware
 }
 
-// CollectOnce runs a single lightweight (<4KB) agentless POSIX command to sample host vitals & server identity.
+// CollectOnce runs one agentless POSIX command. Static hardware fields are read once per session.
 // After 2 consecutive failures on restricted shells/appliances, it silently degrades to Unsupported.
 func CollectOnce(ctx context.Context, client *gossh.Client, st *SampleState) (core.HostMetricsSnapshot, error) {
 	if st != nil && st.Unsupported {
@@ -50,8 +50,9 @@ func CollectOnce(ctx context.Context, client *gossh.Client, st *SampleState) (co
 	done := make(chan struct{})
 	var raw []byte
 	var runErr error
+	command := probeCommand(st)
 	go func() {
-		raw, runErr = sess.CombinedOutput(probeScript)
+		raw, runErr = sess.CombinedOutput(command)
 		close(done)
 	}()
 
@@ -230,7 +231,8 @@ func ParseProbeOutput(output string, st *SampleState, now time.Time) core.HostMe
 			continue
 		}
 		fsName := df[0]
-		if isVirtualFS(fsName, df[5]) {
+		mount := strings.Join(df[5:], " ")
+		if isVirtualFS(fsName, mount) {
 			continue
 		}
 		totalKB, err1 := strconv.ParseUint(df[1], 10, 64)
@@ -244,7 +246,7 @@ func ParseProbeOutput(output string, st *SampleState, now time.Time) core.HostMe
 			pct = float64(usedKB) / float64(totalKB) * 100.0
 		}
 		mnt := core.DiskMountSnapshot{
-			Mount:      df[5],
+			Mount:      mount,
 			Filesystem: fsName,
 			UsedBytes:  usedKB * 1024,
 			TotalBytes: totalKB * 1024,
@@ -291,7 +293,16 @@ func ParseProbeOutput(output string, st *SampleState, now time.Time) core.HostMe
 	if cores, err := strconv.Atoi(firstLine(get(10))); err == nil && cores > 0 {
 		snap.CPUCores = cores
 	}
-	snap.CPUModel = firstLine(get(11))
+	var hw hostHardware
+	if len(secs) > 11 {
+		hw = parseHostHardware(get(11))
+		if st != nil {
+			st.hardware = &hw
+		}
+	} else if st != nil && st.hardware != nil {
+		hw = *st.hardware
+	}
+	hw.apply(&snap)
 
 	return snap
 }

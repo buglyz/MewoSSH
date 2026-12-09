@@ -3,6 +3,7 @@
 package monitor
 
 import (
+	"debug/pe"
 	"fmt"
 	"net"
 	"os"
@@ -34,6 +35,7 @@ var (
 	localOSRelease  string
 	localArch       string
 	localCPUModel   string
+	localSystem     string
 )
 
 type memoryStatusEx struct {
@@ -57,11 +59,26 @@ func initLocalStaticInfo() {
 		default:
 			localArch = runtime.GOARCH
 		}
+		var processMachine, nativeMachine uint16
+		if err := windows.IsWow64Process2(windows.CurrentProcess(), &processMachine, &nativeMachine); err == nil {
+			switch nativeMachine {
+			case pe.IMAGE_FILE_MACHINE_ARM64:
+				localArch = "arm64"
+			case pe.IMAGE_FILE_MACHINE_AMD64:
+				localArch = "x86_64"
+			}
+		}
 
 		if k, err := registry.OpenKey(registry.LOCAL_MACHINE, `HARDWARE\DESCRIPTION\System\CentralProcessor\0`, registry.QUERY_VALUE); err == nil {
 			if name, _, err := k.GetStringValue("ProcessorNameString"); err == nil {
-				localCPUModel = strings.TrimSpace(name)
+				localCPUModel = cleanHardwareValue(name)
 			}
+			_ = k.Close()
+		}
+		if k, err := registry.OpenKey(registry.LOCAL_MACHINE, `HARDWARE\DESCRIPTION\System\BIOS`, registry.QUERY_VALUE); err == nil {
+			vendor, _, _ := k.GetStringValue("SystemManufacturer")
+			model, _, _ := k.GetStringValue("SystemProductName")
+			localSystem = systemModel(vendor, model)
 			_ = k.Close()
 		}
 
@@ -98,14 +115,19 @@ func filetimeToUint64(ft syscall.Filetime) uint64 {
 func CollectLocal(st *SampleState) core.HostMetricsSnapshot {
 	initLocalStaticInfo()
 	now := time.Now()
+	logicalCPUs := int(windows.GetActiveProcessorCount(windows.ALL_PROCESSOR_GROUPS))
+	if logicalCPUs == 0 {
+		logicalCPUs = runtime.NumCPU()
+	}
 	snap := core.HostMetricsSnapshot{
-		Hostname:  localHostname,
-		PrettyOS:  localPrettyOS,
-		OSRelease: localOSRelease,
-		Arch:      localArch,
-		CPUModel:  localCPUModel,
-		CPUCores:  runtime.NumCPU(),
-		UpdatedAt: now.Unix(),
+		Hostname:    localHostname,
+		PrettyOS:    localPrettyOS,
+		OSRelease:   localOSRelease,
+		Arch:        localArch,
+		CPUModel:    localCPUModel,
+		CPUCores:    logicalCPUs,
+		SystemModel: localSystem,
+		UpdatedAt:   now.Unix(),
 	}
 
 	// Uptime
