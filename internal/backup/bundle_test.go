@@ -42,6 +42,13 @@ func TestMWBEncryptedBundleExportTamperAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PutSecret: %v", err)
 	}
+	syncKinds := []core.SecretKind{core.SecretSyncAccessToken, core.SecretSyncRefreshToken,
+		core.SecretSyncKeyMaterial, core.SecretSyncS3Secret, core.SecretSyncWebDAVPass}
+	for _, kind := range syncKinds {
+		if _, err := srcStore.PutSecret(ctx, srcVault, string(kind), kind, []byte("local-sync-fixture")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	_, err = srcStore.SaveConnection(ctx, core.Connection{
 		FolderID:           fld.ID,
 		GroupName:          "生产核心",
@@ -115,5 +122,10 @@ func TestMWBEncryptedBundleExportTamperAndRestore(t *testing.T) {
 	restoredSecret, err := dstStore.GetSecret(ctx, dstVault, pwSecID, core.SecretPassword)
 	if err != nil || string(restoredSecret) != "Prod-Root-P@ss!" {
 		t.Fatalf("restored secret mismatch: %q (%v)", restoredSecret, err)
+	}
+	for _, kind := range syncKinds {
+		if _, err := dstStore.GetSecret(ctx, dstVault, string(kind), kind); !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("backup carried local-only sync credential %s", kind)
+		}
 	}
 }

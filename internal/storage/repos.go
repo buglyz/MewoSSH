@@ -105,6 +105,17 @@ func (s *Store) GetSecret(ctx context.Context, v *vault.EnvelopeVault, secretID 
 	return v.Open(secretID, expectedKind, asBytes(r[0]), asBytes(r[1]))
 }
 
+// DeleteSecret removes the specified encrypted record without decrypting it.
+func (s *Store) DeleteSecret(ctx context.Context, secretID string, kind core.SecretKind) error {
+	stmt := deleteSecretStatement(secretID, kind)
+	_, err := s.db.Execute(ctx, stmt.SQL, stmt.Args...)
+	return err
+}
+
+func deleteSecretStatement(secretID string, kind core.SecretKind) sqlite.Statement {
+	return sqlite.Statement{SQL: `DELETE FROM secrets WHERE id = ? AND kind = ?`, Args: []any{secretID, string(kind)}}
+}
+
 func (s *Store) ListDecryptedSecrets(ctx context.Context, v *vault.EnvelopeVault) ([]DecryptedSecretRecord, error) {
 	rows, err := s.db.Query(ctx, `SELECT id, kind, nonce, ciphertext, updated_at FROM secrets WHERE deleted_at = 0`)
 	if err != nil {
@@ -646,7 +657,7 @@ func (s *Store) DeleteProxy(ctx context.Context, id string) error {
 }
 
 func (s *Store) ListSnippets(ctx context.Context) ([]core.Snippet, error) {
-	rows, err := s.db.Query(ctx, `SELECT id, category, title, template, require_confirm, auto_enter, sort_order, updated_at FROM snippets WHERE deleted_at = 0 ORDER BY sort_order ASC, updated_at DESC`)
+	rows, err := s.db.Query(ctx, `SELECT id, category, title, template, require_confirm, auto_enter, sort_order, updated_at, favorite FROM snippets WHERE deleted_at = 0 ORDER BY favorite DESC, sort_order ASC, updated_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -661,6 +672,7 @@ func (s *Store) ListSnippets(ctx context.Context) ([]core.Snippet, error) {
 			AutoEnter:      asInt64(r[5]) != 0,
 			SortOrder:      int(asInt64(r[6])),
 			UpdatedAt:      asInt64(r[7]),
+			Favorite:       asInt64(r[8]) != 0,
 		})
 	}
 	return out, nil
@@ -678,10 +690,21 @@ func snippetStatement(sn core.Snippet) (core.Snippet, sqlite.Statement) {
 	}
 	sn.UpdatedAt = time.Now().UnixMilli()
 	return sn, sqlite.Statement{SQL: `
-		INSERT INTO snippets (id, category, title, template, require_confirm, auto_enter, sort_order, updated_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
-		ON CONFLICT(id) DO UPDATE SET category=excluded.category, title=excluded.title, template=excluded.template, require_confirm=excluded.require_confirm, auto_enter=excluded.auto_enter, sort_order=excluded.sort_order, updated_at=excluded.updated_at, deleted_at=0
-	`, Args: []any{sn.ID, sn.Category, sn.Title, sn.Template, boolToInt(sn.RequireConfirm), boolToInt(sn.AutoEnter), int64(sn.SortOrder), sn.UpdatedAt}}
+		INSERT INTO snippets (id, category, title, template, require_confirm, auto_enter, sort_order, updated_at, favorite, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+		ON CONFLICT(id) DO UPDATE SET category=excluded.category, title=excluded.title, template=excluded.template, require_confirm=excluded.require_confirm, auto_enter=excluded.auto_enter, sort_order=excluded.sort_order, updated_at=excluded.updated_at, favorite=excluded.favorite, deleted_at=0
+	`, Args: []any{sn.ID, sn.Category, sn.Title, sn.Template, boolToInt(sn.RequireConfirm), boolToInt(sn.AutoEnter), int64(sn.SortOrder), sn.UpdatedAt, boolToInt(sn.Favorite)}}
+}
+
+// SetSnippetFavorite updates only the favorite flag on a live snippet.
+func (s *Store) SetSnippetFavorite(ctx context.Context, id string, fav bool) error {
+	value := boolToInt(fav)
+	res, err := s.db.Execute(ctx, `UPDATE snippets SET updated_at=CASE WHEN favorite != ? THEN ? ELSE updated_at END, favorite=? WHERE id=? AND deleted_at=0`,
+		value, time.Now().UnixMilli(), value, id)
+	if err == nil && res.Changes == 0 {
+		return ErrNotFound
+	}
+	return err
 }
 
 func (s *Store) DeleteSnippet(ctx context.Context, id string) error {
@@ -730,14 +753,24 @@ func (s *Store) GetPreference(ctx context.Context, key string, dest any) (bool, 
 }
 
 func (s *Store) SetPreference(ctx context.Context, key string, val any) error {
+	return s.SetPreferenceRemovingSecret(ctx, key, val, "", "")
+}
+
+// SetPreferenceRemovingSecret commits a new preference and drops its old
+// credential in the same transaction, so a failed edit leaves the old usable.
+func (s *Store) SetPreferenceRemovingSecret(ctx context.Context, key string, val any, oldSecretID string, kind core.SecretKind) error {
 	raw, err := json.Marshal(val)
 	if err != nil {
 		return err
 	}
-	now := time.Now().UnixMilli()
-	_, err = s.db.Execute(ctx, `
+	stmt := sqlite.Statement{SQL: `
 		INSERT INTO preferences (key, value_json, updated_at) VALUES (?, ?, ?)
 		ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at
-	`, key, string(raw), now)
+	`, Args: []any{key, string(raw), time.Now().UnixMilli()}}
+	if oldSecretID == "" {
+		_, err = s.db.Execute(ctx, stmt.SQL, stmt.Args...)
+	} else {
+		_, err = s.db.Transaction(ctx, []sqlite.Statement{stmt, deleteSecretStatement(oldSecretID, kind)})
+	}
 	return err
 }

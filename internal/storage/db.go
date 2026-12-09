@@ -167,7 +167,7 @@ CREATE TABLE IF NOT EXISTS preferences (
 );
 `
 
-const currentSchemaVersion = 3
+const currentSchemaVersion = 5
 
 const schemaV2 = `
 CREATE TABLE IF NOT EXISTS folders (
@@ -198,6 +198,39 @@ CREATE TABLE ssh_key_groups (
 ALTER TABLE ssh_keys ADD COLUMN group_id TEXT REFERENCES ssh_key_groups(id) ON DELETE SET NULL;
 CREATE INDEX ssh_keys_by_group ON ssh_keys (group_id);
 `
+
+const schemaV4 = `
+CREATE TABLE sync_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    backend TEXT NOT NULL DEFAULT 'off',
+    server_rev INTEGER NOT NULL DEFAULT 0,
+    device_id TEXT NOT NULL DEFAULT '',
+    last_sync_at INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE sync_entity_meta (
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    base_rev INTEGER NOT NULL DEFAULT 0,
+    content_hash TEXT NOT NULL DEFAULT '',
+    dirty INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (entity_type, entity_id)
+);
+
+CREATE TABLE sync_conflicts (
+    id TEXT PRIMARY KEY,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    local_json TEXT NOT NULL,
+    remote_json TEXT NOT NULL,
+    remote_rev INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+`
+
+const schemaV5 = `ALTER TABLE snippets ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0`
 
 func (s *Store) SchemaVersion(ctx context.Context) (int64, error) {
 	rows, err := s.db.Query(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`)
@@ -273,6 +306,37 @@ func (s *Store) migrate(ctx context.Context) error {
 		})
 		if _, err := s.db.Transaction(ctx, stmts); err != nil {
 			return fmt.Errorf("apply schema v3: %w", err)
+		}
+	}
+
+	if curVer < 4 {
+		var stmts []sqlite.Statement
+		for _, chunk := range splitSQLStatements(schemaV4) {
+			stmts = append(stmts, sqlite.Statement{SQL: chunk})
+		}
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?)`,
+			Args: []any{now},
+		})
+		if _, err := s.db.Transaction(ctx, stmts); err != nil {
+			return fmt.Errorf("apply schema v4: %w", err)
+		}
+	}
+	if curVer < 5 {
+		cols, err := s.db.Query(ctx, `SELECT 1 FROM pragma_table_info('snippets') WHERE name = 'favorite' COLLATE NOCASE`)
+		if err != nil {
+			return fmt.Errorf("inspect schema for v5: %w", err)
+		}
+		var stmts []sqlite.Statement
+		if len(cols.Values) == 0 {
+			stmts = append(stmts, sqlite.Statement{SQL: schemaV5})
+		}
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `INSERT INTO schema_migrations (version, applied_at) VALUES (5, ?)`,
+			Args: []any{now},
+		})
+		if _, err := s.db.Transaction(ctx, stmts); err != nil {
+			return fmt.Errorf("apply schema v5: %w", err)
 		}
 	}
 

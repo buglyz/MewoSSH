@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,6 +26,9 @@ func TestStoreMigrationsSecretsAndConnections(t *testing.T) {
 	}
 	defer st.Close()
 
+	if ver, err := st.SchemaVersion(ctx); err != nil || ver != 5 {
+		t.Fatalf("new database schema = %d (%v), want 5", ver, err)
+	}
 	// Verify seeded snippets exist
 	snips, err := st.ListSnippets(ctx)
 	if err != nil || len(snips) < 4 {
@@ -114,8 +118,8 @@ func TestLegacySchemaUpgradePreservesFoldersKeysAndHostReferences(t *testing.T) 
 		t.Fatalf("expected pre-migration backup %s.bak.v1: %v", dbPath, err)
 	}
 	ver, err := st.SchemaVersion(ctx)
-	if err != nil || ver != 3 {
-		t.Fatalf("expected schema version 3, got %d (%v)", ver, err)
+	if err != nil || ver != 5 {
+		t.Fatalf("expected schema version 5, got %d (%v)", ver, err)
 	}
 	keys, err := st.ListSSHKeys(ctx)
 	if err != nil || len(keys) != 1 || keys[0].GroupID != "" || keys[0].PrivateKeySecretID != "legacy-secret-id" {
@@ -142,6 +146,75 @@ func TestLegacySchemaUpgradePreservesFoldersKeysAndHostReferences(t *testing.T) 
 	all, _ := st.ListConnections(ctx)
 	if len(all) != 1 || all[0].Port != 2222 {
 		t.Fatalf("expected 1 deduplicated host on port 2222, got %+v", all)
+	}
+}
+
+func TestSnippetFavoriteV5MigrationAndPersistence(t *testing.T) {
+	ctx := t.Context()
+	for _, preexisting := range []bool{false, true} {
+		t.Run(map[bool]string{false: "v4", true: "column already exists"}[preexisting], func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "schema4.db")
+			raw, err := sqlite.Open(ctx, dbPath, sqlite.OpenOptions{})
+			requireSyncRepo(t, err)
+			t.Cleanup(func() { _ = raw.Close() })
+			_, err = raw.Execute(ctx, `CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)`)
+			requireSyncRepo(t, err)
+			for i, schema := range []string{schemaV1, schemaV2, schemaV3, schemaV4} {
+				for _, stmt := range splitSQLStatements(schema) {
+					_, err = raw.Execute(ctx, stmt)
+					requireSyncRepo(t, err)
+				}
+				_, err = raw.Execute(ctx, `INSERT INTO schema_migrations VALUES (?,1)`, i+1)
+				requireSyncRepo(t, err)
+			}
+			_, err = raw.Execute(ctx, `INSERT INTO snippets(id,title,template,sort_order,updated_at) VALUES ('old','Original','uptime',1,10)`)
+			requireSyncRepo(t, err)
+			if preexisting {
+				_, err = raw.Execute(ctx, schemaV5)
+				requireSyncRepo(t, err)
+				_, err = raw.Execute(ctx, `UPDATE snippets SET favorite=1 WHERE id='old'`)
+				requireSyncRepo(t, err)
+			}
+			requireSyncRepo(t, raw.Close())
+
+			st, err := Open(ctx, dbPath)
+			requireSyncRepo(t, err)
+			t.Cleanup(func() { _ = st.Close() })
+			if ver, err := st.SchemaVersion(ctx); err != nil || ver != 5 {
+				t.Fatalf("upgraded schema = %d (%v)", ver, err)
+			}
+			if _, err := os.Stat(dbPath + ".bak.v4"); err != nil {
+				t.Fatal(err)
+			}
+			list, err := st.ListSnippets(ctx)
+			requireSyncRepo(t, err)
+			if len(list) != 1 || list[0].Favorite != preexisting || list[0].Template != "uptime" {
+				t.Fatalf("legacy snippet = %+v", list)
+			}
+			added, err := st.SaveSnippet(ctx, core.Snippet{Title: "New", Template: "whoami", Favorite: true, SortOrder: 9})
+			requireSyncRepo(t, err)
+			requireSyncRepo(t, st.SetSnippetFavorite(ctx, "old", false))
+			requireSyncRepo(t, st.Close())
+
+			reopened, err := Open(ctx, dbPath)
+			requireSyncRepo(t, err)
+			t.Cleanup(func() { _ = reopened.Close() })
+			list, err = reopened.ListSnippets(ctx)
+			requireSyncRepo(t, err)
+			if len(list) != 2 || list[0] != added || list[1].Favorite || list[1].Title != "Original" {
+				t.Fatalf("snippets after reopen = %+v", list)
+			}
+			requireSyncRepo(t, reopened.SetSnippetFavorite(ctx, "old", true))
+			requireSyncRepo(t, reopened.DeleteSnippet(ctx, added.ID))
+			if err := reopened.SetSnippetFavorite(ctx, added.ID, false); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("toggle deleted snippet = %v", err)
+			}
+			list, err = reopened.ListSnippets(ctx)
+			requireSyncRepo(t, err)
+			if len(list) != 1 || !list[0].Favorite || list[0].Template != "uptime" || list[0].UpdatedAt <= 10 {
+				t.Fatalf("toggling changed unexpected fields: %+v", list)
+			}
+		})
 	}
 }
 

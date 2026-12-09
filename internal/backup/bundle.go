@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
+	"mewossh/internal/core"
 	"mewossh/internal/storage"
 	"mewossh/internal/vault"
 
@@ -47,7 +49,7 @@ type ImportStats struct {
 	Snippets     int
 }
 
-// ExportBundle packs all assets and Vault secrets into an Argon2id + AES-256-GCM .mwb encrypted bundle.
+// ExportBundle packs assets and portable Vault secrets into an Argon2id + AES-256-GCM .mwb encrypted bundle.
 func ExportBundle(ctx context.Context, st *storage.Store, v *vault.EnvelopeVault, passphrase string) ([]byte, error) {
 	if len(passphrase) < 4 {
 		return nil, errors.New("请设置至少 4 位备份加密口令")
@@ -92,6 +94,7 @@ func ExportBundle(ctx context.Context, st *storage.Store, v *vault.EnvelopeVault
 	if err != nil {
 		return nil, err
 	}
+	secs = omitSyncCredentials(secs)
 	defer func() {
 		for i := range secs {
 			clear(secs[i].Plaintext)
@@ -100,7 +103,7 @@ func ExportBundle(ctx context.Context, st *storage.Store, v *vault.EnvelopeVault
 
 	payload := BundlePayload{
 		ExportedAt: time.Now().UnixMilli(),
-		AppVersion: "1.0.0",
+		AppVersion: "2.0.1",
 		BackupAssets: storage.BackupAssets{
 			Folders: folders, Connections: conns, SSHKeyGroups: keyGroups, SSHKeys: keys,
 			KnownHosts: khs, PortForwards: fwds, Proxies: prxs, Snippets: snips, Secrets: secs,
@@ -180,6 +183,7 @@ func ImportBundle(ctx context.Context, st *storage.Store, v *vault.EnvelopeVault
 	if err := json.Unmarshal(plainJSON, &payload); err != nil {
 		return ImportStats{}, fmt.Errorf("backup json: %w", err)
 	}
+	payload.Secrets = omitSyncCredentials(payload.Secrets)
 	defer func() {
 		for i := range payload.Secrets {
 			clear(payload.Secrets[i].Plaintext)
@@ -194,4 +198,18 @@ func ImportBundle(ctx context.Context, st *storage.Store, v *vault.EnvelopeVault
 		Proxies: len(payload.Proxies), Connections: len(payload.Connections),
 		PortForwards: len(payload.PortForwards), Snippets: len(payload.Snippets),
 	}, nil
+}
+
+// A restored profile gets its own authorization and sync-key cache. The
+// portable bundle still carries SSH, proxy and other asset credentials.
+func omitSyncCredentials(secrets []storage.DecryptedSecretRecord) []storage.DecryptedSecretRecord {
+	return slices.DeleteFunc(secrets, func(secret storage.DecryptedSecretRecord) bool {
+		switch secret.Kind {
+		case core.SecretSyncAccessToken, core.SecretSyncRefreshToken, core.SecretSyncKeyMaterial,
+			core.SecretSyncS3Secret, core.SecretSyncWebDAVPass:
+			clear(secret.Plaintext)
+			return true
+		}
+		return false
+	})
 }
