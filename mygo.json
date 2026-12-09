@@ -1,8 +1,11 @@
 {
   "name": "MewoSSH",
   "identifier": "dev.mewossh.app",
-  "version": "1.0.0",
+  "version": "2.0.6",
   "main": "./cmd/mewossh",
+  "icon": "assets/mewossh_icon.png",
+  "urlSchemes": ["mewossh"],
+  "resources": ["assets/fonts/licenses"],
   "macos": {
     "minimumSystemVersion": "13.0"
   }
