@@ -31,3 +31,25 @@ go build ./...
 ```
 
 安装包构建、运行方式及服务器差异见 [README](../README.md)。验证不使用真实用户连接或凭据。
+
+## P3 云端同步 · 2026-12-06
+
+- 从 **设置 → 数据与同步 → 云端同步** 选择 MewoCloud、S3 或 WebDAV。普通桌面启动接管浏览器授权；通过 `--data-dir` 启动独立资料目录时可直接使用邮箱登录。关闭同步会保留关联；更换已关联的远端前，先在设置中解除关联。
+- `sync_config` 保存连接设置与凭据引用。登录令牌、同步密钥缓存和后端密码留在本机保险箱；`.mwb` 仍随包转移 SSH 等资产凭据。
+- Windows 已实拍 `settings-sync` 与 `sync-conflicts` 的常规和窄窗布局。`ui.NewTester` 覆盖脱敏、快照入口和三种冲突裁决；PKCE 回调由本地模拟 API 验证。
+
+用同级仓库已构建的 MewoCloud API 重跑双客户端测试。测试启动独立的回环端口与 SQLite 目录，验证密文推拉、SSH 凭据解密、SSE、冲突和快照恢复，并在结束后回收进程。
+
+```powershell
+$env:CGO_ENABLED = "0"
+$env:GOTMPDIR = $env:TEMP = $env:TMP = "L:\MewoSSH\bin\.gotmp"
+New-Item -ItemType Directory -Force $env:GOTMPDIR | Out-Null
+$env:MEWOCLOUD_API_EXE = "L:\MewoCloud\api\bin\mewocloud-api.exe"
+go test -count=1 -v -run '^TestP3LiveMewoCloudAPI$' ./internal/ui/workspace
+```
+
+## Windows 2.0.1 本地验收 · 2026-12-07
+
+- **交付包**：`bin/release-v2.0.1-opt/dist`。MyGo v0.11.1 生成 NSIS 安装包；便携 ZIP 带 `portable.flag`、两个原生 DLL 和字体许可。两个归档均通过 7-Zip 完整性检查；解压后的便携版通过本地会话查询和双终端冒烟。
+- **回归与性能**：`go vet ./...` 和 `go test -count=1 ./...` 通过，后者启用了独立回环 MewoCloud API 测试。基准以 30 台主机、3 个会话和 10 条 Markdown 回复分别测量主机列表和活动会话。`evidence` 下保留前后基准、冷启动采样和归档清单。
+- **原生截图**：`bin/smoke-final` 有 8 张 1360×840 的窗口实拍，D3D11 日志见 `evidence/native-*.stderr.log`。用 `settings-mcp-client` 直达 JSON 操作行，用 `settings-about` 检查快捷键右对齐；服务器信息场景等待本机采样后再截图。

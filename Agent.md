@@ -9,7 +9,7 @@ This guide defines the architecture, invariants, build/test commands, and UI rul
 - **Application**: **MewoSSH** — a native desktop SSH + SFTP remote workbench with zero WebView/Electron overhead.
 - **Framework**: [`github.com/egoist/mygo`](https://github.com/egoist/mygo) (`v0.11.1`), pure Go (`CGO_ENABLED=0`), GPU-accelerated rendering (Direct3D 11 on Windows, Metal on macOS).
 - **Terminal & Editor**: `mygo/plugins/terminal` (`libghostty-vt`), `mygo/ui/editor` (code editor & diff view).
-- **Persistence & Security**: `mygo/plugins/sqlite` (SQLite schema v3), `internal/vault` (Envelope encryption: AES-256-GCM DEK + Windows DPAPI / Argon2id master password KEK), `internal/backup` (`.mwb` encrypted full-state bundles).
+- **Persistence & Security**: `mygo/plugins/sqlite` (SQLite schema v4), `internal/vault` (Envelope encryption: AES-256-GCM DEK + Windows DPAPI / Argon2id master password KEK), `internal/backup` (`.mwb` encrypted asset bundles).
 - **Protocols & Telemetry**: `golang.org/x/crypto/ssh` (multi-hop ProxyJump, SOCKS5/HTTP proxy, OpenSSH Named Pipe / Unix Agent, PuTTY `.ppk` v2/v3, TOTP, TOFU/MITM verification), `github.com/pkg/sftp` (recursive directory transfer with `.mewopart` resume & conflict resolution), `internal/tunnel` (`-L`/`-R`/`-D`), `internal/monitor` (agentless POSIX SSH probe + pure-Go Win32/POSIX local telemetry).
 
 ---
@@ -20,11 +20,12 @@ This guide defines the architecture, invariants, build/test commands, and UI rul
 | :--- | :--- |
 | `cmd/mewossh/main.go` | Production desktop entrypoint, window/tray wiring, portable mode (`portable.flag`), and `--smoke-shot` verification scenes. |
 | `cmd/ui-gallery/main.go` | Standalone UI preview & component gallery entrypoint (`internal/ui/gallery`). |
-| `assets/` | Embedded `HarmonyOS Sans SC` (`Regular`/`Medium`/`Bold`) & `JetBrains Mono` fonts (`fonts.go`), plus pure-Go rasterized app/tray icons (`icons.go`). |
+| `assets/` | Embedded `HarmonyOS Sans SC`, `JetBrains Mono` and `JetBrainsMono Nerd Font Mono` fonts (`fonts.go`), plus the canonical `mewossh_icon.svg` for app and tray branding. `go generate ./assets` refreshes the packaging PNG from the SVG. Nerd Fonts notices are in `assets/fonts/licenses/`. |
 | `internal/core/` | Shared domain models (`Connection`, `Folder`, `SSHKeyRecord`, `PortForwardRule`, `HostMetricsSnapshot`), `~/.ssh/config` parser, quick-connect parser. |
 | `internal/vault/` | `EnvelopeVault` (DEK/KEK wrapping, idle auto-lock, exponential backoff), Windows DPAPI KEK, display redaction & log sanitization. |
-| `internal/storage/` | SQLite store, automatic pre-migration backup (`.bak.v1` or `.bak.v2`), CRUD repositories, key groups and reference guards, workspace snapshots. |
+| `internal/storage/` | SQLite store, automatic pre-migration backup (`.bak.vN`), CRUD repositories, key groups and reference guards, workspace snapshots and sync tracking. |
 | `internal/backup/` | `.mwb` Argon2id + AES-256-GCM encrypted backup export and cross-vault re-encryption restore. |
+| `internal/sync/` | End-to-end encrypted delta sync, conflict resolution and snapshots over MewoCloud, S3 and WebDAV. The desktop workflow starts in Settings → 云端同步. |
 | `internal/ssh/` | Multi-hop dialer (`DialChain`), proxy dialer, host key TOFU/MITM verifier, PTY stream wrapper, keygen & `.ppk` parser, TOTP with `< 2s` window rollover guard, Windows Named Pipe / Unix SSH Agent. |
 | `internal/sftp/` | SFTP service, recursive directory tree transfer (32-depth + symlink-loop guard), pause/resume/cancel, conflict actions, POSIX quoting. |
 | `internal/tunnel/` | Port forwarding lifecycle (`-L`, `-R`, `-D` SOCKS5) with active connection & throughput counters. |
@@ -69,7 +70,7 @@ go build -ldflags="-H=windowsgui" -o "bin\mewossh-gallery.exe" ./cmd/ui-gallery
 
 ### Typography
 - The default family is **HarmonyOS Sans** (`assets/fonts.go` embeds `HarmonyOS_Sans_SC_{Regular,Medium,Bold}.ttf`). Apply the saved font choice to each window with `theme.ApplyWorkspace`, and use `theme.ContextMono(u)` for explicit code and endpoint text so they follow the same preference.
-- `terminal.Font` must retain `CellWidth: 0.58`, `LineHeight: 1.35`, and `Features: []string{"tnum"}` so CJK-capable `HarmonyOS Sans` renders crisp, natural-width ASCII terminal columns in `libghostty-vt`.
+- `terminal.Font` uses `JetBrainsMono Nerd Font Mono` with `HarmonyOS Sans` for CJK fallback and retains the saved terminal size. Keep the font's natural cell advance (`CellWidth: 1`), `LineHeight: 1.35` and `Features: []string{"tnum"}` so Powerline icons and text align on the same terminal grid.
 
 ### Motion, Feedback & Controls
 - Reuse unified timing and transition builders in `internal/ui/theme/motion.go` (`DurMicro 130ms`, `DurNormal 190ms`, `DurSurface 240ms`, `TransSurface`, `TransPage`, `TransModalPanel`, `TransPopover`, `TransListItem`, `TransCollapseVertical`).
