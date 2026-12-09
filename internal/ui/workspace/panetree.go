@@ -211,10 +211,13 @@ func (c *Controller) ClosePaneInTab(tab *SessionTab, paneID string) {
 	}
 }
 
-func (c *Controller) renderPaneTree(u *ui.Context, p theme.Palette, tab *SessionTab) {
+// The existing backdrop renderer omits autoFocus for single and detached
+// sessions. Dual-session surfaces pass the focus permission for their slot.
+func (c *Controller) renderPaneTree(u *ui.Context, p theme.Palette, tab *SessionTab, autoFocus ...bool) {
+	allowAutoFocus := len(autoFocus) == 0 || autoFocus[0]
 	if tab.RootPane == nil {
 		if tab.Term != nil {
-			terminal.View(u, tab.Term).Fill().AutoFocus()
+			focusPaneTerminal(terminal.View(u.Key("term-"+tab.ID), tab.Term).Fill(), allowAutoFocus)
 		}
 		return
 	}
@@ -222,54 +225,54 @@ func (c *Controller) renderPaneTree(u *ui.Context, p theme.Palette, tab *Session
 	totalLeaves := tab.RootPane.LeafCount()
 	if tab.ZoomedPaneID != "" && totalLeaves > 1 {
 		if zoomed := tab.RootPane.FindLeaf(tab.ZoomedPaneID); zoomed != nil {
-			c.renderSinglePaneLeaf(u, p, tab, zoomed, totalLeaves, true)
+			c.renderSinglePaneLeaf(u, p, tab, zoomed, totalLeaves, true, allowAutoFocus)
 			return
 		}
 		tab.ZoomedPaneID = ""
 	}
-	c.renderPaneNodeRecursive(u, p, tab, tab.RootPane, totalLeaves)
+	c.renderPaneNodeRecursive(u, p, tab, tab.RootPane, totalLeaves, allowAutoFocus)
 }
 
-func (c *Controller) renderPaneNodeRecursive(u *ui.Context, p theme.Palette, tab *SessionTab, node *PaneNode, totalLeaves int) {
+func (c *Controller) renderPaneNodeRecursive(u *ui.Context, p theme.Palette, tab *SessionTab, node *PaneNode, totalLeaves int, allowAutoFocus bool) {
 	if node == nil {
 		return
 	}
 	if !node.IsSplit {
-		c.renderSinglePaneLeaf(u, p, tab, node, totalLeaves, false)
+		c.renderSinglePaneLeaf(u, p, tab, node, totalLeaves, false, allowAutoFocus)
 		return
 	}
 
 	if node.Axis == SplitVertical {
 		ui.SplitVerticalPercent(u, &node.Pct, func() {
-			c.renderPaneNodeRecursive(u, p, tab, node.Left, totalLeaves)
+			c.renderPaneNodeRecursive(u, p, tab, node.Left, totalLeaves, allowAutoFocus)
 		}, func() {
 			ui.Column(u).Fill().BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Children(func() {
-				c.renderPaneNodeRecursive(u, p, tab, node.Right, totalLeaves)
+				c.renderPaneNodeRecursive(u, p, tab, node.Right, totalLeaves, allowAutoFocus)
 			})
 		}).Fill()
 		return
 	}
 
 	ui.SplitPercent(u, &node.Pct, func() {
-		c.renderPaneNodeRecursive(u, p, tab, node.Left, totalLeaves)
+		c.renderPaneNodeRecursive(u, p, tab, node.Left, totalLeaves, allowAutoFocus)
 	}, func() {
 		ui.Row(u).Fill().BorderWidth(0, 0, 0, 1).BorderColor(p.BorderSubtle).Children(func() {
-			c.renderPaneNodeRecursive(u, p, tab, node.Right, totalLeaves)
+			c.renderPaneNodeRecursive(u, p, tab, node.Right, totalLeaves, allowAutoFocus)
 		})
 	}).Fill()
 }
 
-func (c *Controller) renderSinglePaneLeaf(u *ui.Context, p theme.Palette, tab *SessionTab, leaf *PaneNode, totalLeaves int, isZoomed bool) {
+func (c *Controller) renderSinglePaneLeaf(u *ui.Context, p theme.Palette, tab *SessionTab, leaf *PaneNode, totalLeaves int, isZoomed, allowAutoFocus bool) {
 	if leaf.Term == nil {
 		return
 	}
 	if totalLeaves <= 1 {
-		terminal.View(u.Key("term-"+leaf.ID), leaf.Term).Fill().AutoFocus()
+		focusPaneTerminal(terminal.View(u.Key("term-"+leaf.ID), leaf.Term).Fill(), allowAutoFocus)
 		return
 	}
 
 	isFocused := tab.ActivePaneID == leaf.ID || tab.ActivePaneID == ""
-	ui.Column(u).Key("pane-wrap-" + leaf.ID).Fill().Background(p.Island).Children(func() {
+	ui.Column(u.Key("pane-wrap-" + leaf.ID)).Fill().Background(p.Island).Children(func() {
 		// Micro pane header strip when multiple panes are active
 		hdrBg := p.SubSheet
 		if isFocused {
@@ -287,7 +290,9 @@ func (c *Controller) renderSinglePaneLeaf(u *ui.Context, p theme.Palette, tab *S
 				ui.Box(u).Size(5.5, 5.5).Radius(99).Background(dotCol)
 				dirLabel := leaf.Term.Dir()
 				if dirLabel == "" {
-					dirLabel = tab.Title
+					dirLabel = c.displaySessionTabLabel(tab)
+				} else if c.PrivacyMask {
+					dirLabel = redactEndpointLabel(dirLabel, tab.ConnCfg.Username, tab.ConnCfg.Host)
 				}
 				ui.Text(u, dirLabel).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextSecondary).SingleLine()
 				if isZoomed {
@@ -318,8 +323,30 @@ func (c *Controller) renderSinglePaneLeaf(u *ui.Context, p theme.Palette, tab *S
 		})
 
 		tv := terminal.View(u.Key("term-"+leaf.ID), leaf.Term).Grow(1).FillWidth()
-		if isFocused {
-			tv.AutoFocus()
+		if c.SplitSessionMode && tabUsesMainWindow(tab) {
+			hasFocus := tv.Focused()
+			hadFocus := ui.Local(tv, "had-focus", func() bool { return false })
+			if hasFocus && !*hadFocus && !isFocused {
+				tab.ActivePaneID, tab.Term = leaf.ID, leaf.Term
+				isFocused = true
+				u.Services().Invalidate()
+			}
+			*hadFocus = hasFocus
 		}
+		focusPaneTerminal(tv, allowAutoFocus && (isFocused || isZoomed))
 	})
+}
+
+func focusPaneTerminal(view ui.Element, allowAutoFocus bool) {
+	wasAllowed := ui.Local(view, "allowed-autofocus", func() bool { return allowAutoFocus })
+	if allowAutoFocus {
+		if !*wasAllowed {
+			// AutoFocus only applies at mount. Refocus once when an already
+			// mounted terminal becomes the selected target.
+			view.Focus()
+		} else {
+			view.AutoFocus()
+		}
+	}
+	*wasAllowed = allowAutoFocus
 }

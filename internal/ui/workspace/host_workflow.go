@@ -209,6 +209,26 @@ func inputPort(value string) (int, error) {
 
 type hostDraftSecrets struct{ password, totp string }
 
+func (form *HostFormState) splitHostAddressPaste(raw string, replacement *string) bool {
+	if form.Testing || form.Saving {
+		return true
+	}
+	if _, plain := forwardHost(raw); plain {
+		// Let a plain address insert normally; keep the port and username
+		// already set in this draft.
+		return false
+	}
+	host, user, port, ok := core.ParseQuickHostPaste(raw)
+	if !ok {
+		return false
+	}
+	*replacement, form.Port = host, strconv.Itoa(port)
+	if user != "" {
+		form.User = user
+	}
+	return true
+}
+
 // parseHostDraft validates the entire draft before touching persisted data.
 func parseHostDraft(form HostFormState, catalog dialCatalog) (core.Connection, hostDraftSecrets, error) {
 	var result core.Connection
@@ -271,6 +291,7 @@ func parseHostDraft(form HostFormState, catalog dialCatalog) (core.Connection, h
 		}
 	}
 	result.InitialDir, result.AllowLegacyCrypto = strings.TrimSpace(form.InitialDir), form.LegacyCrypto
+	result.AllowMCP = form.AllowMCP
 	if !form.KeepAlive {
 		result.KeepAliveSec = 0
 	} else if result.KeepAliveSec == 0 {

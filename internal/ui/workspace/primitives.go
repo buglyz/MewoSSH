@@ -8,7 +8,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const compactControlSize float32 = 44
+const (
+	compactControlSize float32 = 44
+	slimTextCaretWidth float32 = 1.2
+)
 
 // Width is measured after the user's interface zoom, so magnifying a narrow
 // window gets the same single-pane layout as resizing it.
@@ -109,7 +112,7 @@ func renderBraunTrayNavRow(c *ui.Context, p theme.Palette, key string, icon *ui.
 	}
 }
 
-func renderSegmentedPills(c *ui.Context, p theme.Palette, keyPrefix string, items []string, activeIdx int, onSelect func(int)) {
+func renderSegmentedPills(c *ui.Context, p theme.Palette, keyPrefix string, items []string, activeIdx int, onSelect func(int)) ui.Element {
 	group := ui.Row(c).Padding(2).Gap(2).Radius(theme.RadiusGroup).Background(p.SubSheet).Border(1, p.BorderSubtle).Transition(theme.TransSurface())
 	if compactWorkspace(c) {
 		group.Wrap().FillWidth().MinWidth(0)
@@ -143,38 +146,50 @@ func renderSegmentedPills(c *ui.Context, p theme.Palette, keyPrefix string, item
 			}
 		}
 	})
+	return group
+}
+
+func modalScrimColor(dark bool) ui.Color {
+	if dark {
+		return ui.RGBA(8, 8, 10, 0.64)
+	}
+	return ui.RGBA(24, 24, 27, 0.32)
 }
 
 func renderModalShell(c *ui.Context, p theme.Palette, open *bool, width float32, build func(), labels ...string) {
-	ui.DialogBase(c, open, func(backdrop ui.Element, panel ui.Element) {
-		backdrop.Transition(theme.TransModalBackdrop())
-		if p.Dark {
-			backdrop.Background(ui.RGBA(8, 8, 10, 0.64))
-		} else {
-			backdrop.Background(ui.RGBA(24, 24, 27, 0.32))
-		}
+	renderModalShellWithScrim(c, p, open, width, modalScrimColor(p.Dark), build, labels...)
+}
 
+func renderModalShellWithScrim(c *ui.Context, p theme.Palette, open *bool, width float32, scrim ui.Color, build func(), labels ...string) {
+	renderModalFrameWithScrim(c, open, scrim, func(panel ui.Element) {
 		w, h := c.Size()
 		inset := float32(24)
 		if compactWorkspace(c) {
 			inset = 12
 		}
+		panel.Width(max(0, min(width, w-inset))).MaxHeight(max(0, h-inset)).Radius(theme.RadiusSurface).Clip().
+			Background(p.Island).Border(1, p.BorderStrong).Transition(theme.TransModalPanel())
+		if p.Dark {
+			panel.Shadow(0, 24, 60, 0, ui.RGBA(0, 0, 0, 0.58))
+		} else {
+			panel.Shadow(0, 16, 44, 0, ui.RGBA(24, 24, 27, 0.16))
+		}
+		panel.Children(build)
+	}, labels...)
+}
+
+func renderModalFrameWithScrim(c *ui.Context, open *bool, scrim ui.Color, build func(ui.Element), labels ...string) {
+	// DialogBase owns a full-window, clickable modal backdrop. Keep it as
+	// the hit target outside the panel so a press never starts a drag below.
+	ui.DialogBase(c, open, func(backdrop ui.Element, panel ui.Element) {
+		backdrop.Background(scrim).Transition(theme.TransModalBackdrop())
 		if len(labels) > 0 {
 			panel.Label(labels[0])
 		}
 		if panel.Shortcut(0, ui.KeyEscape) {
 			*open = false
 		}
-		panel.Width(min(width, w-inset)).MaxHeight(min(740, h-inset)).Radius(theme.RadiusSurface).Clip().
-			Background(p.Island).Border(1, p.BorderStrong).
-			Transition(theme.TransModalPanel())
-		if p.Dark {
-			panel.Shadow(0, 24, 60, 0, ui.RGBA(0, 0, 0, 0.58))
-		} else {
-			panel.Shadow(0, 16, 44, 0, ui.RGBA(24, 24, 27, 0.16))
-		}
-
-		panel.Children(build)
+		build(panel)
 	})
 }
 
@@ -186,20 +201,22 @@ func renderDialogBody(c *ui.Context, key string, reserved float32, build func())
 		MaxHeight(max(32, min(740, h-24)-reserved-2)).Children(build)
 }
 
-func renderFormInputRow(c *ui.Context, p theme.Palette, key, label, placeholder string, val *string, mono bool) {
+func renderFormInputRow(c *ui.Context, p theme.Palette, key, label, placeholder string, val *string, mono bool) ui.Element {
+	var input ui.Element
 	ui.Column(c).Gap(5).FillWidth().Children(func() {
 		ui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
 		box := ui.Row(c).Height(controlSize(c, 36)).Padding(0, 11).Radius(8).
 			Background(p.SubSheet).Border(1, p.BorderStrong).AlignItems(ui.Center).
 			Transition(theme.TransMicro())
 		box.Children(func() {
-			inp := ui.TextInputBase(c.Key(key), val).
-				Label(label).Placeholder(placeholder).PlaceholderColor(p.TextMuted).Grow(1).MinWidth(0)
+			input = ui.TextInputBase(c.Key(key), val).
+				Label(label).Placeholder(placeholder).PlaceholderColor(p.TextMuted).Grow(1).MinWidth(0).CaretWidth(slimTextCaretWidth)
 			if mono {
-				inp.Font(theme.ContextMono(c)).FontSize(12)
+				input.Font(theme.ContextMono(c)).FontSize(12)
 			}
 		})
 	})
+	return input
 }
 
 func renderContextMenuItem(c *ui.Context, m ui.MenuParts, p theme.Palette, icon *ui.SVG, label, shortcut string, danger bool, fn func()) {
@@ -349,9 +366,10 @@ func renderHelpPopoverBtn(c *ui.Context, p theme.Palette, key string, open *bool
 		*open = !*open
 	}
 
-	ui.PopoverBase(c, btn, open, func(panel ui.Element) {
+	renderAnchoredPopover(c, key, btn, open, func(panel ui.Element) {
+		w, _ := c.Size()
 		panel.AttachTo(btn, ui.AnchorBottomRight, ui.AnchorTopRight).MarginTop(6).
-			Width(310).Padding(12, 14).Gap(6).Radius(11).
+			Width(min(310, w-16)).Padding(12, 14).Gap(6).Radius(11).
 			Background(p.Dock).Border(1, p.BorderStrong).
 			Transition(theme.TransPopover())
 		if p.Dark {
@@ -368,14 +386,35 @@ func renderHelpPopoverBtn(c *ui.Context, p theme.Palette, key string, open *bool
 	})
 }
 
+// The transparent target dismisses the popover without passing presses
+// through to window chrome, split grips or the underlying list.
+func renderAnchoredPopover(u *ui.Context, key string, anchor ui.Element, open *bool, build func(ui.Element)) {
+	if !*open {
+		return
+	}
+	ui.Overlay(u, func() {
+		if ui.Box(u.Key(key + "-backdrop")).Absolute().Top(0).Left(0).Fill().AccessHidden(true).Clicked() {
+			*open = false
+		}
+	})
+	ui.PopoverBase(u, anchor, open, build)
+}
+
 // renderPullRefreshBar provides both pull-down gesture & loading spinner indicator for scrollable lists.
-func renderPullRefreshBar(c *ui.Context, p theme.Palette, key string, refreshing bool, pullOffset *ui.Point, onRefresh func()) {
-	dragZone := ui.Row(c.Key(key+"-pull")).FillWidth().Height(6).Draggable(pullOffset, ui.DraggableOptions{})
-	dy := dragZone.DragOffset().Y
-	if _, endedY, ended := dragZone.DragEnded(); ended {
+func renderPullRefreshBar(c *ui.Context, p theme.Palette, key string, refreshing, blocked bool, pullOffset *ui.Point, onRefresh func()) {
+	dragZone := ui.Row(c.Key(key + "-pull")).FillWidth().Height(6)
+	var dy float32
+	if blocked {
 		*pullOffset = ui.Point{}
-		if endedY > 28 && !refreshing && onRefresh != nil {
-			onRefresh()
+	} else {
+		dragZone.Draggable(pullOffset, ui.DraggableOptions{Axis: ui.Vertical})
+		dy = dragZone.DragOffset().Y
+		if _, _, ended := dragZone.DragEnded(); ended {
+			*pullOffset = ui.Point{}
+			if dy > 28 && !refreshing && onRefresh != nil {
+				onRefresh()
+			}
+			dy = 0
 		}
 	}
 
@@ -386,7 +425,7 @@ func renderPullRefreshBar(c *ui.Context, p theme.Palette, key string, refreshing
 			Children(func() {
 				if refreshing {
 					ui.Spinner(c).FontSize(12.5).TextColor(p.Live)
-					ui.Text(c, "正在刷新列表...").FontSize(11.5).TextColor(p.Live)
+					ui.Text(c, "正在刷新…").FontSize(11.5).TextColor(p.Live)
 				} else {
 					label := "继续下拉刷新"
 					if dy > 28 {
@@ -400,12 +439,18 @@ func renderPullRefreshBar(c *ui.Context, p theme.Palette, key string, refreshing
 	}
 }
 
-// renderToastOverlay renders animated loading/success/error feedback pills in the top-right corner of the stage.
 func renderToastOverlay(c *ui.Context, p theme.Palette, toasts []ToastNotice, onDismiss func(string)) {
+	renderToastOverlayAt(c, p, toasts, 20, onDismiss)
+}
+
+// renderToastOverlayAt keeps transient feedback clear of bottom controls.
+func renderToastOverlayAt(c *ui.Context, p theme.Palette, toasts []ToastNotice, bottomOffset float32, onDismiss func(string)) {
 	if len(toasts) == 0 {
 		return
 	}
-	ui.Column(c).Absolute().Right(20).Top(54).ZIndex(50).Gap(6).AlignItems(ui.End).Children(func() {
+	w, _ := c.Size()
+	ui.Column(c.Key("workspace-toasts")).Absolute().Right(20).Bottom(bottomOffset).ZIndex(90).
+		MaxWidth(w - 40).Gap(6).AlignItems(ui.End).Children(func() {
 		limit := min(len(toasts), 4)
 		for i := 0; i < limit; i++ {
 			tn := toasts[i]
@@ -422,9 +467,9 @@ func renderToastOverlay(c *ui.Context, p theme.Palette, toasts []ToastNotice, on
 				accentCol = p.Live
 			}
 
-			card := ui.Row(c.Key("toast-"+tn.ID)).Height(34).Padding(0, 12).Gap(8).Radius(9).
+			card := ui.Row(c.Key("toast-"+tn.ID)).Height(controlSize(c, 34)).MaxWidth(w-40).Padding(0, 12).Gap(8).Radius(9).
 				Background(p.Dock).Border(1, borderCol).AlignItems(ui.Center).
-				Transition(theme.TransCollapseVertical())
+				Transition(theme.TransToastBottomRight())
 			if p.Dark {
 				card.Shadow(0, 8, 22, 0, ui.RGBA(0, 0, 0, 0.36))
 			} else {
@@ -441,7 +486,8 @@ func renderToastOverlay(c *ui.Context, p theme.Palette, toasts []ToastNotice, on
 				default:
 					ui.Icon(c, theme.IconZap).FontSize(12.5).TextColor(p.TextSecondary)
 				}
-				ui.Text(c, tn.Text).FontSize(12).FontWeight(500).TextColor(p.TextPrimary).SingleLine()
+				ui.Text(c, tn.Text).MinWidth(0).FontSize(12).FontWeight(500).TextColor(p.TextPrimary).
+					SingleLine().Ellipsis("…").Tooltip(tn.Text)
 
 				xBtn := closeButton(c, p, "toast-x-"+tn.ID, "关闭通知", 22)
 				if xBtn.Clicked() && onDismiss != nil {

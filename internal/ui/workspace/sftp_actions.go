@@ -75,7 +75,36 @@ func (c *Controller) sftpWindow(tab *SessionTab) *mygo.Window {
 
 func (c *Controller) sftpConflictPrompt(tab *SessionTab) mewosftp.ConflictResolver {
 	return func(ctx context.Context, p mewosftp.ConflictPrompt) (mewosftp.ConflictAction, bool, error) {
-		return c.promptConflictFromWorker(ctx, tab, p)
+		return c.resolveSFTPConflict(ctx, tab, p)
+	}
+}
+
+func (c *Controller) resolveSFTPConflict(ctx context.Context, tab *SessionTab, prompt mewosftp.ConflictPrompt) (mewosftp.ConflictAction, bool, error) {
+	switch c.effectiveSFTPConflictPolicy() {
+	case "overwrite":
+		return mewosftp.ConflictOverwrite, true, nil
+	case "skip":
+		return mewosftp.ConflictSkip, true, nil
+	}
+
+	ch := make(chan conflictReply, 1)
+	c.PostTabUI(tab, func() {
+		c.PendingConflict = &PendingConflictDialog{
+			Tab:     tab,
+			Prompt:  prompt,
+			ReplyCh: ch,
+		}
+	})
+	select {
+	case <-ctx.Done():
+		c.PostTabUI(tab, func() {
+			if c.PendingConflict != nil && c.PendingConflict.ReplyCh == ch {
+				c.PendingConflict = nil
+			}
+		})
+		return mewosftp.ConflictAbort, false, ctx.Err()
+	case rep := <-ch:
+		return rep.action, rep.applyAll, nil
 	}
 }
 

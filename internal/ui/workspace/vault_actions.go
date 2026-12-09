@@ -23,6 +23,7 @@ func (c *Controller) runVaultAction(loading, success string, worker func() (vaul
 		return
 	}
 	c.VaultBusy, c.VaultErrorMsg = true, ""
+	wasLocked := c.Vault.IsLocked()
 	toast := c.PushToast(ToastLoading, loading)
 	go func() {
 		meta, err := worker()
@@ -38,6 +39,9 @@ func (c *Controller) runVaultAction(loading, success string, worker func() (vaul
 			} else {
 				c.VaultNewPassInput, c.VaultPassInput = "", ""
 				c.FinishToast(toast, ToastSuccess, success)
+				if wasLocked && !c.Vault.IsLocked() && c.syncContext != nil {
+					c.RefreshSyncStateAsync()
+				}
 			}
 			c.RefreshTrayMenu()
 		})

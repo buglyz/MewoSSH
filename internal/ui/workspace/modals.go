@@ -22,8 +22,21 @@ import (
 )
 
 func (c *Controller) renderAllModals(u *ui.Context, p theme.Palette) {
-	if c.SettingsOpen {
-		c.renderSettingsModal(u, p)
+	settingsMounted := c.SettingsOpen
+	settingsTarget := float32(0)
+	if settingsMounted && !c.backdropPreviewActive() {
+		settingsTarget = 1
+	}
+	// DialogBase mounts the panel and its parent together. Keep the spring
+	// on the window root so it has a previous frame even before Settings opens.
+	settingsSpring := theme.AnimSettingsSpring.Spring
+	settingsSpring.Duration = 270 * time.Millisecond
+	settingsOpenProg := u.Root().Spring("settings-modal-open", settingsTarget, settingsSpring)
+	if settingsMounted {
+		c.renderSettingsModal(u, p, settingsOpenProg)
+	} else {
+		c.settingsOpenFromTopBar = false
+		c.mcpPageVisible = false
 	}
 	if c.CmdPaletteOpen {
 		c.renderCommandPaletteModal(u, p)
@@ -31,10 +44,19 @@ func (c *Controller) renderAllModals(u *ui.Context, p theme.Palette) {
 	if c.HostModalOpen {
 		c.renderHostFormModal(u, p)
 	}
-	if c.PendingHostKey != nil {
+	c.renderSnippetsDialog(u, p, nil)
+	RenderMultiImportModal(u, &c.MultiImport, MultiImportCallbacks{
+		Palette:         p,
+		PrivacyMask:     c.PrivacyMask,
+		OnPickFile:      func(kind core.ImportSourceKind) { c.PickMultiImportSource(kind, false) },
+		OnPickDirectory: func(kind core.ImportSourceKind) { c.PickMultiImportSource(kind, true) },
+		OnScanLocalSSH:  c.ScanLocalSSHConfigIntoMultiImport,
+		OnConfirmImport: c.ConfirmMultiImportAsync,
+	})
+	if c.PendingHostKey != nil && tabUsesMainWindow(c.PendingHostKey.Tab) {
 		c.renderPendingHostKeyModal(u, p)
 	}
-	if c.PendingAuth != nil {
+	if c.PendingAuth != nil && tabUsesMainWindow(c.PendingAuth.Tab) {
 		c.renderPendingAuthModal(u, p)
 	}
 	if c.PendingConflict != nil && tabUsesMainWindow(c.PendingConflict.Tab) {
@@ -43,8 +65,22 @@ func (c *Controller) renderAllModals(u *ui.Context, p theme.Palette) {
 	if c.PendingPaste != nil && tabUsesMainWindow(c.PendingPaste.Tab) {
 		c.renderMultilinePasteModal(u, p)
 	}
+	var resolveSync func(string, string)
+	var resolveAllSync func(string)
+	if c.SyncSettings.SyncUnlocked && !c.SyncSettings.controlsBusy() {
+		resolveSync = c.ResolveSyncConflictAsync
+		resolveAllSync = c.requestResolveAllSyncConflicts
+	}
+	RenderSyncConflictModal(u, &c.SyncConflict, SyncConflictCallbacks{
+		Palette: p, PrivacyMask: c.PrivacyMask, OnResolve: resolveSync, OnResolveAll: resolveAllSync,
+		OnClose: func() {
+			if c.SyncConflict.BusyID == "" {
+				c.SyncConflict.ErrorMsg = ""
+			}
+		},
+	})
 	if c.PendingCloseGuard != nil {
-		c.renderCloseGuardModal(u, p)
+		renderCloseGuardModal(u, p, &c.PendingCloseGuard)
 	}
 	if c.ImportModalOpen {
 		c.renderSSHConfigImportModal(u, p)
@@ -74,6 +110,28 @@ func (c *Controller) renderAllModals(u *ui.Context, p theme.Palette) {
 	if c.ServerInfoModalOpen {
 		c.renderServerInfoModal(u, p)
 	}
+	if !settingsMounted && !c.SettingsOpen {
+		c.RenderAuthModalOverlay(u, p)
+	}
+	if c.syncAutoQueued {
+		c.runQueuedAutoSync()
+	}
+}
+
+func (c *Controller) renderSnippetsDialog(u *ui.Context, p theme.Palette, owner *SessionTab) {
+	if !c.SnippetDrawer.Open || c.snippetsWindowOwner() != owner {
+		return
+	}
+	active := owner
+	if active == nil {
+		active = c.ActiveSession()
+	}
+	RenderSnippetsModal(u, &c.SnippetDrawer, SnippetPanelCallbacks{
+		Palette: p, Snippets: c.Snippets, Targets: c.snippetTargets(active),
+		OnSave: c.SaveSnippetAsync, OnDelete: c.DeleteSnippetAsync, OnExecute: c.ExecuteSnippetOnSessions,
+		OnToggleFavorite: c.ToggleSnippetFavoriteAsync,
+		OnClose:          func() { c.snippetOwner = nil },
+	})
 }
 
 // --- Command Palette (Ctrl+K, Clean Prefix Filter) ---
@@ -83,6 +141,7 @@ type cmdItem struct {
 	title    string
 	subtitle string
 	hint     string
+	icon     *ui.SVG
 	run      func()
 }
 
@@ -107,7 +166,11 @@ func (c *Controller) buildPaletteList() []cmdItem {
 
 	for _, cn := range c.Connections {
 		conn := cn
-		sub := c.maskEndpoint(conn.Username, conn.Host, conn.Port) + " · " + conn.GroupName
+		group := conn.GroupName
+		if c.PrivacyMask {
+			group = redactEndpointLabel(group, conn.Username, strings.Trim(conn.Host, "[]"))
+		}
+		sub := c.maskEndpoint(conn.Username, conn.Host, conn.Port) + " · " + group
 		if match("主机", conn.Name, sub) {
 			out = append(out, cmdItem{
 				kind: "主机", title: "连接 " + c.displayConnectionName(conn), subtitle: sub, hint: "SSH",
@@ -124,9 +187,14 @@ func (c *Controller) buildPaletteList() []cmdItem {
 			h = "运行中"
 		}
 		if match("转发", rule.Name, fmt.Sprintf(":%d", rule.BindPort)) {
+			name, bind, target := rule.Name, rule.BindAddr, rule.TargetHost
+			if c.PrivacyMask {
+				name = redactEndpointLabel(name, "", strings.Trim(target, "[]"))
+				bind, target = displayHost(bind, true), displayHost(target, true)
+			}
 			out = append(out, cmdItem{
-				kind: "转发", title: fmt.Sprintf("-%s %s", rule.Kind, rule.Name),
-				subtitle: fmt.Sprintf("%s:%d → %s:%d", rule.BindAddr, rule.BindPort, rule.TargetHost, rule.TargetPort),
+				kind: "转发", title: fmt.Sprintf("-%s %s", rule.Kind, name),
+				subtitle: fmt.Sprintf("%s:%d → %s:%d", bind, rule.BindPort, target, rule.TargetPort),
 				hint:     h,
 				run:      func() { c.ToggleTunnelRule(rule) },
 			})
@@ -136,12 +204,26 @@ func (c *Controller) buildPaletteList() []cmdItem {
 	sys := []cmdItem{
 		{kind: "指令", title: "打开本机终端", subtitle: "PowerShell / Shell", hint: "Ctrl+T", run: func() { c.OpenLocalShellTab() }},
 		{kind: "指令", title: "新建 SSH 主机", subtitle: "添加远程连接", hint: "Ctrl+N", run: func() { c.OpenNewHostModal() }},
+		{kind: "指令", title: "打开命令片段库", subtitle: "Snippet", hint: "Ctrl+J", run: c.OpenSnippetsModal},
+		{kind: "指令", title: "多客户端主机导入 (FinalShell / Xshell / Termius / PuTTY)", subtitle: "选择文件或目录", hint: "Import", run: c.OpenMultiImportModal},
 		{kind: "指令", title: "导入 ~/.ssh/config", subtitle: "扫描本机 SSH 配置", hint: "Import", run: func() { c.ScanLocalSSHConfig() }},
 		{kind: "指令", title: "导出加密备份 (.mwb)", subtitle: "打包主机与密钥", hint: "Backup", run: func() { c.BackupModal = BackupModalState{Open: true, IsImport: false} }},
 		{kind: "指令", title: "恢复加密备份 (.mwb)", subtitle: "导入备份文件", hint: "Restore", run: func() { c.BackupModal = BackupModalState{Open: true, IsImport: true} }},
-		{kind: "指令", title: "切换深浅主题", subtitle: "深色 / 浅色", hint: "Theme", run: func() { c.SetAppearance(!c.Prefs.Dark, c.PrivacyMask) }},
-		{kind: "指令", title: "切换隐私脱敏", subtitle: "隐藏 IP 与用户名", hint: "Privacy", run: func() { c.SetAppearance(c.Prefs.Dark, !c.PrivacyMask) }},
+		{kind: "指令", title: "切换深浅主题", subtitle: "深色 / 浅色", hint: "Theme", run: func() { c.SetDarkMode(false, !c.isDark()) }},
+		{kind: "指令", title: "切换隐私脱敏", subtitle: "隐藏 IP 与用户名", hint: "Privacy", run: func() { c.SetPrivacyMask(!c.PrivacyMask) }},
 		{kind: "指令", title: "密钥与凭据", subtitle: "管理私钥与指纹", hint: "Vault", run: func() { c.SwitchActiveTab(0); c.SwitchHubSection(1) }},
+	}
+	if tab := c.ActiveSession(); tab != nil && tabUsesMainWindow(tab) {
+		sys = append(sys, cmdItem{kind: "指令", title: "切换专注模式", subtitle: "收起侧栏与命令栏", hint: "Ctrl+Shift+Z", run: c.toggleFocusMode})
+	}
+	sys = append(sys,
+		cmdItem{kind: "指令", title: "打开 MCP 与审计", subtitle: "管理本地 MCP 服务、权限与操作审计", icon: theme.IconShield, run: c.OpenMCPSettingsPage},
+		cmdItem{kind: "指令", title: "一键导入 MCP 到 Agent", subtitle: "自动写入 Claude / Codex / Cursor / Windsurf 等客户端配置", icon: theme.IconShield, run: c.OpenMCPClientImportPage},
+		cmdItem{kind: "指令", title: "账号与云端同步", subtitle: "Sync", hint: "Sync", run: c.OpenSyncSettingsPage},
+		cmdItem{kind: "指令", title: "立即云端同步", subtitle: "Sync", hint: "Sync", run: c.SyncNowAsync},
+	)
+	if c.SyncSettings.ConflictCount > 0 {
+		sys = append(sys, cmdItem{kind: "指令", title: "处理同步冲突", subtitle: "Sync", hint: "Sync", run: c.OpenSyncConflictsModal})
 	}
 	for _, it := range sys {
 		if match(it.kind, it.title, it.subtitle) {
@@ -157,14 +239,14 @@ func (c *Controller) renderCommandPaletteModal(u *ui.Context, p theme.Palette) {
 		c.CmdPaletteCursor = max(0, len(items)-1)
 	}
 
-	renderModalShell(u, p, &c.CmdPaletteOpen, 540, func() {
+	renderModalShell(u.Key("command-palette-modal"), p, &c.CmdPaletteOpen, 540, func() {
 		ui.Column(u).FillWidth().Children(func() {
 			ui.Row(u).Height(46).Padding(0, 16).Gap(10).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).AlignItems(ui.Center).
 				Children(func() {
 					ui.Icon(u, theme.IconSearch).FontSize(14.5).TextColor(p.TextSecondary)
 					ui.TextInputBase(u.Key("ws-cp-in"), &c.CmdPaletteQuery).
-						Placeholder("搜索主机 (@)、转发 (:)、或指令 (>)...").
+						Placeholder("搜索主机（@）、转发（:）或指令（>）").
 						PlaceholderColor(p.TextMuted).Grow(1).AutoFocus().
 						OnTextKey(func(k ui.TextKey) bool {
 							switch k.Key {
@@ -231,16 +313,24 @@ func (c *Controller) renderCommandPaletteModal(u *ui.Context, p theme.Palette) {
 							row.Background(p.Hover)
 						}
 						row.Children(func() {
-							ui.Text(u, it.kind).Width(32).FontSize(10.5).FontWeight(500).TextColor(p.TextMuted)
-							ui.Column(u).Grow(1).Gap(1).Children(func() {
-								ui.Text(u, it.title).FontSize(12.5).FontWeight(500).TextColor(p.TextPrimary).SingleLine()
-								ui.Text(u, it.subtitle).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
-							})
-							hCol := p.TextMuted
-							if it.hint == "运行中" {
-								hCol = p.Live
+							if it.icon != nil {
+								ui.Row(u).Width(32).Shrink(0).AlignItems(ui.Center).Children(func() {
+									ui.Icon(u, it.icon).FontSize(15).TextColor(p.TextSecondary)
+								})
+							} else {
+								ui.Text(u, it.kind).Width(32).FontSize(10.5).FontWeight(500).TextColor(p.TextMuted)
 							}
-							ui.Text(u, it.hint).Font(theme.ContextMono(u)).FontSize(11).TextColor(hCol)
+							ui.Column(u).Grow(1).MinWidth(0).Gap(1).Children(func() {
+								ui.Text(u, it.title).FontSize(12.5).FontWeight(500).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
+								ui.Text(u, it.subtitle).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
+							})
+							if it.hint != "" {
+								hCol := p.TextMuted
+								if it.hint == "运行中" {
+									hCol = p.Live
+								}
+								ui.Text(u, it.hint).Font(theme.ContextMono(u)).FontSize(11).TextColor(hCol)
+							}
 						})
 						if row.Clicked() {
 							fn := it.run
@@ -358,14 +448,22 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 								renderFormInputRow(u, p, "hf-grp", "分组", "默认分组", &c.HostForm.Group, false)
 							})
 						})
+						compact := compactWorkspace(u)
+						if compact {
+							c.renderHostAddressInput(u, p)
+						}
 						ui.Row(u).Gap(12).FillWidth().Children(func() {
-							ui.Column(u).Grow(3).Children(func() {
-								renderFormInputRow(u, p, "hf-host", "主机地址", "192.168.1.10", &c.HostForm.Host, true)
-							})
+							if !compact {
+								c.renderHostAddressInput(u, p)
+							}
 							ui.Column(u).Width(88).Children(func() {
 								renderFormInputRow(u, p, "hf-port", "端口", "22", &c.HostForm.Port, true)
 							})
-							ui.Column(u).Width(120).Children(func() {
+							user := ui.Column(u).Width(120)
+							if compact {
+								user.Grow(1)
+							}
+							user.Children(func() {
 								renderFormInputRow(u, p, "hf-user", "用户名", "root", &c.HostForm.User, true)
 							})
 						})
@@ -471,6 +569,9 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 						})
 						renderPrefSwitchCompact(u, p, "hf-legacy", "兼容旧版加密算法 (ssh-rsa)", c.HostForm.LegacyCrypto, func() {
 							c.HostForm.LegacyCrypto = !c.HostForm.LegacyCrypto
+						})
+						renderPrefSwitchCompact(u, p, "hf-allow-mcp", "允许 MCP 访问此会话", c.HostForm.AllowMCP, func() {
+							c.HostForm.AllowMCP = !c.HostForm.AllowMCP
 						})
 					}
 				})
@@ -861,8 +962,8 @@ func (c *Controller) renderMultilinePasteModal(u *ui.Context, p theme.Palette) {
 	}
 }
 
-func (c *Controller) renderCloseGuardModal(u *ui.Context, p theme.Palette) {
-	dlg := c.PendingCloseGuard
+func renderCloseGuardModal(u *ui.Context, p theme.Palette, guard **PendingCloseGuardDialog) {
+	dlg := *guard
 	if dlg == nil {
 		return
 	}
@@ -887,14 +988,14 @@ func (c *Controller) renderCloseGuardModal(u *ui.Context, p theme.Palette) {
 					cBtn := applyPressMicro(ui.ButtonBase(u.Key("cg-cancel")).Height(31).Padding(0, 14).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center).AutoFocus())
 					cBtn.Children(func() { ui.Text(u, "取消").FontSize(12).TextColor(p.TextPrimary) })
 					if cBtn.Clicked() {
-						c.PendingCloseGuard = nil
+						*guard = nil
 					}
 
 					okBtn := applyPressMicro(ui.ButtonBase(u.Key("cg-confirm")).Height(31).Padding(0, 15).Radius(7).Background(p.Vermilion).AlignItems(ui.Center))
 					okBtn.Children(func() { ui.Text(u, dlg.ConfirmLabel).FontSize(12).FontWeight(600).TextColor(ui.Hex("#FFFFFF")) })
 					if okBtn.Clicked() {
 						fn := dlg.OnConfirm
-						c.PendingCloseGuard = nil
+						*guard = nil
 						if fn != nil {
 							fn()
 						}
@@ -902,8 +1003,8 @@ func (c *Controller) renderCloseGuardModal(u *ui.Context, p theme.Palette) {
 				})
 		})
 	})
-	if !open && c.PendingCloseGuard == dlg {
-		c.PendingCloseGuard = nil
+	if !open && *guard == dlg {
+		*guard = nil
 	}
 }
 
@@ -1008,6 +1109,22 @@ func (c *Controller) renderSSHConfigImportModal(u *ui.Context, p theme.Palette) 
 					}
 				})
 		})
+	})
+}
+
+func (c *Controller) renderHostAddressInput(u *ui.Context, p theme.Palette) {
+	field := ui.Column(u.Key("host-address-field")).Grow(1).MinWidth(0)
+	paste := ui.Local(field, "paste", func() string { return "" })
+	field.Children(func() {
+		form := &c.HostForm
+		in := renderFormInputRow(u, p, "host-addr", "主机地址", "IP、域名，或粘贴 ssh user@host -p 2222", &form.Host, true).
+			OnPaste(func(raw string) bool { return form.splitHostAddressPaste(raw, paste) })
+		// MyGo applies paste before constructing the input. Replace the
+		// complete address through the editor so it keeps the parsed host.
+		if *paste != "" {
+			in.ReplaceText(0, len(form.Host), *paste)
+			*paste = ""
+		}
 	})
 }
 
@@ -1128,7 +1245,7 @@ func (c *Controller) renderKeyModal(u *ui.Context, p theme.Palette) {
 							c.KeyModal.AlgoIdx = idx
 						})
 					})
-					renderKeyPassphrase(u, p, "ws-kg-pass", "保护口令（可选）", &c.KeyModal.Passphrase)
+					renderKeyPassphrase(u, p, "ws-kg-pass", "保护口令（可选）", "无口令留空", &c.KeyModal.Passphrase)
 				} else {
 					if len(c.KeyModal.PendingFileBytes) > 0 {
 						ui.Text(u, fmt.Sprintf("已选择私钥文件 (%d B)", len(c.KeyModal.PendingFileBytes))).
@@ -1140,10 +1257,10 @@ func (c *Controller) renderKeyModal(u *ui.Context, p theme.Palette) {
 							ui.TextAreaBase(u.Key("ws-kg-raw"), &c.KeyModal.RawKeyText).
 								Height(86).FillWidth().Padding(8, 10).Radius(8).Border(1, p.BorderStrong).
 								Background(p.SubSheet).Font(theme.ContextMono(u)).FontSize(12).
-								Placeholder("-----BEGIN OPENSSH PRIVATE KEY-----")
+								Placeholder("粘贴 OpenSSH、PEM 或 PuTTY .ppk 私钥")
 						})
 					}
-					renderKeyPassphrase(u, p, "ws-kg-imppass", "解密口令", &c.KeyModal.Passphrase)
+					renderKeyPassphrase(u, p, "ws-kg-imppass", "私钥口令", "填写原私钥口令，未加密可留空", &c.KeyModal.Passphrase)
 				}
 				if c.KeyModal.ErrorMsg != "" {
 					ui.Text(u, c.KeyModal.ErrorMsg).FontSize(11.5).TextColor(p.Vermilion)
@@ -1230,10 +1347,10 @@ func (c *Controller) renderKeyModal(u *ui.Context, p theme.Palette) {
 	}
 }
 
-func renderKeyPassphrase(u *ui.Context, p theme.Palette, key, label string, value *string) {
+func renderKeyPassphrase(u *ui.Context, p theme.Palette, key, label, placeholder string, value *string) {
 	ui.Column(u).Gap(5).FillWidth().Children(func() {
 		ui.Text(u, label).FontSize(11.5).TextColor(p.TextSecondary)
-		ui.TextInputBase(u.Key(key), value).Password().Placeholder("无口令留空").Height(36).
+		ui.TextInputBase(u.Key(key), value).Label(label).Password().Placeholder(placeholder).Height(controlSize(u, 36)).
 			FillWidth().Padding(0, 11).Radius(8).Background(p.SubSheet).Border(1, p.BorderStrong)
 	})
 }
@@ -1387,9 +1504,9 @@ func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(50).Padding(0, 20).Gap(10).BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 				goBtn := applyPressMicro(ui.ButtonBase(u.Key("mwb-go")).Height(31).Padding(0, 16).Gap(6).Radius(7).
 					Background(p.InvertBg).AlignItems(ui.Center).Disabled(c.BackupModal.Busy))
-				lb := "导出..."
+				lb := "导出…"
 				if c.BackupModal.IsImport {
-					lb = "选择文件恢复..."
+					lb = "选择备份文件…"
 				}
 				goBtn.Children(func() {
 					if c.BackupModal.Busy {

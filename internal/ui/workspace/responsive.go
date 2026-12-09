@@ -3,6 +3,7 @@ package workspace
 import (
 	"fmt"
 
+	"mewossh/assets"
 	"mewossh/internal/core"
 	"mewossh/internal/ui/theme"
 	"mewossh/internal/vault"
@@ -17,6 +18,27 @@ var workbenchDestinations = [...]struct {
 	{"主机", theme.IconServer}, {"密钥与凭据", theme.IconKey}, {"端口转发", theme.IconRoute},
 }
 
+const (
+	// WorkspaceTitleBarHeight also sizes the native Windows caption controls.
+	WorkspaceTitleBarHeight = 52
+
+	workspaceTrayWidth   float32 = 220
+	workspaceRailWidth   float32 = 52
+	workspaceIslandInset float32 = 10
+)
+
+func rightCaptionBand(bar ui.TitleBar) bool {
+	return bar.Right > 0 && bar.Height > 0 && bar.Bottom == bar.Height
+}
+
+func workspaceTopBarHeight(bar ui.TitleBar, fallback float32) float32 {
+	if rightCaptionBand(bar) {
+		// mygo reports this in content units, including the current UI zoom.
+		return bar.Height
+	}
+	return max(bar.Height, fallback)
+}
+
 // The full chrome includes a 220 DIP tray and native caption controls. Move
 // navigation out of the content area before those rails starve a session.
 func narrowWorkspace(u *ui.Context) bool {
@@ -24,13 +46,36 @@ func narrowWorkspace(u *ui.Context) bool {
 	return w < 820
 }
 
+func (c *Controller) workspaceSidebars(compact, focused bool) (wing, rail bool) {
+	if compact || focused {
+		return false, false
+	}
+	return c.ShowWing, c.Prefs.PinnedNavBar && (c.effectivePinnedNavBarStyle() == "rail" || !c.ShowWing)
+}
+
+func (c *Controller) workspaceStageWidth(u *ui.Context) float32 {
+	w, _ := u.Size()
+	wing, rail := c.workspaceSidebars(narrowWorkspace(u), c.FocusMode)
+	if wing {
+		w -= workspaceTrayWidth
+	}
+	if rail {
+		w -= workspaceRailWidth
+	}
+	if !wing && !rail {
+		w -= workspaceIslandInset
+	}
+	return w - workspaceIslandInset
+}
+
 func (c *Controller) canDockFilesRight(u *ui.Context, tab *SessionTab) bool {
 	if narrowWorkspace(u) {
 		return false
 	}
-	w, _ := u.Size()
-	if c.ShowWing && tabUsesMainWindow(tab) {
-		w -= 220
+	w := c.workspaceStageWidth(u)
+	if !tabUsesMainWindow(tab) {
+		w, _ = u.Size()
+		w -= 2 * workspaceIslandInset
 	}
 	return w >= 756 // Two split minima (380 and 360), the grip and stage inset.
 }
@@ -52,34 +97,80 @@ func compactIconButton(u *ui.Context, p theme.Palette, key, label string, icon *
 	return b
 }
 
-func (c *Controller) renderCompactTopBar(u *ui.Context, p theme.Palette, navOpen *bool) {
+func (c *Controller) renderCompactTopBar(u *ui.Context, p theme.Palette, navOpen *bool, allowDrag bool) ui.Element {
 	bar := u.TitleBar()
-	ui.Row(u).Height(max(bar.Height, 52)).FillWidth().Padding(0, bar.Right+6, 0, bar.Left+6).
-		Gap(5).AlignItems(ui.Center).DragWindow().Children(func() {
-		menu := compactIconButton(u, p, "compact-nav", "导航", theme.IconSidebar, *navOpen).
+	buttonSize, inset, gap := compactControlSize, float32(6), float32(5)
+	if rightCaptionBand(bar) {
+		// Keep 44 native DIPs for hit targets without outgrowing the caption at high UI zoom.
+		buttonSize, inset, gap = compactControlSize/u.Zoom(), 4, 2
+	}
+	const brandSize, brandGap, titleSize, utilityCount = 20, 3, 13, 4
+	title, ink := "MewoSSH", p.TextPrimary
+	if c.ActiveSession() == nil && c.HubSection > 0 && c.HubSection < len(workbenchDestinations) {
+		title = workbenchDestinations[c.HubSection].name
+	}
+	if c.PrivacyMask {
+		title, ink = "已脱敏 · "+title, p.Vermilion
+	}
+	w, _ := u.Size()
+	contentWidth := w - bar.Left - bar.Right - 2*inset - (utilityCount+1)*gap
+	wordmarkWidth, _ := u.MeasureText(0, ui.Span{Text: "MewoSSH", Size: titleSize, Weight: 600})
+	utilityWidth := buttonSize
+	if rightCaptionBand(bar) || contentWidth < buttonSize*(utilityCount+1)+brandSize+brandGap {
+		// Leave room for the wordmark beside the fixed native controls. The
+		// navigation target keeps its full width; only the utility buttons contract.
+		utilityWidth = max(32/u.Zoom(), min(buttonSize, (contentWidth-buttonSize-brandSize-brandGap-wordmarkWidth-1)/utilityCount))
+	}
+	titleRoom := contentWidth - buttonSize - utilityCount*utilityWidth - brandSize - brandGap
+	showTitle := titleRoom >= wordmarkWidth
+	if c.PrivacyMask && !showTitle {
+		// Keep the existing privacy indicator readable even if the product name has to yield.
+		privacyWidth, _ := u.MeasureText(0, ui.Span{Text: "已脱敏", Size: titleSize, Weight: 600})
+		if titleRoom >= privacyWidth {
+			title, showTitle = "已脱敏", true
+		}
+	}
+	button := func(key, label string, icon *ui.SVG, selected bool, width float32) ui.Element {
+		return compactIconButton(u, p, key, label, icon, selected).Size(width, buttonSize)
+	}
+	topbar := ui.Row(u.Key("compact-topbar")).Height(workspaceTopBarHeight(bar, WorkspaceTitleBarHeight)).FillWidth().Shrink(0).
+		Padding(0, bar.Right+inset, 0, bar.Left+inset).Gap(gap).AlignItems(ui.Center)
+	if allowDrag {
+		topbar.DragWindow()
+	}
+	return topbar.Children(func() {
+		menu := button("compact-nav", "导航", theme.IconSidebar, *navOpen, buttonSize).
 			HasPopup(ui.PopupDialog).Expanded(*navOpen)
 		if menu.Clicked() {
 			*navOpen = !*navOpen
 			c.ShowTransfers = false
 		}
-		title := "MewoSSH"
-		if c.ActiveSession() == nil && c.HubSection > 0 && c.HubSection < len(workbenchDestinations) {
-			title = workbenchDestinations[c.HubSection].name
+		brand := ui.Row(u.Key("compact-topbar-drag")).Grow(1).FillHeight().MinWidth(0).Gap(brandGap).AlignItems(ui.Center)
+		if allowDrag {
+			brand.DragWindow()
 		}
-		ink := p.TextPrimary
-		if c.PrivacyMask {
-			title, ink = "已脱敏 · "+title, p.Vermilion
-		}
-		ui.Text(u, title).Grow(1).MinWidth(0).FontSize(14).FontWeight(600).TextColor(ink).SingleLine().Ellipsis("…")
-		if compactIconButton(u, p, "compact-command", "搜索", theme.IconSearch, c.CmdPaletteOpen).Clicked() {
-			c.CmdPaletteOpen, c.CmdPaletteCursor = true, 0
-		}
+		brand.Children(func() {
+			mark := ui.Image(u, assets.AppLogo()).Size(brandSize, brandSize).Fit(ui.Contain).Shrink(0).Role(ui.RoleNone)
+			if showTitle {
+				ui.Text(u, title).Grow(1).MinWidth(0).FontSize(titleSize).FontWeight(600).TextColor(ink).SingleLine().Ellipsis("…")
+			} else {
+				mark.Role(ui.RoleImage).Label(title).Tooltip(title)
+			}
+		})
 		running, _ := c.transferSummary()
-		xfers := compactIconButton(u, p, "compact-transfers", "传输队列", theme.IconTransfer, c.ShowTransfers || running > 0)
+		xfers := button("compact-transfers", "传输队列", theme.IconTransfer, c.ShowTransfers || running > 0, utilityWidth)
 		if xfers.Clicked() {
 			c.ShowTransfers = !c.ShowTransfers
 		}
 		c.renderAnchoredTransferPopover(u, p, xfers)
+		if button("compact-top-settings", "设置", theme.IconSettings, c.SettingsOpen, utilityWidth).Clicked() {
+			c.OpenSettingsFromTopBar()
+		}
+		if button("compact-command", "搜索", theme.IconSearch, c.CmdPaletteOpen, utilityWidth).
+			Radius(7).Border(1, p.BorderSubtle).Tooltip("搜索 (Ctrl+K)").Clicked() {
+			c.CmdPaletteOpen, c.CmdPaletteCursor = true, 0
+		}
+		c.renderTopAccount(u, p, utilityWidth, buttonSize)
 	})
 }
 
@@ -96,7 +187,7 @@ func (c *Controller) renderCompactNavigation(u *ui.Context, p theme.Palette, ope
 			})
 			renderDialogBody(u, "compact-nav-body", 56, func() {
 				ui.Column(u).FillWidth().Padding(10, 12, 12, 12).Gap(4).Children(func() {
-					active := c.ActiveSession()
+					active := c.FocusedSession()
 					for i, screen := range workbenchDestinations {
 						renderBraunTrayNavRow(u, p, fmt.Sprintf("compact-hub-%d", i), screen.icon, screen.name, "", active == nil && c.HubSection == i, func() {
 							c.SwitchActiveTab(0)
@@ -104,16 +195,22 @@ func (c *Controller) renderCompactNavigation(u *ui.Context, p theme.Palette, ope
 							closeNav()
 						})
 					}
-					renderBraunTrayNavRow(u, p, "compact-settings", theme.IconSettings, "设置", "", false, func() { closeNav(); c.OpenSettings() })
-					if c.ActiveTabIdx == 0 && c.HubSection == 0 && (len(c.Connections) > 0 || len(c.Folders) > 0) {
-						c.renderHostGroups(u, p, closeNav)
+					if c.ActiveTabIdx == 0 {
+						switch c.HubSection {
+						case 0:
+							if len(c.Connections) > 0 || len(c.Folders) > 0 {
+								c.renderHostGroups(u, p, closeNav)
+							}
+						case 1:
+							c.renderSidebarKeyGroups(u, p, closeNav)
+						}
 					}
 					ui.Row(u).FillWidth().MarginTop(6).PaddingLeft(8).Children(func() {
 						ui.Text(u, "会话").FontSize(11.5).TextColor(p.TextMuted).FontWeight(600)
 					})
 					for i, tab := range c.Sessions {
 						tabIdx := i + 1
-						name := c.displaySessionName(tab)
+						name := c.displaySessionTabLabel(tab)
 						ui.Row(u.Key("compact-session-" + tab.ID)).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 							ui.Column(u).Grow(1).MinWidth(0).Children(func() {
 								badge := tab.RTTText
@@ -131,14 +228,14 @@ func (c *Controller) renderCompactNavigation(u *ui.Context, p theme.Palette, ope
 										tab.InBroadcast = !tab.InBroadcast
 										return
 									}
-									c.SwitchActiveTab(tabIdx)
+									c.SelectSessionTab(tabIdx)
 									closeNav()
 								})
 							})
-							if closeButton(u, p, "compact-end-"+tab.ID, "关闭会话 "+name, 28).Clicked() {
+							closeButton(u, p, "compact-end-"+tab.ID, "关闭会话 "+name, 28).OnClick(func() {
 								closeNav()
-								c.RequestCloseTab(tabIdx)
-							}
+								c.RequestCloseTab(c.sessionTabIndex(tab))
+							})
 						})
 					}
 					renderBraunTrayNavRow(u, p, "compact-local", theme.IconPlus, "新建本机终端", "", false, func() {
@@ -161,42 +258,59 @@ func (c *Controller) renderCompactSessionHeader(u *ui.Context, p theme.Palette, 
 	ui.Column(u).FillWidth().Shrink(0).Padding(5, 8, 6, 8).Gap(3).
 		BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
 		ui.Row(u).MinHeight(31).FillWidth().Padding(0, 5).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(u, c.displaySessionName(tab)).FontSize(13).FontWeight(600).Shrink(0).TextColor(p.TextPrimary).SingleLine().MaxWidth(140).Ellipsis("…")
-			if tab.RemoteCWD != "" {
-				cwd := vault.RedactDisplay(tab.RemoteCWD, c.PrivacyMask, tab.ConnCfg.Username)
-				ui.Text(u, cwd).Font(theme.ContextMono(u)).FontSize(11.5).Grow(1).MinWidth(0).
-					TextColor(p.TextSecondary).SingleLine().TruncateMiddle()
+			w, _ := u.Size()
+			ui.Text(u, c.displaySessionTabLabel(tab)).FontSize(13).FontWeight(600).TextColor(p.TextPrimary).
+				MinWidth(0).SingleLine().MaxWidth(min(140, w*0.37)).TruncateMiddle()
+			detail := ""
+			if !tab.IsLocal && !inDetachedWin {
+				detail = c.sessionEndpoint(tab)
+			} else {
+				detail = vault.RedactDisplay(tab.RemoteCWD, c.PrivacyMask, tab.ConnCfg.Username)
+			}
+			ui.Text(u, detail).Font(theme.ContextMono(u)).FontSize(11.5).Grow(1).MinWidth(0).
+				TextColor(p.TextSecondary).SingleLine().TruncateMiddle().Tooltip(detail)
+			if tab.RTTText != "" {
+				ui.Text(u, tab.RTTText).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextMuted).SingleLine().Shrink(0)
+			}
+			if !inDetachedWin {
+				c.renderServerInfoButton(u, p, "compact-server-info-"+tab.ID)
 			}
 		})
 		ui.Row(u).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Column(u).Grow(1).MinWidth(0).Children(func() { c.renderSessionModes(u, p, tab) })
-			if c.StageMode == 0 && compactIconButton(u, p, "compact-term-find", "查找终端", theme.IconSearch, c.TermFindOpen).Clicked() {
-				c.TermFindOpen = !c.TermFindOpen
-				if !c.TermFindOpen && tab.PrimaryTerminal() != nil {
-					tab.PrimaryTerminal().EndSearch()
+			if c.StageMode == 0 {
+				find := splitIconButton(u, p, "compact-term-find", "查找终端 (Ctrl+F)", theme.IconSearch).Selected(c.TermFindOpen)
+				if c.TermFindOpen {
+					find.Background(p.RowSelect)
 				}
+				find.OnClick(func() { c.toggleTerminalFind(tab) })
 			}
-			if inDetachedWin && compactIconButton(u, p, "compact-dock-back", "合并回主窗口", theme.IconDockBottom, false).Clicked() {
-				c.DockBackSession(tab)
+			if !inDetachedWin && !narrowWorkspace(u) {
+				c.renderDualSplitToggle(u, p, tab)
 			}
 		})
 	})
 }
 
-func (c *Controller) renderCompactHostRow(u *ui.Context, p theme.Palette, cn core.Connection, idx int, selected, online, dialing bool) {
+func (c *Controller) renderCompactHostRow(u *ui.Context, p theme.Palette, bg ui.Color, cn core.Connection, idx int, selected, focus bool, online int, dialing bool) {
 	name := c.displayConnectionName(cn)
-	card := ui.Row(u.Key("host-compact-"+cn.ID)).FillWidth().MinHeight(58).Gap(4).Padding(3, 5).
-		Radius(9).Background(p.SubSheet).AlignItems(ui.Center)
-	open := ui.Local(card, "host-actions", func() bool { return false })
 	if selected {
-		card.Background(p.AccentSoft)
+		bg = p.RowSelect
 	}
+	card := ui.Row(u.Key("host-compact-"+cn.ID)).FillWidth().MinHeight(58).Gap(4).Padding(3, 5).
+		Radius(9).Background(bg).Border(1, p.BorderSubtle).AlignItems(ui.Center)
+	open := ui.Local(card, "host-actions", func() bool { return false })
 	card.Children(func() {
-		connect := applyPressMicro(ui.ButtonBase(u.Key("compact-connect-"+cn.ID)).Label("连接主机 "+name).
-			Selected(selected).Grow(1).MinWidth(0).MinHeight(compactControlSize).Padding(5, 8).
-			Gap(8).Radius(7).AlignItems(ui.Center))
-		if connect.Pressed() || connect.FocusVisible() {
-			connect.Background(p.Hover)
+		connect := ui.ButtonBase(u.Key("compact-connect-"+cn.ID)).Label("连接主机 "+name).Background(ui.Transparent).
+			AccessSelected(selected).Grow(1).MinWidth(0).MinHeight(compactControlSize).Padding(5, 8).
+			Gap(8).Radius(7).AlignItems(ui.Center).FocusRingColor(p.Accent)
+		switch {
+		case connect.Pressed() || card.Pressed():
+			card.Background(p.RowSelect.Mix(p.Accent, 0.08))
+		case selected:
+			card.Background(p.RowSelect)
+		case card.Hovered() || connect.Hovered() || connect.FocusVisible():
+			card.Background(p.Hover)
 		}
 		connect.Children(func() {
 			ui.Column(u).Grow(1).MinWidth(0).Gap(3).Children(func() {
@@ -210,18 +324,11 @@ func (c *Controller) renderCompactHostRow(u *ui.Context, p theme.Palette, cn cor
 				ui.Text(u, c.maskEndpoint(cn.Username, cn.Host, cn.Port)).Font(theme.ContextMono(u)).FontSize(11.5).
 					TextColor(p.TextSecondary).SingleLine().TruncateMiddle()
 			})
-			state, ink := "连接", p.TextPrimary
-			if dialing {
-				state, ink = "连接中", p.Live
-			} else if online {
-				state, ink = "已连接", p.Live
-			}
-			ui.Text(u, state).Shrink(0).FontSize(11.5).TextColor(ink).SingleLine()
+			renderHostState(u, p, online, dialing)
 		})
-		if connect.Clicked() {
-			c.SelectedConn = idx
-			c.ConnectSSH(cn)
-		}
+		c.handleHostRowInput(u, connect, cn, idx, focus)
+		size := controlSize(u, 34)
+		c.renderHostNewConnectionButton(u, p, cn, idx, name, size, size)
 		menu := ui.MenuBase(u.Key("compact-host-menu-"+cn.ID), open)
 		trigger := applyPressMicro(menu.Trigger.Size(compactControlSize, compactControlSize).Shrink(0).
 			Label("主机操作 " + name).Radius(7).AlignItems(ui.Center).Justify(ui.Center))

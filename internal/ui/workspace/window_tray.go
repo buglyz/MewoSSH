@@ -10,6 +10,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+var detachedPinIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h8l-1 2v4c0 1.8 1.4 3.2 3 4v2H6v-2c1.6-.8 3-2.2 3-4V5zM12 15v6"/></svg>`))
+
 // InitSystemTray registers the native OS notification-area icon and dynamic quick-action menu.
 func (c *Controller) InitSystemTray(trayPNG []byte) {
 	if len(trayPNG) == 0 {
@@ -18,7 +20,7 @@ func (c *Controller) InitSystemTray(trayPNG []byte) {
 	tr, err := mygo.NewTray(mygo.TrayOptions{
 		ID:      "mewossh-tray",
 		Icon:    trayPNG,
-		ToolTip: "MewoSSH V1.0 · 远程工作台",
+		ToolTip: "MewoSSH",
 		Menu:    c.buildTrayMenu(),
 	})
 	if err != nil {
@@ -78,20 +80,20 @@ func (c *Controller) buildTrayMenu() *mygo.Menu {
 
 	items := []*mygo.MenuItem{
 		{
-			Label: "显示 MewoSSH 主工作台",
+			Label: "打开 MewoSSH",
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				c.ShowMainWindow()
 			},
 		},
 		{
-			Label: "新建本机终端标签",
+			Label: "新建本机终端",
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				c.ShowMainWindow()
 				c.OpenLocalShellTab()
 			},
 		},
 		{
-			Label:   "快捷连接服务器",
+			Label:   "连接主机",
 			Submenu: hostItems,
 		},
 		mygo.Separator(),
@@ -100,10 +102,11 @@ func (c *Controller) buildTrayMenu() *mygo.Menu {
 			Disabled: true,
 		},
 		{
-			Label:    "锁定凭据保险箱 (Vault)",
+			Label:    "锁定保险箱",
 			Disabled: c.Vault.IsLocked(),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				c.Vault.Lock()
+				c.syncVaultLocked()
 				c.RefreshTrayMenu()
 			},
 		},
@@ -160,6 +163,7 @@ func (c *Controller) AttachMainWindowGuards(win *mygo.Window) {
 	if win == nil {
 		return
 	}
+	c.applyWindowAppearance(win)
 	win.OnClose(func(e *mygo.CloseEvent) {
 		if c.Quitting {
 			return
@@ -200,12 +204,16 @@ func (c *Controller) PopOutSessionWindow(tab *SessionTab) {
 	if tab == nil || c.Win == nil {
 		return
 	}
-	if tab.DetachedWin != nil && !tab.DetachedWin.IsDestroyed() {
-		tab.DetachedWin.Show()
-		tab.DetachedWin.Focus()
+	if dw := tab.DetachedWin; dw != nil && !dw.IsDestroyed() {
+		dw.Show()
+		dw.Focus()
+		if tab.DetachedPinned {
+			applyNativeWindowTopmost(dw, true)
+		}
 		return
 	}
 
+	tab.DetachedPinned, tab.favoritesOpen = false, false
 	dWin := mygo.NewWindow(mygo.WindowOptions{
 		Title:           "MewoSSH · " + c.displaySessionName(tab),
 		Width:           1120,
@@ -213,36 +221,108 @@ func (c *Controller) PopOutSessionWindow(tab *SessionTab) {
 		MinWidth:        720,
 		MinHeight:       460,
 		TitleBarStyle:   mygo.TitleBarHidden,
+		TitleBarHeight:  WorkspaceTitleBarHeight,
+		Transparent:     true,
+		Vibrancy:        c.ResolvedVibrancy(),
 		BackgroundColor: c.BackgroundColor(),
 		Content: ui.View(func(u *ui.Context) {
 			c.renderDetachedWindowView(u, tab)
 		}),
 	})
 	_ = dWin.SetIcon(assets.AppIconPNG())
+	c.removeFromDualSessionSplit(tab)
 	tab.DetachedWin = dWin
+	if c.indexedSession() == tab {
+		c.FocusMode = false
+	}
 	c.DetachedMap[tab.ID] = dWin
+	c.applyWindowAppearance(dWin)
 
-	// Closing a detached window seamlessly docks the live session back into the main workspace window.
+	dWin.OnClose(func(e *mygo.CloseEvent) {
+		if !tab.closeWithWindow || c.Quitting || tab.DetachedWin != dWin {
+			return
+		}
+		if guard := c.sessionCloseGuard(tab); guard != nil {
+			e.PreventDefault()
+			tab.closeGuard = guard
+			dWin.Invalidate()
+		}
+	})
+	// A newly opened connection belongs to its window. An existing session
+	// moved out of the workbench retains the old dock-back-on-close behavior.
 	dWin.OnClosed(func() {
+		if tab.DetachedWin != dWin {
+			return
+		}
 		tab.DetachedWin = nil
+		tab.DetachedPinned, tab.favoritesOpen = false, false
+		tab.closeGuard = nil
 		delete(c.DetachedMap, tab.ID)
-		c.PostUI(func() {
+		select {
+		case <-c.closed:
+			return
+		default:
+		}
+		if tab.closeWithWindow {
+			c.CloseTabForce(c.sessionTabIndex(tab))
+		} else {
 			c.ActionBanner = "独立窗口已合并回主工作台：" + tab.Title
-		})
+		}
+		c.Win.Invalidate()
 	})
 }
 
+func (c *Controller) SetDetachedWindowPinned(tab *SessionTab, pinned bool) {
+	if tab == nil || tab.DetachedPinned == pinned {
+		return
+	}
+	tab.DetachedPinned = pinned
+	message := "已取消独立窗口置顶"
+	if pinned {
+		message = "已开启独立窗口置顶"
+	}
+	if dw := tab.DetachedWin; dw != nil && !dw.IsDestroyed() {
+		if !applyNativeWindowTopmost(dw, pinned) {
+			tab.DetachedPinned = !pinned
+			if pinned {
+				c.PushToast(ToastError, "独立窗口置顶未生效")
+			} else {
+				c.PushToast(ToastError, "未能取消独立窗口置顶")
+			}
+			dw.Invalidate()
+			return
+		}
+		dw.Invalidate()
+	}
+	c.PushToast(ToastSuccess, message)
+}
+
 func (c *Controller) DockBackSession(tab *SessionTab) {
+	c.dockBackSession(tab, true)
+}
+
+func (c *Controller) dockBackSession(tab *SessionTab, selectInMain bool) {
 	if tab == nil {
 		return
 	}
 	dw := tab.DetachedWin
 	tab.DetachedWin = nil
+	tab.DetachedPinned, tab.favoritesOpen = false, false
+	tab.closeGuard = nil
+	tab.closeWithWindow = false
 	delete(c.DetachedMap, tab.ID)
 	if dw != nil && !dw.IsDestroyed() {
 		dw.Close()
 	}
+	if selectInMain {
+		if idx := c.sessionTabIndex(tab); idx != 0 {
+			c.SwitchActiveTab(idx)
+		}
+	}
 	c.ShowMainWindow()
+	if c.Win != nil && !c.Win.IsDestroyed() {
+		c.Win.Invalidate()
+	}
 }
 
 func tabUsesMainWindow(tab *SessionTab) bool {
@@ -250,10 +330,15 @@ func tabUsesMainWindow(tab *SessionTab) bool {
 }
 
 func (c *Controller) renderDetachedWindowView(u *ui.Context, tab *SessionTab) {
-	p := theme.ApplyWorkspace(u, c.Prefs.Dark, c.Prefs.ColorScheme, c.Prefs.Font)
+	base := theme.ApplyPaletteWithFontFamily(u, c.workspacePalette(c.isDark()), c.uiFontFamily())
 	if c.Prefs.UIZoom >= 0.8 && c.Prefs.UIZoom <= 1.5 {
 		u.SetZoom(c.Prefs.UIZoom)
 	}
+	u.OnShortcut(ui.Ctrl, ui.KeyJ, func() {
+		if !u.ShortcutRepeated() {
+			c.toggleSnippetsModal(tab)
+		}
+	})
 	u.OnShortcut(ui.Ctrl, ui.KeyComma, func() {
 		c.ShowMainWindow()
 		c.OpenSettings()
@@ -261,26 +346,108 @@ func (c *Controller) renderDetachedWindowView(u *ui.Context, tab *SessionTab) {
 			c.Win.Invalidate()
 		}
 	})
+	u.OnShortcut(ui.Ctrl, ui.KeyF, func() {
+		if c.StageMode == 0 || !narrowWorkspace(u) && c.StageMode == 1 {
+			c.toggleTerminalFind(tab)
+		}
+	})
+	u.OnShortcut(ui.Ctrl|ui.Shift, ui.KeyD, func() { c.SplitSessionPane(tab, SplitHorizontal) })
+	u.OnShortcut(ui.Ctrl|ui.Shift, ui.KeyE, func() { c.SplitSessionPane(tab, SplitVertical) })
 	bar := u.TitleBar()
-	topPad := max(bar.Height, float32(10))
+	backdrop := c.applyWindowBackdrop(u, tab, true)
+	p := base.WithSurfaceOpacity(backdrop.cfg.ChassisOpacity, backdrop.cfg.IslandOpacity, backdrop.active())
+	allowDrag := !c.hasBlockingOverlay(tab)
+	if !c.showsSessionCommandCapsule(u, tab, true) || c.StageMode == 2 {
+		tab.favoritesOpen = false
+	}
 
-	ui.Column(u).Fill().Background(p.Chassis).Padding(topPad, 10, 10, 10).Children(func() {
-		island := ui.Column(u).Fill().Radius(theme.RadiusSurface).Clip().Background(p.Island).Border(1, p.BorderIsland)
-		island.Children(func() {
-			c.renderSessionIsland(u, p, tab, true)
+	ui.Column(u.Key("detached-root")).Fill().Background(backdrop.rootColor(base, p)).Children(func() {
+		backdrop.renderWallpaper(u, p)
+		titlebar := ui.Row(u.Key("det-titlebar")).Height(workspaceTopBarHeight(bar, 38)).FillWidth().Shrink(0).
+			Padding(0, bar.Right+10, 0, bar.Left+12).Gap(9).AlignItems(ui.Center)
+		if allowDrag {
+			titlebar.DragWindow()
+		}
+		titlebar.Children(func() {
+			renderSessionStatusDot(u, p, tab.State)
+			name, endpoint := c.displaySessionTabLabel(tab), c.sessionEndpoint(tab)
+			ui.Text(u, name).FontSize(13).FontWeight(600).TextColor(p.TextPrimary).MaxWidth(180).
+				MinWidth(0).SingleLine().TruncateMiddle().Tooltip(name)
+			if !tab.IsLocal {
+				ui.Text(u, endpoint).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextSecondary).MaxWidth(260).
+					MinWidth(0).SingleLine().TruncateMiddle().Tooltip(endpoint)
+			}
+			if tab.RTTText != "" {
+				ui.Text(u, tab.RTTText).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
+			}
+			dragFill := ui.Spacer(u.Key("det-titlebar-drag")).FillHeight()
+			if allowDrag {
+				dragFill.DragWindow()
+			}
+
+			label, ink, border := "窗口置顶", p.TextSecondary, p.BorderSubtle
+			if tab.DetachedPinned {
+				label, ink, border = "取消置顶", p.Accent, p.Accent
+			}
+			pin := applyPressMicro(ui.ButtonBase(u.Key("det-pin-"+tab.ID)).Height(28).MinWidth(28).Padding(0, 7).
+				Gap(5).Shrink(0).Radius(7).Border(1, border).Center().
+				Label(label).Tooltip(label).Selected(tab.DetachedPinned))
+			if tab.DetachedPinned {
+				pin.Background(p.AccentSoft)
+			} else if pin.Hovered() || pin.FocusVisible() {
+				pin.Background(p.Hover)
+			}
+			pin.Children(func() {
+				ui.Icon(u, detachedPinIcon).FontSize(13).TextColor(ink)
+				if tab.DetachedPinned {
+					ui.Text(u, "已置顶").FontSize(11).TextColor(ink).SingleLine()
+				}
+			})
+			if pin.Clicked() {
+				c.SetDetachedWindowPinned(tab, !tab.DetachedPinned)
+			}
+			dock := applyPressMicro(ui.ButtonBase(u.Key("det-dock-back-"+tab.ID)).Height(28).Padding(0, 9).
+				Shrink(0).Radius(7).Border(1, p.BorderSubtle).Center().Label("合并回主窗口"))
+			if dock.Hovered() || dock.FocusVisible() {
+				dock.Background(p.Hover)
+			}
+			dock.Children(func() { ui.Text(u, "合并回主窗口").FontSize(11.5).TextColor(p.TextSecondary).SingleLine() })
+			if dock.Clicked() {
+				c.DockBackSession(tab)
+			}
 		})
-		renderToastOverlay(u, p, c.Toasts, c.DismissToast)
+		ui.Column(u).Grow(1).FillWidth().MinHeight(0).Padding(0, 10, 10, 10).Children(func() {
+			backdrop.island(u, p, c.sessionStageShowsTerminal(tab, narrowWorkspace(u))).Children(func() {
+				c.renderSessionIsland(u, p, tab, backdrop, true, true)
+			})
+		})
+		toastBottom := float32(20)
+		if c.showsSessionCommandCapsule(u, tab, true) {
+			toastBottom = c.commandToastInset(u, true)
+		}
+		renderToastOverlayAt(u, base, c.Toasts, toastBottom, c.DismissToast)
+		c.renderSnippetsDialog(u, base, tab)
+		if dlg := c.PendingHostKey; dlg != nil && dlg.Tab == tab {
+			c.renderPendingHostKeyModal(u, base)
+		}
+		if dlg := c.PendingAuth; dlg != nil && dlg.Tab == tab {
+			c.renderPendingAuthModal(u, base)
+		}
+		if tab.closeGuard != nil {
+			renderCloseGuardModal(u, base, &tab.closeGuard)
+		}
 		if dlg := c.PendingConflict; dlg != nil && dlg.Tab == tab {
-			c.renderConflictModal(u, p)
+			c.renderConflictModal(u, base)
 		}
 		if dlg := c.PendingPaste; dlg != nil && dlg.Tab == tab {
-			c.renderMultilinePasteModal(u, p)
+			c.renderMultilinePasteModal(u, base)
 		}
 		if dlg := c.SFTPPromptModal; dlg != nil && dlg.Open && dlg.Tab == tab {
-			c.renderSFTPPromptModal(u, p)
+			c.renderSFTPPromptModal(u, base)
 		}
 		if c.ChmodModal.Open && c.ChmodModal.Tab == tab {
-			c.renderChmodModal(u, p)
+			c.renderChmodModal(u, base)
 		}
+		c.ThemeWipe.Render(u, base)
 	})
 }

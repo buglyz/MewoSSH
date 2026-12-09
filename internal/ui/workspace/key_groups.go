@@ -149,10 +149,50 @@ func (c *Controller) selectManagedKey(id string) {
 	}
 }
 
+func (c *Controller) renderSidebarKeyGroups(u *ui.Context, p theme.Palette, done func()) {
+	if c.Vault.IsLocked() {
+		return
+	}
+	counts := make(map[string]int, len(c.SSHKeyGroups)+1)
+	for _, key := range c.SSHKeys {
+		counts[key.GroupID]++
+	}
+	counts[allKeyGroups] = len(c.SSHKeys)
+
+	ui.Column(u.Key("sidebar-key-groups")).FillWidth().Gap(2).Transition(theme.TransCollapseVertical()).Children(func() {
+		ui.Row(u).Padding(0, 8, 4, 8).AlignItems(ui.Center).Children(func() {
+			ui.Text(u, "密钥分组").FontSize(11).FontWeight(500).TextColor(p.TextMuted).Grow(1)
+			add := applyPressMicro(ui.ButtonBase(u.Key("sidebar-key-group-add")).
+				MinWidth(controlSize(u, 20)).MinHeight(controlSize(u, 20)).
+				Padding(2, 4).Radius(4).Label("新建密钥分组").Tooltip("新建密钥分组"))
+			if add.Pressed() || add.Hovered() || add.FocusVisible() {
+				add.Background(p.Hover)
+			}
+			add.Children(func() { ui.Icon(u, theme.IconFolderPlus).FontSize(12).TextColor(p.TextSecondary) })
+			if add.Clicked() {
+				c.KeysSubTab = 0
+				c.KeyGroupEdit = keyGroupDraft{Open: true}
+				done()
+			}
+		})
+		for _, group := range c.keyGroupChoices(true) {
+			icon := theme.IconFolder
+			if group.id == allKeyGroups || group.id == "" {
+				icon = nil
+			}
+			active := c.KeysSubTab == 0 && c.KeyGroupView == group.id
+			renderBraunTrayNavRow(u, p, "key-nav-"+group.id, icon, group.label, fmt.Sprintf("%d", counts[group.id]), active, func() {
+				c.KeysSubTab, c.KeyGroupView = 0, group.id
+				done()
+			})
+		}
+	})
+}
+
 func (c *Controller) renderKeyGroupBar(u *ui.Context, p theme.Palette) {
-	ui.Row(u).Gap(8).AlignItems(ui.End).FillWidth().Children(func() {
-		ui.Column(u).Width(235).Children(func() {
-			renderAssetSelect(u, p, "key-groups-filter", "密钥分组", "全部分组", &c.KeyGroupView, c.keyGroupChoices(true), false)
+	ui.Row(u).Gap(8).AlignItems(ui.End).FillWidth().Wrap().Children(func() {
+		ui.Column(u).Width(235).MinWidth(0).Children(func() {
+			renderAssetSelect(u, p, "key-groups-filter", "筛选分组", "全部分组", &c.KeyGroupView, c.keyGroupChoices(true), false)
 		})
 		if assetAction(u, p, "key-group-create", "新建分组", false, false, false).Clicked() {
 			c.KeyGroupEdit = keyGroupDraft{Open: true}

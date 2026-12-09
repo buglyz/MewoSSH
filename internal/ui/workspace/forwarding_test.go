@@ -8,8 +8,10 @@ import (
 
 	"mewossh/assets"
 	"mewossh/internal/core"
+	"mewossh/internal/ui/theme"
 
 	"github.com/egoist/mygo/ui"
+	gossh "golang.org/x/crypto/ssh"
 )
 
 func TestForwardDraftPortsAndEndpoints(t *testing.T) {
@@ -39,6 +41,75 @@ func TestForwardDraftPortsAndEndpoints(t *testing.T) {
 	}
 }
 
+func TestForwardingPresetsHostValidationListenAddressAndDelete(t *testing.T) {
+	c, queue := newPhase1TestController(t)
+	host, err := c.Store.SaveConnection(t.Context(), core.Connection{Name: "测试主机", Host: "host.example.test", Port: 22, AuthType: core.AuthAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.ReloadAllFromDB(t.Context())
+	c.TunnelModal = newTunnelDraft(core.PortForwardRule{})
+	tester := newTaskDialogTester(460, 760, func(u *ui.Context, p theme.Palette) {
+		ui.Column(u).Fill().Children(func() {
+			for _, rule := range c.ForwardRules {
+				c.renderForwardRow(u, p, rule)
+			}
+			if c.TunnelModal.Open {
+				c.renderNewTunnelModal(u, p)
+			}
+		})
+	})
+	for _, want := range []struct {
+		chip, port, target string
+		kind               int
+	}{
+		{"PostgreSQL :5432", "5432", "5432", 0}, {"MySQL :3306", "3306", "3306", 0},
+		{"Redis :6379", "6379", "6379", 0}, {"Web :8080", "8080", "8080", 0}, {"SOCKS5 :1080", "1080", "", 1},
+	} {
+		clickTaskDialogControl(t, tester, want.chip)
+		if d := c.TunnelModal; d.BindAddr != "127.0.0.1" || d.BindPort != want.port || d.TargetPort != want.target || d.KindIdx != want.kind {
+			t.Fatalf("preset %s produced %+v", want.chip, d)
+		}
+	}
+	clickTaskDialogControl(t, tester, "保存")
+	requireTaskDialogTexts(t, tester, "请选择 SSH 主机")
+	clickTaskDialogControl(t, tester, "选择 SSH 主机")
+	clickTaskDialogControl(t, tester, "测试主机 · host.example.test")
+	if c.TunnelModal.ConnectionID != host.ID || c.TunnelModal.KindIdx != 1 {
+		t.Fatalf("host choice did not preserve the preset: %+v", c.TunnelModal)
+	}
+	c.TunnelModal.BindPort = "0"
+	clickTaskDialogControl(t, tester, "保存")
+	awaitPhase1UI(t, queue, func() bool { return !c.TunnelModal.Busy })
+	if c.TunnelModal.Open || len(c.ForwardRules) != 1 || c.ForwardRules[0].ConnectionID != host.ID || c.ForwardRules[0].Kind != "D" {
+		t.Fatalf("saved tunnel missing: %+v", c.ForwardRules)
+	}
+	rule := c.ForwardRules[0]
+	// Only the loopback listener is under test; no traffic is sent to SSH.
+	if err := c.Tunnels.Start(rule, &gossh.Client{}); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	bound := c.Tunnels.Stats(rule.ID).BoundAddr
+	clickTaskDialogControl(t, tester, "复制监听地址")
+	if bound == "" || tester.Clipboard() != bound || !strings.HasPrefix(bound, "127.0.0.1:") {
+		t.Fatalf("clipboard did not get the actual assigned address: %q / %q", tester.Clipboard(), bound)
+	}
+	c.Tunnels.Stop(rule.ID)
+	tester.Frame()
+	clickTaskDialogControl(t, tester, "删除")
+	clickTaskDialogControl(t, tester, "取消")
+	if len(c.ForwardRules) != 1 {
+		t.Fatal("cancel removed the rule")
+	}
+	clickTaskDialogControl(t, tester, "删除")
+	clickTaskDialogControl(t, tester, "删除规则")
+	awaitPhase1UI(t, queue, func() bool { return !c.TunnelModal.Busy })
+	if rules, err := c.Store.ListPortForwards(t.Context()); err != nil || len(rules) != 0 || len(c.ForwardRules) != 0 {
+		t.Fatalf("delete did not persist: %+v (%v)", rules, err)
+	}
+}
+
 func TestKeyGroupAndForwardControlsUseStableSelections(t *testing.T) {
 	ctx := context.Background()
 	c, err := NewController(ctx, t.TempDir())
@@ -65,7 +136,7 @@ func TestKeyGroupAndForwardControlsUseStableSelections(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.ReloadAllFromDB(ctx)
-	c.SetAppearance(true, true)
+	c.SetPrivacyMask(true)
 	assets.RegisterFonts()
 	tester := ui.NewTester(c.View, 1150, 800)
 	frame := func() {
@@ -107,7 +178,7 @@ func TestKeyGroupAndForwardControlsUseStableSelections(t *testing.T) {
 	tester.SetSize(860, 540)
 	frame()
 	port, okPort := tester.Find(":19122")
-	status, okStatus := tester.Find("连接 ↵")
+	status, okStatus := tester.Find("待连接")
 	if !okPort || !okStatus || port.X+port.W > status.X {
 		t.Fatalf("the forwarding port is clipped at the minimum window size: %+v, %+v", port, status)
 	}
@@ -117,8 +188,16 @@ func TestKeyGroupAndForwardControlsUseStableSelections(t *testing.T) {
 	if !tester.HasText("边缘集群密钥") || !tester.HasText("全部分组") {
 		t.Fatal("grouped key or filter missing")
 	}
-	click("全部分组")
-	click("生产密钥")
+	filter, ok := tester.Find("筛选分组")
+	if !ok {
+		t.Fatal("missing key group filter")
+	}
+	tester.ClickAt(filter.X+12, filter.Y+filter.H+16)
+	frame()
+	tester.Key(0, ui.KeyDown)
+	tester.Key(0, ui.KeyDown)
+	tester.Key(0, ui.KeyEnter)
+	frame()
 	if c.KeyGroupView != group.ID || !tester.HasText("重命名") || !tester.HasText("删除分组") {
 		t.Fatalf("group picker failed: selected %q", c.KeyGroupView)
 	}

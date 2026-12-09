@@ -3,22 +3,30 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"mewossh/assets"
+	"mewossh/internal/audit"
 	"mewossh/internal/core"
 	"mewossh/internal/monitor"
 	mewosftp "mewossh/internal/sftp"
 	mewossh "mewossh/internal/ssh"
 	"mewossh/internal/storage"
+	mewosync "mewossh/internal/sync"
 	"mewossh/internal/tunnel"
 	"mewossh/internal/ui/theme"
 	"mewossh/internal/vault"
@@ -72,6 +80,11 @@ type SessionTab struct {
 	InBroadcast     bool
 	CancelDial      context.CancelFunc
 	TabMenuOpen     bool
+	dialContext     context.Context
+	closeWithWindow bool
+	closeGuard      *PendingCloseGuardDialog
+	restorePanes    int
+	wallpaper       wallpaperSlot
 
 	DialRes      *mewossh.DialResult
 	PTY          *mewossh.PTYConn
@@ -104,6 +117,8 @@ type SessionTab struct {
 	metricRefresh    chan struct{}
 	RefreshingVitals bool
 	DetachedWin      *mygo.Window
+	DetachedPinned   bool
+	favoritesOpen    bool
 	StopBgCh         chan struct{}
 }
 
@@ -111,6 +126,7 @@ type PendingHostKeyDialog struct {
 	Prompt     mewossh.HostKeyPrompt
 	RiskAck    bool
 	DecisionCh chan mewossh.HostKeyDecision
+	Tab        *SessionTab
 }
 
 type PendingAuthDialog struct {
@@ -121,6 +137,7 @@ type PendingAuthDialog struct {
 	InputValue  string
 	SaveToVault bool
 	ReplyCh     chan authReply
+	Tab         *SessionTab
 }
 
 type authReply struct {
@@ -262,41 +279,108 @@ type ChmodModalState struct {
 }
 
 type AppPreferences struct {
-	Dark                  bool              `json:"dark"`
-	ColorScheme           theme.ColorScheme `json:"color_scheme"`
-	Font                  theme.FontChoice  `json:"font"`
-	PrivacyMask           bool              `json:"privacy_mask"`
-	TermDarkScheme        string            `json:"term_dark_scheme"`
-	TermLightScheme       string            `json:"term_light_scheme"`
-	TermFontSize          float32           `json:"term_font_size"`
-	TermMinContrast       float32           `json:"term_min_contrast"`
-	LocalDefaultDir       string            `json:"local_default_dir"`
-	UIZoom                float32           `json:"ui_zoom"`
-	ClipboardClearSec     int               `json:"clipboard_clear_sec"`
-	MinimizeToTray        bool              `json:"minimize_to_tray"`
-	ConfirmMultilinePaste bool              `json:"confirm_multiline_paste"`
-	RestoreWorkspace      bool              `json:"restore_workspace"`
+	Dark                  bool                    `json:"dark"`
+	FollowSystemTheme     bool                    `json:"follow_system_theme,omitempty"`
+	ColorScheme           theme.ColorScheme       `json:"color_scheme"`
+	AccentColor           ui.Color                `json:"accent_color,omitzero"`
+	Font                  theme.FontChoice        `json:"font"`
+	CustomFonts           theme.CustomFontsConfig `json:"custom_fonts,omitzero"`
+	PrivacyMask           bool                    `json:"privacy_mask"`
+	TermDarkScheme        string                  `json:"term_dark_scheme"`
+	TermLightScheme       string                  `json:"term_light_scheme"`
+	TermFontSize          float32                 `json:"term_font_size"`
+	TermMinContrast       float32                 `json:"term_min_contrast"`
+	TermCursorStyle       string                  `json:"term_cursor_style,omitempty"`
+	TermCursorBlink       bool                    `json:"term_cursor_blink,omitempty"`
+	SSHKeepAliveSec       int                     `json:"ssh_keep_alive_sec,omitempty"`
+	SFTPConflictPolicy    string                  `json:"sftp_conflict_policy,omitempty"`
+	LocalDefaultDir       string                  `json:"local_default_dir"`
+	UIZoom                float32                 `json:"ui_zoom"`
+	PinnedNavBar          bool                    `json:"pinned_nav_bar,omitempty"`       // 常驻导航栏
+	PinnedNavBarStyle     string                  `json:"pinned_nav_bar_style,omitempty"` // "full" (展开侧栏) | "rail" (精简图标栏)
+	ClipboardClearSec     int                     `json:"clipboard_clear_sec"`
+	MinimizeToTray        bool                    `json:"minimize_to_tray"`
+	ConfirmMultilinePaste bool                    `json:"confirm_multiline_paste"`
+	KeepAwakeOnTransfer   bool                    `json:"keep_awake_on_transfer"`
+	RestoreTabsOnLaunch   bool                    `json:"restore_tabs_on_launch"`
+	// Backdrop is a read-only snapshot; replace it through SetBackdropConfig.
+	Backdrop *theme.BackdropConfig `json:"backdrop"`
+}
+
+var defaultBackdropConfig = theme.DefaultBackdropConfig()
+
+func (p *AppPreferences) UnmarshalJSON(data []byte) error {
+	type plain AppPreferences
+	next := plain(*p)
+	// Decode a fresh object so JSON never edits a published snapshot in place.
+	next.Backdrop = nil
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	if next.Backdrop == nil {
+		next.Backdrop = &defaultBackdropConfig
+	} else {
+		next.Backdrop = preferenceBackdrop(*next.Backdrop)
+	}
+	*p = AppPreferences(next)
+	return nil
+}
+
+func preferenceBackdrop(cfg theme.BackdropConfig) *theme.BackdropConfig {
+	cfg = cfg.Normalized()
+	// Keep the default comparable across profiles, including legacy
+	// preferences that never stored a backdrop. All edits copy before saving.
+	if reflect.DeepEqual(cfg, defaultBackdropConfig) {
+		return &defaultBackdropConfig
+	}
+	cfg.HostWallpapers = maps.Clone(cfg.HostWallpapers)
+	cfg.HostBannerColors = maps.Clone(cfg.HostBannerColors)
+	return &cfg
+}
+
+type workbenchLayout struct {
+	ShowWing      bool `json:"show_wing"`
+	SftpRightSide bool `json:"sftp_right_side"`
 }
 
 type Controller struct {
-	Win         *mygo.Window
-	postUITest  func(func()) // serial frame dispatcher for a windowless UI tester
-	sshPrompt   chan struct{}
-	Tray        *mygo.Tray
-	Quitting    bool
-	DataDir     string
-	Store       *storage.Store
-	Vault       *vault.EnvelopeVault
-	VaultCfg    vault.Meta
-	Verifier    *mewossh.HostKeyVerifier
-	Tunnels     *tunnel.Manager
-	DetachedMap map[string]*mygo.Window
+	Win                 *mygo.Window
+	postUITest          func(func()) // serial frame dispatcher for a windowless UI tester
+	systemDark          bool
+	reduceTransparency  bool
+	sshPrompt           chan struct{}
+	Tray                *mygo.Tray
+	Quitting            bool
+	DataDir             string
+	Store               *storage.Store
+	Vault               *vault.EnvelopeVault
+	VaultCfg            vault.Meta
+	Verifier            *mewossh.HostKeyVerifier
+	Tunnels             *tunnel.Manager
+	KeepAwake           *mewosftp.KeepAwakeGuard
+	Wallpapers          *theme.WallpaperManager
+	CustomFonts         *theme.CustomFontManager
+	resolvedCustomFonts theme.ResolvedCustomFonts
+	customFontBusy      map[theme.FontSlot]bool
+	DetachedMap         map[string]*mygo.Window
+	wallpaper           wallpaperSlot
+	wallpaperPreview    wallpaperSlot
+	wallpaperImporting  bool
+	terminalThemes      map[string]*terminal.Theme
+	appearance          [2]workspaceAppearance // indexed by light/dark; only accessed on the UI thread
 
 	// UI Navigation, Motion & Feedback State
 	Prefs               AppPreferences
+	Splash              SplashState
+	ThemeWipe           ThemeWipeState
 	PrivacyMask         bool
 	ShowWing            bool
-	ActiveTabIdx        int // 0: 工作台 (Hub), 1..N: Sessions[idx-1]
+	FocusMode           bool
+	ActiveTabIdx        int // 0: 工作台 (Hub), 1..N: Sessions[idx-1]; owns the left split slot
+	SplitSessionMode    bool
+	SplitRightSessionID string
+	SplitFocusRight     bool
+	DualSessionSplitPct float32
 	TabSlideDir         float32
 	HubSection          int // 0: 主机, 1: 密钥与凭据, 2: 端口转发, 3: 设置
 	PageSlideDir        float32
@@ -333,23 +417,25 @@ type Controller struct {
 	BottomDockHeight float32
 
 	// Domain Data Cache
-	Folders      []core.Folder
-	Connections  []core.Connection
-	ConnMenus    []bool
-	SelectedConn int
-	SSHKeys      []core.SSHKeyRecord
-	SSHKeyGroups []core.SSHKeyGroup
-	KeyGroupView string
-	KeyGroupEdit keyGroupDraft
-	KeyGroupMove keyGroupMove
-	KeyRefCounts map[string][]string
-	SelectedKey  int
-	KeysSubTab   int
-	KnownHosts   []core.KnownHostRecord
-	ForwardRules []core.PortForwardRule
-	Proxies      []core.ProxyConfig
-	TunnelsSub   int // 0: 转发规则, 1: 出站代理
-	Sessions     []*SessionTab
+	Folders       []core.Folder
+	Connections   []core.Connection
+	hostDirectory hostDirectoryCache
+	ConnMenus     []bool
+	SelectedConn  int
+	SSHKeys       []core.SSHKeyRecord
+	SSHKeyGroups  []core.SSHKeyGroup
+	KeyGroupView  string
+	KeyGroupEdit  keyGroupDraft
+	KeyGroupMove  keyGroupMove
+	KeyRefCounts  map[string][]string
+	SelectedKey   int
+	KeysSubTab    int
+	KnownHosts    []core.KnownHostRecord
+	ForwardRules  []core.PortForwardRule
+	Proxies       []core.ProxyConfig
+	Snippets      []core.Snippet
+	TunnelsSub    int // 0: 转发规则, 1: 出站代理
+	Sessions      []*SessionTab
 
 	// Transfers Queue & Active Cancel/Pause Handles
 	TransfersMu          sync.Mutex
@@ -358,19 +444,29 @@ type Controller struct {
 	transferProgressDraw time.Time // guarded by TransfersMu
 
 	// Interactive Inputs & Command History
-	SearchQuery    string
-	SettingsOpen   bool
-	SettingsPage   int
-	SettingsQuery  string
-	prefsWrites    chan AppPreferences
-	prefsDone      chan struct{}
-	CommandInput   string
-	CommandHistory []string
-	CommandHistIdx int
-	ActionBanner   string
-	TermFindOpen   bool
-	TermFindQuery  string
-	TermFindStatus terminal.SearchStatus
+	SearchQuery            string
+	SettingsOpen           bool
+	settingsOpenFromTopBar bool
+	SettingsPage           int
+	SettingsQuery          string
+	BackdropPreview        bool
+	settingsUpdate         updateCheckResult
+	settingsSavedAt        time.Time
+	prefsWrites            chan AppPreferences
+	prefsDone              chan struct{}
+	snapshotWrites         chan core.WorkspaceSnapshot
+	layoutWrites           chan workbenchLayout
+	snapshotTouched        bool
+	shutdownLayout         workbenchLayout
+	SkipWorkspaceSnapshots bool // Smoke captures use disposable workspace state.
+	CommandInput           string
+	favoritesOpen          bool
+	CommandHistory         []string
+	CommandHistIdx         int
+	ActionBanner           string
+	TermFindOpen           bool
+	TermFindQuery          string
+	TermFindStatus         terminal.SearchStatus
 
 	VaultPassInput    string
 	VaultNewPassInput string
@@ -392,6 +488,34 @@ type Controller struct {
 	ImportModalOpen  bool
 	ImportSourcePath string
 	ImportList       []ImportCandidate
+	MultiImport      MultiImportModalState
+	SnippetDrawer    SnippetDrawerState
+	snippetOwner     *SessionTab // nil means the main window
+
+	MCPSettings    MCPSettingsState
+	AuditLog       *audit.Logger
+	mcpWrites      sync.WaitGroup // Accepted MCP settings and audit writes finish before closing the store.
+	auditRequest   uint64
+	mcpClientReq   uint64
+	mcpTestReq     uint64
+	mcpPageVisible bool
+
+	SyncSettings        SyncSettingsState
+	SyncConflict        SyncConflictModalState
+	syncCfg             mewosync.SyncConfig
+	syncEngine          *mewosync.Engine
+	syncRemote          mewosync.RemoteProvider
+	syncBinding         SyncBackendChoice
+	syncContext         context.Context
+	syncCancel          context.CancelFunc
+	syncJobCancel       context.CancelFunc
+	syncWorkers         sync.WaitGroup
+	syncSSECancel       context.CancelFunc
+	syncSSEDone         <-chan struct{}
+	syncAutoQueued      bool
+	syncInventoryQueued bool
+	syncRefreshNeeded   bool
+	pendingPKCE         syncPKCE
 
 	KeyModal        KeyModalState
 	TunnelModal     TunnelDraft
@@ -425,47 +549,62 @@ func NewController(ctx context.Context, dataDir string) (*Controller, error) {
 	}
 
 	c := &Controller{
-		DataDir: dataDir,
-		Store:   st,
-		Vault:   vault.New(),
-		Tunnels: tunnel.NewManager(),
+		DataDir:     dataDir,
+		Store:       st,
+		Vault:       vault.New(),
+		Tunnels:     tunnel.NewManager(),
+		KeepAwake:   mewosftp.NewKeepAwakeGuard(),
+		Wallpapers:  theme.NewWallpaperManager(dataDir),
+		CustomFonts: theme.NewCustomFontManager(dataDir),
+		AuditLog:    audit.NewLogger(filepath.Join(dataDir, audit.FileName)),
 		Prefs: AppPreferences{
 			Dark:                  true,
 			Font:                  theme.FontHarmony,
 			TermDarkScheme:        "workspace",
 			TermLightScheme:       "workspace",
-			TermFontSize:          12.5,
+			TermFontSize:          defaultTerminalFontSize,
 			TermMinContrast:       4.8,
 			LocalDefaultDir:       defaultLocalDir,
 			UIZoom:                1.0,
 			ClipboardClearSec:     30,
 			MinimizeToTray:        true,
 			ConfirmMultilinePaste: true,
-			RestoreWorkspace:      true,
+			KeepAwakeOnTransfer:   true,
+			Backdrop:              &defaultBackdropConfig,
 		},
-		ShowWing:          true,
-		ActiveTabIdx:      0,
-		HomeFilter:        "全部主机",
-		StageMode:         1,
-		DualPaneSFTP:      true,
-		RightSplitWidth:   476,
-		BottomDockHeight:  248,
-		CollapsedFolders:  make(map[string]bool),
-		ConnectingTunnels: make(map[string]bool),
-		DetachedMap:       make(map[string]*mygo.Window),
-		KeyRefCounts:      make(map[string][]string),
-		transferCtrl:      make(map[string]*transferControl),
-		CommandHistIdx:    -1,
-		KeyModal:          KeyModalState{Name: "mewossh-ed25519"},
-		KeyGroupView:      allKeyGroups,
-		standaloneConns:   make(map[string]*mewossh.DialResult),
-		closed:            make(chan struct{}),
-		sshPrompt:         make(chan struct{}, 1),
-		prefsWrites:       make(chan AppPreferences, 1),
-		prefsDone:         make(chan struct{}),
+		ShowWing:            true,
+		DualSessionSplitPct: 50,
+		ActiveTabIdx:        0,
+		HomeFilter:          "全部主机",
+		SelectedConn:        -1,
+		SelectedKey:         -1,
+		StageMode:           1,
+		DualPaneSFTP:        true,
+		RightSplitWidth:     476,
+		BottomDockHeight:    248,
+		CollapsedFolders:    make(map[string]bool),
+		ConnectingTunnels:   make(map[string]bool),
+		DetachedMap:         make(map[string]*mygo.Window),
+		KeyRefCounts:        make(map[string][]string),
+		transferCtrl:        make(map[string]*transferControl),
+		CommandHistIdx:      -1,
+		KeyModal:            KeyModalState{Name: "mewossh-ed25519"},
+		KeyGroupView:        allKeyGroups,
+		standaloneConns:     make(map[string]*mewossh.DialResult),
+		closed:              make(chan struct{}),
+		sshPrompt:           make(chan struct{}, 1),
+		prefsWrites:         make(chan AppPreferences, 1),
+		prefsDone:           make(chan struct{}),
+		snapshotWrites:      make(chan core.WorkspaceSnapshot, 1),
+		layoutWrites:        make(chan workbenchLayout, 1),
 	}
 
 	_, _ = st.GetPreference(ctx, "ui_prefs", &c.Prefs)
+	// Resolve saved fonts before the native event loop or any terminal starts.
+	if c.Prefs.CustomFonts.HasAny() {
+		c.resolvedCustomFonts = c.CustomFonts.EnsureAll(c.Prefs.CustomFonts)
+	}
+	c.loadWorkbenchLayout(ctx)
 	if c.Prefs.ColorScheme == "" {
 		c.Prefs.ColorScheme = theme.SchemeJade
 		// Older builds already paired the default Ghostty themes with
@@ -477,10 +616,16 @@ func NewController(ctx context.Context, dataDir string) (*Controller, error) {
 			c.Prefs.TermLightScheme = "workspace"
 		}
 	}
-	c.PrivacyMask = c.Prefs.PrivacyMask
-	if c.Prefs.TermFontSize < 10 {
-		c.Prefs.TermFontSize = 12.5
+	switch c.Prefs.ColorScheme {
+	case theme.SchemeJade, theme.SchemeGlacier, theme.SchemeIris, theme.SchemeAmber:
+	default:
+		c.Prefs.ColorScheme = theme.SchemeJade
 	}
+	c.PrivacyMask = c.Prefs.PrivacyMask
+	if c.Prefs.TermFontSize < terminalFontSizeMin {
+		c.Prefs.TermFontSize = defaultTerminalFontSize
+	}
+	c.Prefs.TermFontSize = clampTerminalFontSize(c.Prefs.TermFontSize)
 	if c.Prefs.TermMinContrast < 1 {
 		c.Prefs.TermMinContrast = 4.8
 	}
@@ -499,6 +644,7 @@ func NewController(ctx context.Context, dataDir string) (*Controller, error) {
 	if c.Prefs.ClipboardClearSec <= 0 {
 		c.Prefs.ClipboardClearSec = 30
 	}
+	c.loadTerminalThemes()
 
 	vMeta, exists, err := st.LoadVaultMeta(ctx)
 	if err != nil {
@@ -522,12 +668,42 @@ func NewController(ctx context.Context, dataDir string) (*Controller, error) {
 	}
 	c.VaultCfg = vMeta
 
+	c.loadMCPSettings(ctx)
+	c.syncContext, c.syncCancel = context.WithCancel(context.Background())
+	c.LoadSyncState(ctx)
 	c.Verifier = mewossh.NewHostKeyVerifier(st, c.promptHostKeyFromWorker)
 	c.ReloadAllFromDB(ctx)
 	go c.runVaultIdleWatchdog()
 	go c.writePreferences()
 
 	return c, nil
+}
+
+func (c *Controller) hasBlockingOverlay(detachedTab *SessionTab) bool {
+	settingsBlock := c.SettingsOpen && (detachedTab != nil || !c.backdropPreviewActive())
+	if c.Splash.Active || settingsBlock || c.IsAuthModalOpen() || c.CmdPaletteOpen ||
+		c.HostModalOpen || c.SnippetDrawer.Open || c.MultiImport.Open || c.SyncConflict.Open ||
+		c.PendingCloseGuard != nil || c.ImportModalOpen || c.KeyModal.Open ||
+		c.TunnelModal.Open || c.ProxyModal.Open || c.FolderModal.Open || c.BackupModal.Open ||
+		c.KeyGroupEdit.Open || c.KeyGroupMove.Open || c.SFTPPromptModal != nil && c.SFTPPromptModal.Open ||
+		c.ChmodModal.Open || c.ServerInfoModalOpen || c.PendingHostKey != nil ||
+		c.PendingAuth != nil || c.PendingConflict != nil || c.PendingPaste != nil || c.ShowTransfers {
+		return true
+	}
+	if detachedTab != nil {
+		return detachedTab.closeGuard != nil || detachedTab.favoritesOpen
+	}
+	if c.ActiveTabIdx == 0 {
+		switch c.HubSection {
+		case 0:
+			return c.HelpPopoverHosts
+		case 1:
+			return c.HelpPopoverKeys
+		case 2:
+			return c.HelpPopoverTunnel
+		}
+	}
+	return c.favoritesOpen
 }
 
 // --- Unified Toast Feedback & Pull-to-Refresh ---
@@ -552,12 +728,59 @@ func (c *Controller) SwitchActiveTab(next int) {
 	if next == c.ActiveTabIdx {
 		return
 	}
+	if c.SplitSessionMode {
+		defer c.endFindOnSplitSessionChange(c.FocusedSession())
+	}
 	if next > c.ActiveTabIdx {
 		c.TabSlideDir = 1
 	} else {
 		c.TabSlideDir = -1
 	}
 	c.ActiveTabIdx = next
+	c.SplitFocusRight = false
+	if tab := c.indexedSession(); tab == nil || !tabUsesMainWindow(tab) {
+		c.FocusMode = false
+		c.clearDualSessionSplit()
+	} else if tab.ID == c.SplitRightSessionID {
+		c.SplitRightSessionID = ""
+	}
+}
+
+func (c *Controller) OpenSettingsFromTopBar() {
+	c.settingsOpenFromTopBar = true
+	c.OpenSettings()
+}
+
+func normalizePinnedNavBarStyle(style string) string {
+	if strings.EqualFold(strings.TrimSpace(style), "rail") {
+		return "rail"
+	}
+	return "full"
+}
+
+func (c *Controller) effectivePinnedNavBarStyle() string {
+	return normalizePinnedNavBarStyle(c.Prefs.PinnedNavBarStyle)
+}
+
+func (c *Controller) SetPinnedNavBar(enabled bool) {
+	c.Prefs.PinnedNavBar = enabled
+	c.savePinnedNavBarPrefs()
+}
+
+func (c *Controller) SetPinnedNavBarStyle(style string) {
+	c.Prefs.PinnedNavBarStyle = normalizePinnedNavBarStyle(style)
+	c.savePinnedNavBarPrefs()
+}
+
+func (c *Controller) savePinnedNavBarPrefs() {
+	if c.Prefs.PinnedNavBar && c.effectivePinnedNavBarStyle() == "full" {
+		c.ShowWing = true
+		c.saveWorkbenchLayoutAsync()
+	}
+	c.SavePrefsAsync()
+	if c.Win != nil && !c.Win.IsDestroyed() {
+		c.Win.Invalidate()
+	}
 }
 
 func (c *Controller) SwitchPerfPanelTab(next int) {
@@ -675,7 +898,7 @@ func (c *Controller) HandleDroppedKeyFiles(paths []string) {
 
 	c.ImportingKeyBusy = true
 	c.KeyDropIsError = false
-	c.KeyDropStatus = "正在校验并导入密钥..."
+	c.KeyDropStatus = "正在导入密钥…"
 
 	filesCopy := append([]string(nil), paths...)
 	groupID := c.keyGroupForNewKey()
@@ -804,6 +1027,9 @@ func (c *Controller) runVaultIdleWatchdog() {
 			}
 			if timeout > 0 && c.Vault.CheckIdleTimeout(time.Duration(timeout)*time.Second) {
 				c.PostUI(func() {
+					if c.Vault.IsLocked() {
+						c.syncVaultLocked()
+					}
 					c.PushToast(ToastInfo, "保险箱因闲置已自动锁定")
 					c.RefreshTrayMenu()
 				})
@@ -831,64 +1057,263 @@ func (c *Controller) PostTabUI(tab *SessionTab, fn func()) {
 	})
 }
 
-func (c *Controller) SaveWorkspaceSnapshotSync() {
-	snap := core.WorkspaceSnapshot{
-		ActiveTabIdx:  c.ActiveTabIdx,
-		ShowWing:      c.ShowWing,
-		StageMode:     c.StageMode,
-		SftpRightSide: c.SftpRightSide,
+func (c *Controller) loadWorkbenchLayout(ctx context.Context) {
+	var layout workbenchLayout
+	ok, err := c.Store.GetPreference(ctx, "workbench_layout", &layout)
+	if err != nil {
+		return
 	}
-	for _, s := range c.Sessions {
-		panes := 1
-		if s.RootPane != nil {
-			panes = max(1, s.RootPane.LeafCount())
+	if !ok {
+		// Import layout choices independently of terminal tabs from profiles
+		// created before the workbench became the only normal startup view.
+		snapshot, ok, err := c.Store.LoadWorkspaceSnapshot(ctx)
+		if err != nil || !ok || len(snapshot.Tabs) == 0 {
+			return
 		}
-		snap.Tabs = append(snap.Tabs, core.SnapshotTab{
-			IsLocal:      s.IsLocal,
-			ConnectionID: s.ConnCfg.ID,
-			LocalCWD:     s.LocalCWD,
-			RemoteCWD:    s.RemoteCWD,
-			PaneCount:    panes,
-		})
+		layout = workbenchLayout{ShowWing: snapshot.ShowWing, SftpRightSide: snapshot.SftpRightSide}
 	}
-	_ = c.Store.SaveWorkspaceSnapshot(context.Background(), snap)
+	c.ShowWing, c.SftpRightSide = layout.ShowWing, layout.SftpRightSide
 }
 
-func (c *Controller) RestoreLastWorkspace() bool {
-	if !c.Prefs.RestoreWorkspace {
-		return false
+func (c *Controller) saveWorkbenchLayoutAsync() {
+	select {
+	case <-c.closed:
+		return
+	default:
 	}
-	snap, ok, err := c.Store.LoadWorkspaceSnapshot(context.Background())
-	if err != nil || !ok || len(snap.Tabs) == 0 {
-		return false
+	layout := workbenchLayout{ShowWing: c.ShowWing, SftpRightSide: c.SftpRightSide}
+	select {
+	case <-c.layoutWrites:
+	default:
 	}
-	c.ShowWing = snap.ShowWing
-	c.StageMode = snap.StageMode
-	c.SftpRightSide = snap.SftpRightSide
-	restored := 0
-	for _, st := range snap.Tabs {
-		if st.IsLocal {
-			c.OpenLocalShellTabInDir(st.LocalCWD)
-			restored++
-			continue
+	c.layoutWrites <- layout
+}
+
+// SaveWorkspaceSnapshotAsync captures UI-owned state before handing it to the
+// single persistence worker. The latest pending snapshot replaces older ones.
+func (c *Controller) SaveWorkspaceSnapshotAsync() {
+	if c.snapshotWrites == nil || c.SkipWorkspaceSnapshots || len(c.Sessions) == 0 && !c.snapshotTouched {
+		// Merely launching and closing on the Hub preserves a legacy
+		// snapshot. Closing the last tab explicitly saves an empty one.
+		return
+	}
+	select {
+	case <-c.closed:
+		return
+	default:
+	}
+	c.snapshotTouched = true
+	snap := core.WorkspaceSnapshot{
+		ActiveTabIdx: c.ActiveTabIdx, ShowWing: c.ShowWing,
+		SftpRightSide: c.SftpRightSide, StageMode: c.StageMode,
+		Tabs: make([]core.SnapshotTab, 0, len(c.Sessions)),
+	}
+	for _, tab := range c.Sessions {
+		count := tab.restorePanes
+		if count == 0 {
+			count = max(1, tab.RootPane.LeafCount())
 		}
-		if st.ConnectionID != "" && !c.Vault.IsLocked() {
-			for _, cn := range c.Connections {
-				if cn.ID == st.ConnectionID {
-					if st.RemoteCWD != "" {
-						cn.InitialDir = st.RemoteCWD
-					}
-					c.ConnectSSH(cn)
-					restored++
-					break
-				}
+		snap.Tabs = append(snap.Tabs, core.SnapshotTab{
+			IsLocal: tab.IsLocal, ConnectionID: tab.ConnCfg.ID,
+			LocalCWD: tab.LocalCWD, RemoteCWD: tab.RemoteCWD, PaneCount: count,
+		})
+	}
+	select {
+	case c.snapshotWrites <- snap:
+	default:
+		select {
+		case <-c.snapshotWrites:
+		default:
+		}
+		c.snapshotWrites <- snap
+	}
+}
+
+// RestoreWorkspaceTabs loads the previous snapshot without blocking the
+// workbench. The returned channel closes after tabs are installed; SSH
+// sessions continue through the ordinary connect/authentication flow.
+func (c *Controller) RestoreWorkspaceTabs() <-chan struct{} {
+	done := make(chan struct{})
+	tid := c.PushToast(ToastLoading, "正在恢复会话标签…")
+	go func() {
+		snap, ok, err := c.Store.LoadWorkspaceSnapshot(context.Background())
+		select {
+		case <-c.closed:
+			close(done)
+			return
+		default:
+		}
+		c.PostUI(func() {
+			select {
+			case <-c.closed:
+				close(done)
+				return
+			default:
+			}
+			if err != nil {
+				c.FinishToast(tid, ToastError, "读取会话快照失败："+vault.SanitizeLogText(err.Error()))
+				close(done)
+			} else if !ok {
+				c.DismissToast(tid)
+				close(done)
+			} else {
+				c.restoreSnapshot(snap, tid, done)
+			}
+		})
+	}()
+	return done
+}
+
+type restoreLocalTab struct {
+	tab  *SessionTab
+	opts terminal.Options
+	err  error
+}
+
+func (c *Controller) restoreSnapshot(snap core.WorkspaceSnapshot, toast string, done chan<- struct{}) {
+	locals := make(map[int]*restoreLocalTab)
+	defaultDir := c.Prefs.LocalDefaultDir
+	for i, saved := range snap.Tabs {
+		if saved.IsLocal {
+			tab := c.newLocalTab()
+			locals[i] = &restoreLocalTab{tab: tab, opts: c.buildTerminalOptions(tab, nil, "")}
+		}
+	}
+	go func() {
+		for i, saved := range snap.Tabs {
+			if local := locals[i]; local != nil {
+				dir := restoreLocalDirectory(saved.LocalCWD, defaultDir)
+				local.err = prepareLocalPanes(local.tab, local.opts, dir, saved.PaneCount)
 			}
 		}
+		select {
+		case <-c.closed:
+			for _, local := range locals {
+				closeTreeResources(local.tab.RootPane)
+			}
+			close(done)
+			return
+		default:
+		}
+		c.PostUI(func() {
+			defer close(done)
+			select {
+			case <-c.closed:
+				for _, local := range locals {
+					closeTreeResources(local.tab.RootPane)
+				}
+				return
+			default:
+			}
+			c.installRestoredTabs(snap, locals, defaultDir, toast)
+		})
+	}()
+}
+
+func (c *Controller) installRestoredTabs(snap core.WorkspaceSnapshot, locals map[int]*restoreLocalTab, defaultDir, toast string) {
+	resumeSelection := len(c.Sessions) == 0 && !c.snapshotTouched
+	if resumeSelection {
+		// The saved navigation layout can be newer than the tab snapshot.
+		if !c.Prefs.PinnedNavBar {
+			c.ShowWing = snap.ShowWing
+		}
+		c.SftpRightSide = snap.SftpRightSide
+		// An editor buffer belongs to the previous process.
+		c.StageMode = 0
+		if snap.StageMode == 1 {
+			c.StageMode = 1
+		}
 	}
-	if snap.ActiveTabIdx >= 0 && snap.ActiveTabIdx <= len(c.Sessions) {
-		c.ActiveTabIdx = snap.ActiveTabIdx
+	byID := make(map[string]core.Connection, len(c.Connections))
+	for _, conn := range c.Connections {
+		byID[conn.ID] = conn
 	}
-	return restored > 0
+	active, restored, skipped := 0, 0, 0
+	for i, saved := range snap.Tabs {
+		var tab *SessionTab
+		if local := locals[i]; local != nil {
+			tab = local.tab
+			if tab.RootPane == nil {
+				skipped++
+				continue
+			}
+			if local.err != nil {
+				c.PushToast(ToastError, "恢复本机分屏失败："+vault.SanitizeLogText(local.err.Error()))
+			}
+			for _, leaf := range tab.RootPane.AllLeaves() {
+				c.applyOpenedTerminalAppearance(leaf.Term, local.opts)
+			}
+		} else {
+			conn, ok := byID[saved.ConnectionID]
+			if !ok || saved.ConnectionID == "" {
+				skipped++
+				continue
+			}
+			localDir := saved.LocalCWD
+			if localDir == "" {
+				localDir = defaultDir
+			}
+			remoteDir := safeSnapshotRemoteDir(saved.RemoteCWD)
+			if remoteDir == "" {
+				remoteDir = safeSnapshotRemoteDir(conn.InitialDir)
+			}
+			tab = &SessionTab{
+				ID: storage.NewID("sess"), Title: conn.Name, ConnCfg: conn,
+				LocalCWD: localDir, RemoteCWD: remoteDir, restorePanes: restoredPaneCount(saved.PaneCount),
+				InBroadcast: true,
+			}
+		}
+
+		c.Sessions = append(c.Sessions, tab)
+		restored++
+		if i+1 == snap.ActiveTabIdx {
+			active = len(c.Sessions)
+		}
+		c.readSFTPDirectory(tab, tab.LocalCWD, false, false)
+		switch {
+		case tab.IsLocal:
+			c.startSessionMetrics(tab, nil)
+		case c.Vault.IsLocked():
+			tab.State, tab.ErrorMsg = SessionDisconnected, "请先解锁凭据保险箱"
+		default:
+			c.startSSHDial(tab, "正在恢复 SSH 连接…")
+		}
+	}
+	if resumeSelection {
+		c.SwitchActiveTab(active)
+	}
+	c.RefreshTrayMenu()
+	c.SaveWorkspaceSnapshotAsync()
+	switch {
+	case skipped > 0:
+		c.FinishToast(toast, ToastInfo, fmt.Sprintf("已恢复 %d 个会话标签，跳过 %d 个", restored, skipped))
+	case restored > 0:
+		c.FinishToast(toast, ToastSuccess, fmt.Sprintf("已恢复 %d 个会话标签", restored))
+	default:
+		c.DismissToast(toast)
+	}
+}
+
+func restoreLocalDirectory(saved, fallback string) string {
+	for _, dir := range []string{saved, fallback} {
+		if dir == "" {
+			continue
+		}
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			return dir
+		}
+	}
+	home, _ := os.UserHomeDir()
+	return home
+}
+
+func safeSnapshotRemoteDir(dir string) string {
+	// SSH writes the quoted cd to an interactive PTY. Control characters
+	// would be processed by that PTY before the shell could quote them.
+	if strings.IndexFunc(dir, unicode.IsControl) >= 0 || strings.HasPrefix(dir, "-") {
+		return ""
+	}
+	return dir
 }
 
 func (c *Controller) Close() {
@@ -896,11 +1321,20 @@ func (c *Controller) Close() {
 	case <-c.closed:
 		return
 	default:
-		close(c.closed)
 	}
-	close(c.prefsWrites)
-	<-c.prefsDone
-	c.SaveWorkspaceSnapshotSync()
+	c.SaveWorkspaceSnapshotAsync()
+	c.shutdownLayout = workbenchLayout{
+		ShowWing: c.ShowWing, SftpRightSide: c.SftpRightSide,
+	}
+	c.stopSyncSSEWatcher()
+	if c.syncCancel != nil {
+		c.syncCancel()
+	}
+	c.pendingPKCE = syncPKCE{}
+	close(c.closed)
+	if c.KeepAwake != nil {
+		c.KeepAwake.Close()
+	}
 	if c.Tray != nil {
 		c.Tray.Destroy()
 		c.Tray = nil
@@ -919,18 +1353,59 @@ func (c *Controller) Close() {
 	}
 	c.standaloneMu.Unlock()
 	c.Tunnels.StopAll()
-	_ = c.Store.Close()
+	c.mcpWrites.Wait()
+	// Flush in order on the persistence worker before releasing the profile.
+	close(c.prefsWrites)
+	close(c.snapshotWrites)
+	close(c.layoutWrites)
+	<-c.prefsDone
 }
 
 func (c *Controller) ReloadAllFromDB(ctx context.Context) {
-	flds, _ := c.Store.ListFolders(ctx)
-	conns, _ := c.Store.ListConnections(ctx)
-	keys, _ := c.Store.ListSSHKeys(ctx)
-	keyGroups, _ := c.Store.ListSSHKeyGroups(ctx)
-	khs, _ := c.Store.ListKnownHosts(ctx)
-	fwds, _ := c.Store.ListPortForwards(ctx)
-	prxs, _ := c.Store.ListProxies(ctx)
+	data, _ := c.readWorkspaceCatalog(ctx)
+	c.applyWorkspaceCatalog(data)
+}
 
+type workspaceCatalog struct {
+	folders     []core.Folder
+	connections []core.Connection
+	keys        []core.SSHKeyRecord
+	keyGroups   []core.SSHKeyGroup
+	knownHosts  []core.KnownHostRecord
+	forwards    []core.PortForwardRule
+	proxies     []core.ProxyConfig
+	snippets    []core.Snippet
+	snippetErr  error
+}
+
+func (c *Controller) readWorkspaceCatalog(ctx context.Context) (workspaceCatalog, error) {
+	folders, folderErr := c.Store.ListFolders(ctx)
+	conns, connErr := c.Store.ListConnections(ctx)
+	keys, keyErr := c.Store.ListSSHKeys(ctx)
+	groups, groupErr := c.Store.ListSSHKeyGroups(ctx)
+	known, knownErr := c.Store.ListKnownHosts(ctx)
+	forwards, forwardErr := c.Store.ListPortForwards(ctx)
+	proxies, proxyErr := c.Store.ListProxies(ctx)
+	snippets, snippetErr := c.Store.ListSnippets(ctx)
+	return workspaceCatalog{folders, conns, keys, groups, known, forwards, proxies, snippets, snippetErr},
+		errors.Join(folderErr, connErr, keyErr, groupErr, knownErr, forwardErr, proxyErr, snippetErr)
+}
+
+func (c *Controller) applyWorkspaceCatalog(data workspaceCatalog) {
+	c.Folders = data.folders
+	c.applyHostCatalog(data.connections, data.keys)
+	c.SSHKeyGroups = data.keyGroups
+	c.KnownHosts = data.knownHosts
+	c.ForwardRules = data.forwards
+	c.Proxies = data.proxies
+	if data.snippetErr == nil {
+		c.Snippets = data.snippets
+	}
+	c.RefreshTrayMenu()
+}
+
+// applyHostCatalog updates the two lists and their shared UI indexes together.
+func (c *Controller) applyHostCatalog(conns []core.Connection, keys []core.SSHKeyRecord) {
 	refs := make(map[string][]string, len(keys))
 	for _, conn := range conns {
 		if conn.KeyID != "" {
@@ -938,16 +1413,23 @@ func (c *Controller) ReloadAllFromDB(ctx context.Context) {
 		}
 	}
 
-	c.Folders = flds
+	// Keep an explicit selection on the same record when a refresh reorders it.
+	if c.SelectedConn >= 0 && c.SelectedConn < len(c.Connections) && c.SelectedConn < len(conns) {
+		id := c.Connections[c.SelectedConn].ID
+		c.SelectedConn = slices.IndexFunc(conns, func(conn core.Connection) bool { return conn.ID == id })
+	} else {
+		c.SelectedConn = -1
+	}
+	if c.SelectedKey >= 0 && c.SelectedKey < len(c.SSHKeys) && c.SelectedKey < len(keys) {
+		id := c.SSHKeys[c.SelectedKey].ID
+		c.SelectedKey = slices.IndexFunc(keys, func(key core.SSHKeyRecord) bool { return key.ID == id })
+	} else {
+		c.SelectedKey = -1
+	}
 	c.Connections = conns
 	c.ConnMenus = make([]bool, len(conns))
 	c.SSHKeys = keys
-	c.SSHKeyGroups = keyGroups
 	c.KeyRefCounts = refs
-	c.KnownHosts = khs
-	c.ForwardRules = fwds
-	c.Proxies = prxs
-	c.RefreshTrayMenu()
 }
 
 func (c *Controller) AllUniqueTags() []string {
@@ -983,45 +1465,241 @@ func (c *Controller) SavePrefsAsync() {
 		}
 		c.prefsWrites <- snap
 	}
+	c.settingsSavedAt = time.Now()
 }
 
 func (c *Controller) writePreferences() {
 	defer close(c.prefsDone)
-	for snap := range c.prefsWrites {
-		if err := c.Store.SetPreference(context.Background(), "ui_prefs", snap); err != nil {
-			c.PostUI(func() { c.PushToast(ToastError, "保存设置失败："+vault.SanitizeLogText(err.Error())) })
+	defer func() {
+		c.syncWorkers.Wait()
+		_ = c.Store.Close()
+	}()
+	ctx := context.Background()
+	prefs, snapshots, layouts := c.prefsWrites, c.snapshotWrites, c.layoutWrites
+	report := func(label string, err error) {
+		select {
+		case <-c.closed:
+			return
+		default:
+			c.PostUI(func() { c.PushToast(ToastError, label+vault.SanitizeLogText(err.Error())) })
 		}
 	}
+	for prefs != nil || snapshots != nil || layouts != nil {
+		select {
+		case p, ok := <-prefs:
+			if !ok {
+				prefs = nil
+			} else if err := c.Store.SetPreference(ctx, "ui_prefs", p); err != nil {
+				report("保存设置失败：", err)
+			}
+		case snap, ok := <-snapshots:
+			if !ok {
+				snapshots = nil
+			} else if err := c.Store.SaveWorkspaceSnapshot(ctx, snap); err != nil {
+				report("保存会话快照失败：", err)
+			}
+		case layout, ok := <-layouts:
+			if !ok {
+				layouts = nil
+			} else if err := c.Store.SetPreference(ctx, "workbench_layout", layout); err != nil {
+				report("保存工作台布局失败：", err)
+			}
+		}
+	}
+	_ = c.Store.SetPreference(ctx, "workbench_layout", c.shutdownLayout)
+}
+
+func (c *Controller) backdropConfig() theme.BackdropConfig {
+	if c.Prefs.Backdrop == nil {
+		return defaultBackdropConfig
+	}
+	return c.Prefs.Backdrop.Normalized()
+}
+
+func (c *Controller) SetBackdropConfig(cfg theme.BackdropConfig) {
+	prev, next := c.backdropConfig(), preferenceBackdrop(cfg)
+	c.Prefs.Backdrop = next
+	acrylicTintChanged := runtime.GOOS == "windows" && c.ResolvedVibrancy() == mygo.VibrancyAcrylic &&
+		prev.ChassisOpacity != next.ChassisOpacity
+	if prev.Mode != next.Mode || acrylicTintChanged {
+		c.updateWindowAppearance()
+	} else {
+		c.forWorkspaceWindows(func(w *mygo.Window) { w.Invalidate() })
+	}
+	c.SavePrefsAsync()
+}
+
+func (c *Controller) ResolvedVibrancy() mygo.Vibrancy {
+	if c.reduceTransparency {
+		return mygo.VibrancyNone
+	}
+	return theme.ResolveVibrancy(c.backdropConfig().Mode, runtime.GOOS)
 }
 
 func (c *Controller) BackgroundColor() string {
-	bg := theme.WorkspacePalette(c.Prefs.Dark, c.Prefs.ColorScheme).Chassis
+	if c.ResolvedVibrancy() != mygo.VibrancyNone {
+		return "#00000000"
+	}
+	bg := c.workspacePalette(c.isDark()).Chassis
 	return fmt.Sprintf("#%02x%02x%02x", bg.R, bg.G, bg.B)
 }
 
-func (c *Controller) SetAppearance(dark, privacy bool) {
-	c.Prefs.Dark = dark
+func (c *Controller) isDark() bool {
+	if c.Prefs.FollowSystemTheme {
+		return c.systemDark
+	}
+	return c.Prefs.Dark
+}
+
+type workspaceAppearance struct {
+	palette           theme.Palette
+	scheme            theme.ColorScheme
+	accent            ui.Color
+	workspaceTerminal *terminal.Theme
+	valid             bool
+}
+
+func (c *Controller) workspaceAppearance(dark bool) *workspaceAppearance {
+	i := 0
+	if dark {
+		i = 1
+	}
+	a := &c.appearance[i]
+	scheme, accent := c.Prefs.ColorScheme, c.Prefs.AccentColor
+	if !a.valid || a.scheme != scheme || a.accent != accent {
+		*a = workspaceAppearance{
+			palette: theme.WorkspacePalette(dark, scheme).WithCustomAccent(accent),
+			scheme:  scheme, accent: accent, valid: true,
+		}
+	}
+	return a
+}
+
+func (c *Controller) workspacePalette(dark bool) theme.Palette {
+	return c.workspaceAppearance(dark).palette
+}
+
+func (c *Controller) SetSystemDark(dark bool) {
+	c.SetSystemAppearance(dark, c.reduceTransparency)
+}
+
+func (c *Controller) SetSystemAppearance(dark, reduceTransparency bool) {
+	prevDark := c.isDark()
+	prevPalette := c.workspacePalette(prevDark)
+	transparencyChanged := c.reduceTransparency != reduceTransparency
+	c.systemDark, c.reduceTransparency = dark, reduceTransparency
+	if c.isDark() != prevDark {
+		c.ThemeWipe.Trigger(prevPalette, c.isDark(), c.reduceTransparency)
+	}
+	if c.isDark() != prevDark || transparencyChanged {
+		c.updateWindowAppearance()
+	}
+}
+
+func (c *Controller) SetDarkMode(followSystem, dark bool) {
+	if c.Prefs.FollowSystemTheme == followSystem && (followSystem || c.Prefs.Dark == dark) {
+		return
+	}
+	prevDark := c.isDark()
+	prevPalette := c.workspacePalette(prevDark)
+	c.Prefs.FollowSystemTheme = followSystem
+	if !followSystem {
+		c.Prefs.Dark = dark
+	}
+	// Resolve the native appearance before choosing the destination when
+	// leaving an explicit light/dark override.
+	if c.Win != nil && !c.Win.IsDestroyed() {
+		c.SyncNativeThemeSource()
+	}
+	if c.isDark() != prevDark {
+		c.ThemeWipe.Trigger(prevPalette, c.isDark(), c.reduceTransparency)
+	}
+	c.updateWindowAppearance()
+	c.SavePrefsAsync()
+}
+
+// SyncNativeThemeSource may run on the startup main thread before App.Run,
+// or on the live UI thread. MyGo applies the saved source before its first window.
+func (c *Controller) SyncNativeThemeSource() {
+	source := mygo.ThemeLight
+	if c.Prefs.FollowSystemTheme {
+		source = mygo.ThemeSystem
+	} else if c.Prefs.Dark {
+		source = mygo.ThemeDark
+	}
+	if mygo.Theme.Source() != source {
+		mygo.Theme.SetSource(source)
+	}
+	if source == mygo.ThemeSystem && c.Win != nil {
+		// An override going back to System need not produce a theme event.
+		c.systemDark = mygo.Theme.IsDark()
+	}
+}
+
+func (c *Controller) setWorkspaceScheme(scheme theme.ColorScheme) {
+	if c.Prefs.ColorScheme != scheme || c.Prefs.AccentColor.A != 0 {
+		c.Prefs.ColorScheme, c.Prefs.AccentColor = scheme, ui.Color{}
+		c.ApplyTerminalPreferences()
+	}
+}
+
+func (c *Controller) setWorkspaceAccent(color ui.Color) {
+	if color != c.Prefs.AccentColor {
+		c.Prefs.AccentColor = color
+		c.ApplyTerminalPreferences()
+	}
+}
+
+func (c *Controller) SetPrivacyMask(privacy bool) {
+	if c.PrivacyMask == privacy {
+		return
+	}
 	c.Prefs.PrivacyMask = privacy
 	c.PrivacyMask = privacy
-	c.updateWindowAppearance()
 	c.RefreshTrayMenu()
+	if c.Win != nil && !c.Win.IsDestroyed() {
+		c.Win.Invalidate()
+	}
 	for _, tab := range c.Sessions {
 		if dw := tab.DetachedWin; dw != nil && !dw.IsDestroyed() {
 			dw.SetTitle("MewoSSH · " + c.displaySessionName(tab))
+			dw.Invalidate()
 		}
 	}
 	c.SavePrefsAsync()
 }
 
 func (c *Controller) updateWindowAppearance() {
-	bg := c.BackgroundColor()
-	if c.Win != nil {
-		_ = c.Win.SetBackgroundColor(bg)
+	c.forWorkspaceWindows(c.applyWindowAppearance)
+	for _, tab := range c.Sessions {
+		if tab.DetachedPinned {
+			applyNativeWindowTopmost(tab.DetachedWin, true)
+		}
+	}
+}
+
+func (c *Controller) ApplyWindowAppearance() {
+	c.updateWindowAppearance()
+}
+
+func (c *Controller) applyWindowAppearance(w *mygo.Window) {
+	cfg := c.backdropConfig()
+	mode := cfg.Mode
+	if c.reduceTransparency {
+		mode = theme.BackdropSolid
+	}
+	_ = w.SetBackgroundColor(c.BackgroundColor())
+	applyNativeWindowBackdrop(w, mode, cfg, c.isDark())
+	w.Invalidate()
+}
+
+func (c *Controller) forWorkspaceWindows(fn func(*mygo.Window)) {
+	if c.Win != nil && !c.Win.IsDestroyed() {
+		fn(c.Win)
 	}
 	for _, dw := range c.DetachedMap {
 		if dw != nil && !dw.IsDestroyed() {
-			_ = dw.SetBackgroundColor(bg)
-			dw.Update(func() {})
+			fn(dw)
 		}
 	}
 }
@@ -1036,58 +1714,213 @@ func (c *Controller) CopySensitiveToClipboard(secretText, label string) {
 }
 
 func (c *Controller) buildTerminalThemes() (lightTh, darkTh *terminal.Theme) {
-	build := func(name, defaultName string, dark bool) *terminal.Theme {
-		p := theme.WorkspacePalette(dark, c.Prefs.ColorScheme)
-		var th *terminal.Theme
-		if name != "workspace" {
-			th, _ = terminal.GhosttyTheme(name)
-		}
-		follow := th == nil
-		if follow {
-			th, _ = terminal.GhosttyTheme(defaultName)
-			if th == nil {
-				th = terminal.LightTheme()
-				if dark {
-					th = terminal.DarkTheme()
-				}
+	return c.terminalTheme(false), c.terminalTheme(true)
+}
+
+var (
+	terminalDarkSchemes  = []string{"workspace", "Catppuccin Mocha", "TokyoNight", "Rose Pine"}
+	terminalLightSchemes = []string{"workspace", "Catppuccin Latte", "iTerm2 Solarized Light"}
+)
+
+// GhosttyTheme probes user theme files even for a bundled name. Resolve
+// these once at startup so paints and appearance switches only read memory.
+func (c *Controller) loadTerminalThemes() {
+	c.terminalThemes = make(map[string]*terminal.Theme)
+	for _, names := range [][]string{terminalDarkSchemes[1:], terminalLightSchemes[1:], {c.Prefs.TermDarkScheme, c.Prefs.TermLightScheme}} {
+		for _, name := range names {
+			if _, ok := c.terminalThemes[name]; ok || name == "workspace" {
+				continue
 			}
+			c.terminalThemes[name], _ = terminal.GhosttyTheme(name)
 		}
-		cp := *th
-		if follow {
-			cp.Background, cp.Foreground = p.Island, p.TextPrimary
-			cp.Cursor = p.Accent
-		} else {
-			cp.Cursor = cp.Foreground
-		}
-		cp.CursorText = cp.Background
-		return &cp
 	}
-	return build(c.Prefs.TermLightScheme, "Catppuccin Latte", false),
-		build(c.Prefs.TermDarkScheme, "Catppuccin Mocha", true)
+}
+
+func (c *Controller) selectedTerminalTheme(dark bool) *terminal.Theme {
+	if dark {
+		return c.terminalThemes[c.Prefs.TermDarkScheme]
+	}
+	return c.terminalThemes[c.Prefs.TermLightScheme]
+}
+
+func (c *Controller) terminalTheme(dark bool) *terminal.Theme {
+	if th := c.selectedTerminalTheme(dark); th != nil {
+		return th
+	}
+	a := c.workspaceAppearance(dark)
+	if a.workspaceTerminal != nil {
+		return a.workspaceTerminal
+	}
+	defaultName := terminalLightSchemes[1]
+	fallback := terminal.LightTheme
+	if dark {
+		defaultName = terminalDarkSchemes[1]
+		fallback = terminal.DarkTheme
+	}
+	th := c.terminalThemes[defaultName]
+	if th == nil {
+		th = fallback()
+	}
+	cp := *th
+	p := a.palette
+	cp.Background, cp.Foreground = p.Island, p.TextPrimary
+	cp.Cursor = p.Accent
+	cp.CursorText = p.Island
+	cp.Selection, cp.SelectionText = p.Island.Mix(p.Accent, 0.25), p.TextPrimary
+	// Open terminals keep their old theme pointer until preferences are applied.
+	a.workspaceTerminal = &cp
+	return a.workspaceTerminal
+}
+
+const (
+	defaultTerminalFontSize float32 = 12.5
+	terminalFontSizeMin     float32 = 9.5
+	terminalFontSizeMax     float32 = 28.5
+	terminalFontSizeStep    float32 = 1
+)
+
+func clampTerminalFontSize(size float32) float32 {
+	return min(max(size, terminalFontSizeMin), terminalFontSizeMax)
+}
+
+func (c *Controller) zoomTerminalFont(z terminal.Zoom) bool {
+	if z.Reset {
+		c.SetTerminalFontSize(defaultTerminalFontSize)
+	} else {
+		c.SetTerminalFontSize(c.Prefs.TermFontSize + float32(z.Steps)*terminalFontSizeStep)
+	}
+	// Consume even at a limit so the terminal never keeps a private zoom.
+	return true
+}
+
+// SetTerminalFontSize applies the same size to open panes and future terminals.
+func (c *Controller) SetTerminalFontSize(size float32) {
+	size = clampTerminalFontSize(size)
+	if size == c.Prefs.TermFontSize {
+		return
+	}
+	c.Prefs.TermFontSize = size
+	font := c.terminalFont()
+	for _, term := range c.workspaceTerminals() {
+		term.SetFont(font)
+	}
+	c.applyEditorFont()
+	c.SavePrefsAsync()
+	if c.Win != nil && !c.Win.IsDestroyed() {
+		c.Win.Invalidate()
+	}
+	for _, w := range c.DetachedMap {
+		if w != nil && !w.IsDestroyed() {
+			w.Invalidate()
+		}
+	}
 }
 
 func (c *Controller) terminalFont() terminal.Font {
-	return terminal.Font{Family: c.Prefs.Font.CodeFamily(), Size: c.Prefs.TermFontSize, CellWidth: 0.58, LineHeight: 1.35, Features: []string{"tnum"}}
+	return terminal.Font{
+		Family:     c.resolvedCustomFonts.TerminalFamily(c.Prefs.CustomFonts.UseMonoInTerm, assets.TerminalFontName),
+		Size:       c.Prefs.TermFontSize,
+		CellWidth:  1,
+		LineHeight: 1.0,
+		Features:   []string{"tnum"},
+	}
+}
+
+func normalizeTermCursorStyle(style string) string {
+	switch style = strings.ToLower(strings.TrimSpace(style)); style {
+	case "block", "underline", "bar":
+		return style
+	default:
+		return "bar"
+	}
+}
+
+func (c *Controller) effectiveTermCursorStyle() string {
+	return normalizeTermCursorStyle(c.Prefs.TermCursorStyle)
+}
+
+func (c *Controller) terminalCursorStyle() terminal.CursorStyle {
+	switch c.effectiveTermCursorStyle() {
+	case "block":
+		return terminal.CursorBlock
+	case "underline":
+		return terminal.CursorUnderline
+	default:
+		return terminal.CursorBar
+	}
+}
+
+func (c *Controller) terminalCursorDECSCUSR() []byte {
+	mode := byte('6')
+	switch c.terminalCursorStyle() {
+	case terminal.CursorBlock:
+		mode = '2'
+	case terminal.CursorUnderline:
+		mode = '4'
+	}
+	if c.Prefs.TermCursorBlink {
+		mode--
+	}
+	return []byte{'\x1b', '[', mode, ' ', 'q'}
+}
+
+// SetTerminalCursor updates the cursor of open panes and the default for new ones.
+func (c *Controller) SetTerminalCursor(style string, blink bool) {
+	c.Prefs.TermCursorStyle = normalizeTermCursorStyle(style)
+	c.Prefs.TermCursorBlink = blink
+	seq := c.terminalCursorDECSCUSR()
+	for _, term := range c.workspaceTerminals() {
+		term.Feed(seq)
+	}
+	c.SavePrefsAsync()
+	c.forWorkspaceWindows(func(w *mygo.Window) { w.Invalidate() })
 }
 
 func (c *Controller) editorFont() ui.Font {
-	return ui.Font{Family: c.Prefs.Font.CodeFamily(), Size: c.Prefs.TermFontSize, LineHeight: 1.45}
+	return ui.Font{Family: c.codeFontFamily(), Size: c.Prefs.TermFontSize, LineHeight: 1.45}
 }
 
-func (c *Controller) ApplyTerminalPreferences() {
-	lightTh, darkTh := c.buildTerminalThemes()
-	f := c.terminalFont()
+func (c *Controller) workspaceTerminals() []*terminal.Terminal {
+	var terms []*terminal.Terminal
 	for _, s := range c.Sessions {
-		for _, lf := range s.RootPane.AllLeaves() {
-			if lf.Term == nil {
-				continue
+		if s.RootPane == nil {
+			if s.Term != nil {
+				terms = append(terms, s.Term)
 			}
-			lf.Term.SetTheme(lightTh, darkTh)
-			lf.Term.SetFont(f)
-			lf.Term.SetMinimumContrast(c.Prefs.TermMinContrast)
+			continue
 		}
+		for _, lf := range s.RootPane.AllLeaves() {
+			if lf.Term != nil {
+				terms = append(terms, lf.Term)
+			}
+		}
+	}
+	return terms
+}
+
+func (c *Controller) applyTerminalAppearance(terms ...*terminal.Terminal) {
+	lightTh, darkTh := c.buildTerminalThemes()
+	font := c.terminalFont()
+	for _, term := range terms {
+		term.SetTheme(lightTh, darkTh)
+		term.SetFont(font)
+		term.SetMinimumContrast(c.Prefs.TermMinContrast)
+	}
+}
+
+func (c *Controller) applyOpenedTerminalAppearance(term *terminal.Terminal, opts terminal.Options) {
+	c.applyTerminalAppearance(term)
+	// Opening a shell may overlap a settings change. Keep the program's cursor
+	// requests unless the pane missed a workspace cursor preference update.
+	if opts.Cursor != c.terminalCursorStyle() || opts.NoBlink != !c.Prefs.TermCursorBlink {
+		term.Feed(c.terminalCursorDECSCUSR())
+	}
+}
+
+func (c *Controller) applyEditorFont() {
+	font := c.editorFont()
+	for _, s := range c.Sessions {
 		if ed := s.Editor; ed != nil {
-			font := c.editorFont()
 			if ed.EdState != nil {
 				ed.EdState.Font = font
 			}
@@ -1096,11 +1929,21 @@ func (c *Controller) ApplyTerminalPreferences() {
 			}
 		}
 	}
+}
+
+func (c *Controller) ApplyTerminalPreferences() {
+	c.applyTerminalAppearance(c.workspaceTerminals()...)
+	c.applyEditorFont()
 	c.updateWindowAppearance()
 	c.SavePrefsAsync()
 }
 
-func (c *Controller) ActiveSession() *SessionTab {
+// ActiveSession is the workspace action target. Layout and persistence use
+// ActiveTabIdx independently, so selecting the right terminal leaves the left
+// slot in place. Existing AI, snippets, and server-info actions follow focus.
+func (c *Controller) ActiveSession() *SessionTab { return c.FocusedSession() }
+
+func (c *Controller) indexedSession() *SessionTab {
 	if c.ActiveTabIdx <= 0 || c.ActiveTabIdx > len(c.Sessions) {
 		return nil
 	}
@@ -1113,45 +1956,108 @@ func (c *Controller) OpenLocalShellTab() {
 }
 
 func (c *Controller) OpenLocalShellTabInDir(dir string) {
-	localDir := dir
-	if localDir == "" {
-		localDir = c.Prefs.LocalDefaultDir
-	}
-	if localDir == "" {
-		localDir, _ = os.UserHomeDir()
-	}
-	if st, err := os.Stat(localDir); err != nil || !st.IsDir() {
-		localDir, _ = os.UserHomeDir()
-	}
+	c.OpenLocalShellTabAsync(dir)
+}
 
-	tab := &SessionTab{
+// OpenLocalShellTabAsync returns when the UI has adopted the new tab. Shell
+// lookup, directory checks and native terminal loading run on the worker.
+func (c *Controller) OpenLocalShellTabAsync(dir string) <-chan struct{} {
+	return c.openLocalShellTabAsync(dir, func(tab *SessionTab) {
+		c.SwitchActiveTab(c.sessionTabIndex(tab))
+		c.StageMode = 1
+	})
+}
+
+func (c *Controller) openLocalShellTabAsync(dir string, place func(*SessionTab)) <-chan struct{} {
+	done := make(chan struct{})
+	select {
+	case <-c.closed:
+		close(done)
+		return done
+	default:
+	}
+	if dir == "" {
+		dir = c.Prefs.LocalDefaultDir
+	}
+	tab := c.newLocalTab()
+	opts := c.buildTerminalOptions(tab, nil, "")
+	tid := c.PushToast(ToastLoading, "正在启动本机终端…")
+	go func() {
+		localDir := restoreLocalDirectory(dir, "")
+		err := prepareLocalPanes(tab, opts, localDir, 1)
+		select {
+		case <-c.closed:
+			closeTreeResources(tab.RootPane)
+			close(done)
+			return
+		default:
+		}
+		c.PostUI(func() {
+			defer close(done)
+			select {
+			case <-c.closed:
+				closeTreeResources(tab.RootPane)
+				return
+			default:
+			}
+			if err != nil {
+				c.FinishToast(tid, ToastError, "启动本机终端失败："+vault.SanitizeLogText(err.Error()))
+				return
+			}
+			c.DismissToast(tid)
+			c.applyOpenedTerminalAppearance(tab.Term, opts)
+			c.Sessions = append(c.Sessions, tab)
+			place(tab)
+			c.RefreshTrayMenu()
+			c.readSFTPDirectory(tab, localDir, false, false)
+			c.startSessionMetrics(tab, nil)
+			c.SaveWorkspaceSnapshotAsync()
+		})
+	}()
+	return done
+}
+
+func (c *Controller) newLocalTab() *SessionTab {
+	return &SessionTab{
 		ID:          storage.NewID("local"),
 		Title:       "本机终端",
 		IsLocal:     true,
 		State:       SessionConnected,
 		RTTText:     "local",
 		InBroadcast: false,
-		LocalCWD:    localDir,
-		RemoteCWD:   localDir,
 		StopBgCh:    make(chan struct{}),
 	}
+}
 
-	paneID := storage.NewID("pane")
-	t, err := terminal.New(c.buildTerminalOptions(tab, nil, localDir))
-	if err != nil {
-		c.PushToast(ToastError, "启动本机终端失败: "+err.Error())
-		return
+func prepareLocalPanes(tab *SessionTab, opts terminal.Options, dir string, count int) error {
+	tab.LocalCWD, tab.RemoteCWD, opts.Dir = dir, dir, dir
+	for range restoredPaneCount(count) {
+		term, err := terminal.New(opts)
+		if err != nil {
+			return err
+		}
+		leaf := NewLeafPane(storage.NewID("pane"), term, nil)
+		if tab.RootPane == nil {
+			tab.RootPane, tab.ActivePaneID, tab.Term = leaf, leaf.ID, term
+		} else {
+			addRestoredPane(tab.RootPane, leaf)
+		}
 	}
-	tab.Term = t
-	tab.RootPane = NewLeafPane(paneID, t, nil)
-	tab.ActivePaneID = paneID
+	return nil
+}
 
-	c.Sessions = append(c.Sessions, tab)
-	c.SwitchActiveTab(len(c.Sessions))
-	c.StageMode = 1
-	c.RefreshTrayMenu()
-	c.readSFTPDirectory(tab, localDir, false, false)
-	c.startSessionMetrics(tab, nil)
+func restoredPaneCount(count int) int { return min(max(count, 1), maxPanesPerTab) }
+
+// The persisted contract is a pane count, so use a balanced split for
+// fresh PTYs; no scrollback or program state is carried across launches.
+func addRestoredPane(root, leaf *PaneNode) {
+	if !root.IsSplit {
+		root.SplitLeaf(root.ID, SplitHorizontal, leaf)
+	} else if !root.Left.IsSplit {
+		root.SplitLeaf(root.Left.ID, SplitVertical, leaf)
+	} else {
+		root.SplitLeaf(root.Right.ID, SplitVertical, leaf)
+	}
 }
 
 func (c *Controller) SplitSessionPane(tab *SessionTab, axis SplitAxis) {
@@ -1179,20 +2085,23 @@ func (c *Controller) SplitSessionPane(tab *SessionTab, axis SplitAxis) {
 			tab.ActivePaneID = newPaneID
 			tab.ZoomedPaneID = ""
 			tab.Term = t2
+			c.SaveWorkspaceSnapshotAsync()
 		}
 		return
 	}
 
 	if tab.DialRes != nil && tab.DialRes.Client != nil {
 		targetID := activeLeaf.ID
-		tid := c.PushToast(ToastLoading, "正在分配分屏终端...")
+		tid := c.PushToast(ToastLoading, "正在打开分屏终端…")
+		opts := c.buildTerminalOptions(tab, nil, "")
 		go func() {
 			pty2, err := mewossh.OpenPTYSession(tab.DialRes.Client, 90, 28, tab.RemoteCWD)
 			if err != nil {
 				c.PostUI(func() { c.FinishToast(tid, ToastError, "开启分屏失败: "+err.Error()) })
 				return
 			}
-			t2, err := terminal.New(c.buildTerminalOptions(tab, pty2, ""))
+			opts.Conn = pty2
+			t2, err := terminal.New(opts)
 			if err != nil {
 				_ = pty2.Close()
 				c.PostUI(func() { c.DismissToast(tid) })
@@ -1202,9 +2111,11 @@ func (c *Controller) SplitSessionPane(tab *SessionTab, axis SplitAxis) {
 				c.DismissToast(tid)
 				leaf := NewLeafPane(newPaneID, t2, pty2)
 				if tab.RootPane != nil && tab.RootPane.SplitLeaf(targetID, axis, leaf) {
+					c.applyOpenedTerminalAppearance(t2, opts)
 					tab.ActivePaneID = newPaneID
 					tab.ZoomedPaneID = ""
 					tab.Term = t2
+					c.SaveWorkspaceSnapshotAsync()
 				} else {
 					closeLeafResources(leaf)
 				}
@@ -1230,11 +2141,25 @@ func (c *Controller) RequestCloseTab(tabIdx int) {
 		return
 	}
 	s := c.Sessions[tabIdx-1]
+	guard := c.sessionCloseGuard(s)
+	if guard == nil {
+		c.CloseTabForce(tabIdx)
+		return
+	}
+	if tabUsesMainWindow(s) {
+		c.PendingCloseGuard = guard
+	} else {
+		s.closeGuard = guard
+		s.DetachedWin.Show()
+		s.DetachedWin.Invalidate()
+	}
+}
+
+func (c *Controller) sessionCloseGuard(s *SessionTab) *PendingCloseGuardDialog {
 	unsaved := s.Editor != nil && s.Editor.EditBuf != nil && s.Editor.EditBuf.Modified()
 	runningXfer := c.HasRunningTransfersForSession(s.ID)
 	if !unsaved && runningXfer == 0 {
-		c.CloseTabForce(tabIdx)
-		return
+		return nil
 	}
 
 	var reasons []string
@@ -1244,20 +2169,21 @@ func (c *Controller) RequestCloseTab(tabIdx int) {
 	if unsaved {
 		reasons = append(reasons, fmt.Sprintf("未保存文件 (%s)", s.Editor.DisplayName))
 	}
-	tabID := s.ID
-	c.PendingCloseGuard = &PendingCloseGuardDialog{
+	return &PendingCloseGuardDialog{
 		Title:        "确认关闭会话 · " + s.Title,
 		Message:      "当前存在 " + strings.Join(reasons, " 与 ") + "，关闭后未完成内容将丢失。",
 		ConfirmLabel: "强制关闭",
-		OnConfirm: func() {
-			for i, item := range c.Sessions {
-				if item.ID == tabID {
-					c.CloseTabForce(i + 1)
-					break
-				}
-			}
-		},
+		OnConfirm:    func() { c.CloseTabForce(c.sessionTabIndex(s)) },
 	}
+}
+
+func (c *Controller) sessionTabIndex(tab *SessionTab) int {
+	for i, s := range c.Sessions {
+		if tab == s {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 func (c *Controller) CloseTabForce(tabIdx int) {
@@ -1265,6 +2191,12 @@ func (c *Controller) CloseTabForce(tabIdx int) {
 		return
 	}
 	s := c.Sessions[tabIdx-1]
+	if c.SplitSessionMode {
+		defer c.endFindOnSplitSessionChange(c.FocusedSession())
+	}
+	c.removeFromDualSessionSplit(s)
+	s.DetachedWin, s.closeGuard = nil, nil
+	s.DetachedPinned, s.favoritesOpen = false, false
 	if dw, ok := c.DetachedMap[s.ID]; ok {
 		delete(c.DetachedMap, s.ID)
 		if dw != nil && !dw.IsDestroyed() {
@@ -1273,9 +2205,16 @@ func (c *Controller) CloseTabForce(tabIdx int) {
 	}
 	c.closeSessionResources(s)
 	c.Sessions = append(c.Sessions[:tabIdx-1], c.Sessions[tabIdx:]...)
-	if c.ActiveTabIdx >= len(c.Sessions)+1 {
+	if c.ActiveTabIdx > tabIdx {
+		c.ActiveTabIdx--
+	} else if c.ActiveTabIdx > len(c.Sessions) {
 		c.ActiveTabIdx = len(c.Sessions)
 	}
+	if tab := c.indexedSession(); tab == nil || !tabUsesMainWindow(tab) {
+		c.FocusMode = false
+	}
+	c.snapshotTouched = true
+	c.SaveWorkspaceSnapshotAsync()
 	c.PushToast(ToastInfo, "已断开并关闭会话："+s.Title)
 	c.RefreshTrayMenu()
 }
@@ -1284,13 +2223,17 @@ func (c *Controller) closeSessionResources(s *SessionTab) {
 	if s == nil {
 		return
 	}
+	s.dialContext = nil
 	if s.CancelDial != nil {
 		s.CancelDial()
+		s.CancelDial = nil
 	}
-	select {
-	case <-s.StopBgCh:
-	default:
-		close(s.StopBgCh)
+	if s.StopBgCh != nil {
+		select {
+		case <-s.StopBgCh:
+		default:
+			close(s.StopBgCh)
+		}
 	}
 	if s.RootPane != nil {
 		closeTreeResources(s.RootPane)
@@ -1315,7 +2258,7 @@ func (c *Controller) CloneConnection(cn core.Connection) {
 	cp.LastConnectedAt = 0
 	if saved, err := c.Store.SaveConnection(context.Background(), cp); err == nil {
 		c.ReloadAllFromDB(context.Background())
-		c.PushToast(ToastSuccess, "已克隆主机："+saved.Name)
+		c.PushToast(ToastSuccess, "已复制主机配置："+saved.Name)
 	}
 }
 
@@ -1345,30 +2288,53 @@ func (c *Controller) IsConnectionDialing(connID string) bool {
 
 // ConnectSSH dials a saved or quick-connect Connection asynchronously with animated step progress & feedback.
 func (c *Controller) ConnectSSH(conn core.Connection) {
+	if tab := c.connectSSH(conn, false, false); tab != nil {
+		if dw := tab.DetachedWin; dw != nil && !dw.IsDestroyed() {
+			dw.Show()
+			dw.Focus()
+		} else {
+			c.SelectSessionTab(c.sessionTabIndex(tab))
+			c.SaveWorkspaceSnapshotAsync()
+		}
+	}
+}
+
+// ConnectSSHNewTab always allocates a new transport and keeps it in the workbench.
+func (c *Controller) ConnectSSHNewTab(conn core.Connection) {
+	if tab := c.connectSSH(conn, true, false); tab != nil {
+		c.SwitchActiveTab(c.sessionTabIndex(tab))
+		c.SaveWorkspaceSnapshotAsync()
+	}
+}
+
+// ConnectSSHInNewWindow starts a separate connection rather than moving or
+// focusing an existing session for this host.
+func (c *Controller) ConnectSSHInNewWindow(conn core.Connection) {
+	if c.connectSSH(conn, true, true) != nil {
+		c.SaveWorkspaceSnapshotAsync()
+	}
+}
+
+// Main-window callers choose a slot after this returns. In particular, opening
+// a connection in the right pane never temporarily selects it on the left.
+func (c *Controller) connectSSH(conn core.Connection, forceNew, separateWindow bool) *SessionTab {
 	c.Vault.TouchActivity()
 	if c.Vault.IsLocked() {
 		c.SwitchActiveTab(0)
 		c.SwitchHubSection(1)
 		c.VaultErrorMsg = "请先解锁凭据保险箱"
 		c.PushToast(ToastError, "请先解锁凭据保险箱")
-		return
+		return nil
 	}
 
-	if conn.ID != "" {
-		for i, existing := range c.Sessions {
+	if !forceNew && conn.ID != "" {
+		for _, existing := range c.Sessions {
 			if !existing.IsLocal && existing.ConnCfg.ID == conn.ID && (existing.State == SessionConnected || existing.State == SessionConnecting) {
-				if dw := existing.DetachedWin; dw != nil && !dw.IsDestroyed() {
-					dw.Show()
-					dw.Focus()
-					return
-				}
-				c.SwitchActiveTab(i + 1)
-				return
+				return existing
 			}
 		}
 	}
 
-	dialCtx, cancel := context.WithCancel(context.Background())
 	localDir := c.Prefs.LocalDefaultDir
 	if localDir == "" {
 		localDir, _ = os.UserHomeDir()
@@ -1379,54 +2345,129 @@ func (c *Controller) ConnectSSH(conn core.Connection) {
 		Title:           conn.Name,
 		IsLocal:         false,
 		ConnCfg:         conn,
-		State:           SessionConnecting,
-		ConnectProgress: 0.25,
-		StepText:        "正在建立 SSH 连接…",
-		CancelDial:      cancel,
+		closeWithWindow: separateWindow,
 		LocalCWD:        localDir,
 		RemoteCWD:       conn.InitialDir,
 		InBroadcast:     true,
-		StopBgCh:        make(chan struct{}),
 	}
 
 	c.Sessions = append(c.Sessions, tab)
-	c.SwitchActiveTab(len(c.Sessions))
+	c.startSSHDial(tab, "正在建立 SSH 连接…")
+	if separateWindow {
+		c.PopOutSessionWindow(tab)
+	}
 	c.RefreshTrayMenu()
 	c.readSFTPDirectory(tab, localDir, false, false)
-
-	go c.runSSHSessionWorker(dialCtx, tab, c.dialCatalog())
+	return tab
 }
 
 func (c *Controller) ReconnectSessionInPlace(tab *SessionTab) {
 	if tab == nil || tab.IsLocal {
 		return
 	}
+	if c.Vault.IsLocked() {
+		c.PushToast(ToastError, "请先解锁凭据保险箱")
+		return
+	}
 	c.closeSessionResources(tab)
-	dialCtx, cancel := context.WithCancel(context.Background())
+	c.startSSHDial(tab, "正在重新建立 SSH 连接…")
+}
+
+type sshPromptTabKey struct{}
+
+func normalizeSSHKeepAliveSec(sec int) int {
+	switch sec {
+	case -1, 30, 60:
+		return sec
+	default:
+		return 30
+	}
+}
+
+func (c *Controller) effectiveSSHKeepAliveSec() int {
+	return normalizeSSHKeepAliveSec(c.Prefs.SSHKeepAliveSec)
+}
+
+func (c *Controller) SetSSHKeepAliveSec(sec int) {
+	c.Prefs.SSHKeepAliveSec = normalizeSSHKeepAliveSec(sec)
+	c.SavePrefsAsync()
+}
+
+func (c *Controller) sshConnectionForDial(conn core.Connection) core.Connection {
+	if conn.KeepAliveSec == 0 {
+		conn.KeepAliveSec = c.effectiveSSHKeepAliveSec()
+	}
+	conn.KeepAliveSec = max(0, conn.KeepAliveSec)
+	return conn
+}
+
+func (c *Controller) startSSHDial(tab *SessionTab, step string) {
+	dialCtx, cancel := context.WithCancel(context.WithValue(context.Background(), sshPromptTabKey{}, tab))
+	tab.dialContext = dialCtx
 	tab.CancelDial = cancel
 	tab.StopBgCh = make(chan struct{})
 	tab.State = SessionConnecting
 	tab.ConnectProgress = 0.25
 	tab.ErrorMsg = ""
-	tab.StepText = "正在重新建立 SSH 连接…"
-	go c.runSSHSessionWorker(dialCtx, tab, c.dialCatalog())
+	tab.StepText = step
+	ptyDir, remoteCWD := tab.ConnCfg.InitialDir, tab.RemoteCWD
+	if tab.restorePanes > 0 {
+		ptyDir = remoteCWD
+	}
+	conn := c.sshConnectionForDial(tab.ConnCfg)
+	go c.runSSHSessionWorker(dialCtx, tab, conn, c.dialCatalog(), c.buildTerminalOptions(tab, nil, ""), ptyDir, remoteCWD, tab.restorePanes)
 }
 
-func (c *Controller) runSSHSessionWorker(ctx context.Context, tab *SessionTab, catalog dialCatalog) {
-	chain, err := c.resolveRoute(ctx, tab.ConnCfg, catalog, hostDraftSecrets{})
+func (c *Controller) isCurrentSSHDial(tab *SessionTab, ctx context.Context) bool {
+	if tab.dialContext != ctx {
+		return false
+	}
+	select {
+	case <-c.closed:
+		return false
+	default:
+		return true
+	}
+}
+
+func (c *Controller) finishFailedSSHDial(tab *SessionTab, ctx context.Context, message, notice string) {
+	c.PostTabUI(tab, func() {
+		if c.isCurrentSSHDial(tab, ctx) {
+			c.setSSHDialError(tab, ctx, message, notice)
+		}
+	})
+}
+
+func (c *Controller) setSSHDialError(tab *SessionTab, ctx context.Context, message, notice string) {
+	if ctx.Err() != nil {
+		tab.ErrorMsg = "已取消连接"
+		c.PushToast(ToastInfo, "已取消连接："+tab.Title)
+	} else {
+		tab.ErrorMsg = message
+		c.PushToast(ToastError, notice)
+	}
+	tab.State = SessionDisconnected
+	if tab.CancelDial != nil {
+		tab.CancelDial()
+		tab.CancelDial = nil
+	}
+	tab.dialContext = nil
+}
+
+func (c *Controller) runSSHSessionWorker(ctx context.Context, tab *SessionTab, conn core.Connection, catalog dialCatalog, opts terminal.Options, ptyDir, remoteCWD string, restorePanes int) {
+	chain, err := c.resolveRoute(ctx, conn, catalog, hostDraftSecrets{})
 	if err != nil {
-		c.PostUI(func() {
-			tab.State = SessionDisconnected
-			tab.ErrorMsg = err.Error()
-			c.PushToast(ToastError, "连接失败："+err.Error())
-		})
+		message := vault.SanitizeLogText(err.Error())
+		c.finishFailedSSHDial(tab, ctx, message, "连接失败："+message)
 		return
 	}
 
 	if len(chain) > 1 {
-		c.PostUI(func() {
-			tab.ConnectProgress = 0.45
-			tab.StepText = fmt.Sprintf("正在通过 %d 级 SSH 跳板…", len(chain)-1)
+		c.PostTabUI(tab, func() {
+			if c.isCurrentSSHDial(tab, ctx) && ctx.Err() == nil {
+				tab.ConnectProgress = 0.45
+				tab.StepText = fmt.Sprintf("正在通过 %d 级 SSH 跳板…", len(chain)-1)
+			}
 		})
 	}
 
@@ -1435,49 +2476,61 @@ func (c *Controller) runSSHSessionWorker(ctx context.Context, tab *SessionTab, c
 	})
 	clearRouteSecrets(chain)
 	if err != nil {
-		c.PostUI(func() {
-			tab.State = SessionDisconnected
-			tab.ErrorMsg = vault.SanitizeLogText(err.Error())
-			if !errors.Is(err, context.Canceled) {
-				c.PushToast(ToastError, "握手失败："+tab.Title)
-			} else {
-				c.PushToast(ToastInfo, "已取消连接："+tab.Title)
-			}
-		})
+		c.finishFailedSSHDial(tab, ctx, vault.SanitizeLogText(err.Error()), "握手失败："+tab.Title)
 		return
 	}
 
-	c.PostUI(func() {
-		tab.ConnectProgress = 0.82
-		tab.StepText = "认证通过，正在初始化终端与 SFTP 通道..."
+	// Until the UI adopts the transport, cancel also interrupts PTY/SFTP
+	// setup. After adoption the session's close path owns the transport.
+	stopCancel := context.AfterFunc(ctx, func() { _ = res.CloseAll() })
+	c.PostTabUI(tab, func() {
+		if c.isCurrentSSHDial(tab, ctx) && ctx.Err() == nil {
+			tab.ConnectProgress = 0.82
+			tab.StepText = "认证通过，正在初始化终端与 SFTP 通道..."
+		}
 	})
 
-	ptyConn, err := mewossh.OpenPTYSession(res.Client, 110, 32, tab.ConnCfg.InitialDir)
+	ptyConn, err := mewossh.OpenPTYSession(res.Client, 110, 32, ptyDir)
 	if err != nil {
+		stopCancel()
 		_ = res.CloseAll()
-		c.PostUI(func() {
-			tab.State = SessionDisconnected
-			tab.ErrorMsg = "分配远端 PTY 失败: " + err.Error()
-			c.PushToast(ToastError, tab.ErrorMsg)
-		})
+		message := "分配远端 PTY 失败: " + vault.SanitizeLogText(err.Error())
+		c.finishFailedSSHDial(tab, ctx, message, message)
 		return
 	}
 
 	paneID := storage.NewID("pane")
-	termInst, err := terminal.New(c.buildTerminalOptions(tab, ptyConn, ""))
+	opts.Conn = ptyConn
+	termInst, err := terminal.New(opts)
 	if err != nil {
+		stopCancel()
 		_ = ptyConn.Close()
 		_ = res.CloseAll()
-		c.PostUI(func() {
-			tab.State = SessionDisconnected
-			tab.ErrorMsg = "初始化终端失败: " + err.Error()
-		})
+		message := "初始化终端失败: " + vault.SanitizeLogText(err.Error())
+		c.finishFailedSSHDial(tab, ctx, message, message)
 		return
 	}
 
+	root := NewLeafPane(paneID, termInst, ptyConn)
+	var paneErr error
+	for i := 1; i < restorePanes && ctx.Err() == nil; i++ {
+		pty, err := mewossh.OpenPTYSession(res.Client, 90, 28, ptyDir)
+		if err != nil {
+			paneErr = err
+			break
+		}
+		opts.Conn = pty
+		term, err := terminal.New(opts)
+		if err != nil {
+			_ = pty.Close()
+			paneErr = err
+			break
+		}
+		addRestoredPane(root, NewLeafPane(storage.NewID("pane"), term, pty))
+	}
+
 	sftpSvc, sftpErr := mewosftp.NewService(res.Client)
-	remoteCWD := tab.RemoteCWD
-	if remoteCWD == "" {
+	if remoteCWD == "" && restorePanes == 0 {
 		remoteCWD = tab.ConnCfg.InitialDir
 	}
 	var remoteList []mewosftp.FileEntry
@@ -1492,27 +2545,34 @@ func (c *Controller) runSSHSessionWorker(ctx context.Context, tab *SessionTab, c
 		remoteList, sftpErr = sftpSvc.ListRemoteDir(remoteCWD)
 	}
 
-	if tab.ConnCfg.ID != "" {
+	if tab.ConnCfg.ID != "" && ctx.Err() == nil {
 		_ = c.Store.TouchConnectionConnected(context.Background(), tab.ConnCfg.ID)
 	}
 
-	go func() {
-		_ = res.Client.Wait()
-		c.Tunnels.StopClient(res.Client)
-		c.PostUI(func() {
-			if tab.DialRes == res && tab.State == SessionConnected {
-				tab.State = SessionDisconnected
-				tab.ErrorMsg = "SSH 连接已断开"
+	c.PostTabUI(tab, func() {
+		stopped := stopCancel()
+		current := c.isCurrentSSHDial(tab, ctx)
+		if !stopped || !current || ctx.Err() != nil {
+			_ = res.CloseAll()
+			closeTreeResources(root)
+			if sftpSvc != nil {
+				_ = sftpSvc.Close()
 			}
-			c.RefreshTrayMenu()
-		})
-	}()
-	c.PostUI(func() {
+			if current {
+				c.setSSHDialError(tab, ctx, "SSH 连接已断开", "SSH 连接已断开")
+			}
+			return
+		}
+		// Preferences may have changed in another pane while SSH and SFTP connected.
+		for _, leaf := range root.AllLeaves() {
+			c.applyOpenedTerminalAppearance(leaf.Term, opts)
+		}
 		tab.ConnectProgress = 1.0
 		tab.DialRes = res
 		tab.PTY = ptyConn
 		tab.Term = termInst
-		tab.RootPane = NewLeafPane(paneID, termInst, ptyConn)
+		tab.RootPane = root
+		tab.restorePanes = 0
 		tab.ActivePaneID = paneID
 		tab.ZoomedPaneID = ""
 		tab.SFTPSvc = sftpSvc
@@ -1524,8 +2584,14 @@ func (c *Controller) runSSHSessionWorker(ctx context.Context, tab *SessionTab, c
 		}
 		tab.RTTText = fmt.Sprintf("%dms", max(1, res.HandshakeRTT.Milliseconds()))
 		tab.State = SessionConnected
+		go c.watchSSHSession(tab, res)
+		go c.runSessionOSCSyncLoop(tab, tab.StopBgCh)
 		c.ReloadAllFromDB(context.Background())
 		c.PushToast(ToastSuccess, fmt.Sprintf("已连接 %s (%s)", tab.Title, tab.RTTText))
+		if paneErr != nil {
+			c.PushToast(ToastError, "恢复远端分屏失败："+vault.SanitizeLogText(paneErr.Error()))
+		}
+		c.SaveWorkspaceSnapshotAsync()
 		c.startSessionMetrics(tab, res.Client)
 		for _, rule := range c.ForwardRules {
 			if rule.ConnectionID == tab.ConnCfg.ID && rule.AutoStart {
@@ -1533,8 +2599,18 @@ func (c *Controller) runSSHSessionWorker(ctx context.Context, tab *SessionTab, c
 			}
 		}
 	})
+}
 
-	go c.runSessionOSCSyncLoop(tab)
+func (c *Controller) watchSSHSession(tab *SessionTab, res *mewossh.DialResult) {
+	_ = res.Client.Wait()
+	c.Tunnels.StopClient(res.Client)
+	c.PostTabUI(tab, func() {
+		if tab.DialRes == res && tab.State == SessionConnected {
+			tab.State = SessionDisconnected
+			tab.ErrorMsg = "SSH 连接已断开"
+		}
+		c.RefreshTrayMenu()
+	})
 }
 
 func (c *Controller) startSessionMetrics(tab *SessionTab, client *gossh.Client) {
@@ -1643,7 +2719,7 @@ func (c *Controller) runSessionMetricsLoop(tab *SessionTab, client *gossh.Client
 	}
 }
 
-func (c *Controller) runSessionOSCSyncLoop(tab *SessionTab) {
+func (c *Controller) runSessionOSCSyncLoop(tab *SessionTab, stop <-chan struct{}) {
 	oscTicker := time.NewTicker(450 * time.Millisecond)
 	defer oscTicker.Stop()
 
@@ -1652,7 +2728,7 @@ func (c *Controller) runSessionOSCSyncLoop(tab *SessionTab) {
 		select {
 		case <-c.closed:
 			return
-		case <-tab.StopBgCh:
+		case <-stop:
 			return
 		case <-oscTicker.C:
 			term := tab.PrimaryTerminal()
@@ -1688,18 +2764,20 @@ func (c *Controller) promptHostKeyFromWorker(ctx context.Context, prompt mewossh
 	}
 	defer func() { <-c.sshPrompt }()
 	ch := make(chan mewossh.HostKeyDecision, 1)
-	c.PostUI(func() {
+	tab, _ := ctx.Value(sshPromptTabKey{}).(*SessionTab)
+	c.PostTabUI(tab, func() {
 		if ctx.Err() != nil {
 			return
 		}
 		c.PendingHostKey = &PendingHostKeyDialog{
 			Prompt:     prompt,
 			DecisionCh: ch,
+			Tab:        tab,
 		}
 	})
 	select {
 	case <-ctx.Done():
-		c.PostUI(func() {
+		c.PostTabUI(tab, func() {
 			if dlg := c.PendingHostKey; dlg != nil && dlg.DecisionCh == ch {
 				c.PendingHostKey = nil
 			}
@@ -1724,7 +2802,8 @@ func (c *Controller) promptInteractiveAuthFromWorker(ctx context.Context, connID
 		connID = ""
 	}
 	ch := make(chan authReply, 1)
-	c.PostUI(func() {
+	tab, _ := ctx.Value(sshPromptTabKey{}).(*SessionTab)
+	c.PostTabUI(tab, func() {
 		if ctx.Err() != nil {
 			return
 		}
@@ -1735,11 +2814,12 @@ func (c *Controller) promptInteractiveAuthFromWorker(ctx context.Context, connID
 			ConnID:      connID,
 			SaveToVault: connID != "",
 			ReplyCh:     ch,
+			Tab:         tab,
 		}
 	})
 	select {
 	case <-ctx.Done():
-		c.PostUI(func() {
+		c.PostTabUI(tab, func() {
 			if dlg := c.PendingAuth; dlg != nil && dlg.ReplyCh == ch {
 				c.PendingAuth = nil
 			}
@@ -1752,28 +2832,6 @@ func (c *Controller) promptInteractiveAuthFromWorker(ctx context.Context, connID
 			return "", errors.New("用户取消了交互认证输入")
 		}
 		return rep.value, nil
-	}
-}
-
-func (c *Controller) promptConflictFromWorker(ctx context.Context, tab *SessionTab, prompt mewosftp.ConflictPrompt) (mewosftp.ConflictAction, bool, error) {
-	ch := make(chan conflictReply, 1)
-	c.PostTabUI(tab, func() {
-		c.PendingConflict = &PendingConflictDialog{
-			Tab:     tab,
-			Prompt:  prompt,
-			ReplyCh: ch,
-		}
-	})
-	select {
-	case <-ctx.Done():
-		c.PostTabUI(tab, func() {
-			if c.PendingConflict != nil && c.PendingConflict.ReplyCh == ch {
-				c.PendingConflict = nil
-			}
-		})
-		return mewosftp.ConflictAbort, false, ctx.Err()
-	case rep := <-ch:
-		return rep.action, rep.applyAll, nil
 	}
 }
 
@@ -1824,18 +2882,51 @@ func (c *Controller) registerTransferItem(tab *SessionTab, item core.TransferIte
 	return ctx, ctrl
 }
 
+func normalizeSFTPConflictPolicy(policy string) string {
+	switch policy = strings.ToLower(strings.TrimSpace(policy)); policy {
+	case "ask", "overwrite", "skip":
+		return policy
+	default:
+		return "ask"
+	}
+}
+
+func (c *Controller) effectiveSFTPConflictPolicy() string {
+	c.TransfersMu.Lock()
+	defer c.TransfersMu.Unlock()
+	return normalizeSFTPConflictPolicy(c.Prefs.SFTPConflictPolicy)
+}
+
+func (c *Controller) SetSFTPConflictPolicy(policy string) {
+	c.TransfersMu.Lock()
+	c.Prefs.SFTPConflictPolicy = normalizeSFTPConflictPolicy(policy)
+	c.TransfersMu.Unlock()
+	c.SavePrefsAsync()
+}
+
+func (c *Controller) setKeepAwakeOnTransfer(enabled bool) {
+	c.TransfersMu.Lock()
+	c.Prefs.KeepAwakeOnTransfer = enabled
+	c.TransfersMu.Unlock()
+	c.SavePrefsAsync()
+}
+
+func (c *Controller) acquireTransferWakeLock() func() {
+	c.TransfersMu.Lock()
+	enabled := c.Prefs.KeepAwakeOnTransfer
+	c.TransfersMu.Unlock()
+	if !enabled || c.KeepAwake == nil {
+		return func() {}
+	}
+	return c.KeepAwake.Acquire()
+}
+
 func (c *Controller) StartUploadFileToTab(tab *SessionTab, localPath, targetDir string, allowTmpFallback bool, onDone func(remotePath string, usedFallback bool)) {
 	if tab == nil || tab.IsLocal || tab.SFTPSvc == nil {
 		return
 	}
 	remotePath := path.Join(targetDir, filepath.Base(localPath))
 	xferID := storage.NewID("xf")
-	var total int64
-	var localMod time.Time
-	if st, err := os.Stat(localPath); err == nil {
-		total = st.Size()
-		localMod = st.ModTime()
-	}
 
 	ctx, ctrl := c.registerTransferItem(tab, core.TransferItem{
 		ID:         xferID,
@@ -1844,22 +2935,29 @@ func (c *Controller) StartUploadFileToTab(tab *SessionTab, localPath, targetDir 
 		Direction:  "upload",
 		LocalPath:  localPath,
 		RemotePath: remotePath,
-		TotalBytes: total,
 		TotalFiles: 1,
 		Status:     core.TransferRunning,
 	})
 
-	go c.execSingleUpload(ctx, ctrl, tab, xferID, localPath, remotePath, total, localMod, false, allowTmpFallback, onDone)
+	go c.execSingleUpload(ctx, ctrl, tab, xferID, localPath, remotePath, 0, time.Time{}, false, allowTmpFallback, onDone)
 }
 
 func (c *Controller) execSingleUpload(ctx context.Context, ctrl *transferControl, tab *SessionTab, xferID, localPath, remotePath string, total int64, localMod time.Time, forceResume, allowTmpFallback bool, onDone func(string, bool)) {
+	release := c.acquireTransferWakeLock()
+	defer release()
+	if !forceResume {
+		if st, err := os.Stat(localPath); err == nil {
+			total, localMod = st.Size(), st.ModTime()
+			c.updateTransferFull(xferID, 0, total, 0, 1, 0, "", core.TransferRunning, "", false)
+		}
+	}
 	resume := forceResume
 	if rst, err := tab.SFTPSvc.StatRemote(remotePath); err == nil {
 		if rst.IsDir() {
 			c.updateTransferFull(xferID, 0, total, 0, 1, 0, "", core.TransferFailed, "目标已是文件夹", false)
 			return
 		}
-		act, _, cErr := c.promptConflictFromWorker(ctx, tab, mewosftp.ConflictPrompt{
+		act, _, cErr := c.resolveSFTPConflict(ctx, tab, mewosftp.ConflictPrompt{
 			Direction:   "upload",
 			RelPath:     path.Base(remotePath),
 			LocalPath:   localPath,
@@ -1960,6 +3058,8 @@ func (c *Controller) StartUploadTreeToTab(tab *SessionTab, localRoot, remoteRoot
 	})
 
 	go func() {
+		release := c.acquireTransferWakeLock()
+		defer release()
 		start := time.Now()
 		var lastPost time.Time
 		prog, err := tab.SFTPSvc.UploadTree(ctx, localRoot, remoteRoot, mewosftp.TransferOptions{
@@ -2031,13 +3131,15 @@ func (c *Controller) DownloadRemoteFileFromTab(tab *SessionTab, entry mewosftp.F
 }
 
 func (c *Controller) execSingleDownload(ctx context.Context, ctrl *transferControl, tab *SessionTab, xferID, remotePath, saveDest string, total int64, remoteMod time.Time, forceResume bool) {
+	release := c.acquireTransferWakeLock()
+	defer release()
 	resume := forceResume
 	if lst, err := os.Stat(saveDest); err == nil {
 		if lst.IsDir() {
 			c.updateTransferFull(xferID, 0, total, 0, 1, 0, "", core.TransferFailed, "目标已是文件夹", false)
 			return
 		}
-		act, _, cErr := c.promptConflictFromWorker(ctx, tab, mewosftp.ConflictPrompt{
+		act, _, cErr := c.resolveSFTPConflict(ctx, tab, mewosftp.ConflictPrompt{
 			Direction:   "download",
 			RelPath:     filepath.Base(saveDest),
 			LocalPath:   saveDest,
@@ -2118,6 +3220,8 @@ func (c *Controller) StartDownloadTreeFromTab(tab *SessionTab, entry mewosftp.Fi
 	})
 
 	go func() {
+		release := c.acquireTransferWakeLock()
+		defer release()
 		start := time.Now()
 		var lastPost time.Time
 		prog, err := tab.SFTPSvc.DownloadTree(ctx, entry.FullPath, localRoot, mewosftp.TransferOptions{
@@ -2228,6 +3332,8 @@ func (c *Controller) ResumeOrRetryTransfer(id string) {
 	if target.IsDir {
 		if target.Direction == "upload" {
 			go func() {
+				release := c.acquireTransferWakeLock()
+				defer release()
 				prog, err := tab.SFTPSvc.UploadTree(ctx, target.LocalPath, target.RemotePath, mewosftp.TransferOptions{Resume: true, KeepPartOnCancel: true}, c.sftpConflictPrompt(tab), func(tp mewosftp.TreeProgress) {
 					c.updateTransferFull(id, tp.DoneBytes, tp.TotalBytes, tp.DoneFiles, tp.TotalFiles, 0, tp.CurrentFile, core.TransferRunning, "", true)
 				})
@@ -2237,6 +3343,8 @@ func (c *Controller) ResumeOrRetryTransfer(id string) {
 			}()
 		} else {
 			go func() {
+				release := c.acquireTransferWakeLock()
+				defer release()
 				prog, err := tab.SFTPSvc.DownloadTree(ctx, target.RemotePath, target.LocalPath, mewosftp.TransferOptions{Resume: true, KeepPartOnCancel: true}, c.sftpConflictPrompt(tab), func(tp mewosftp.TreeProgress) {
 					c.updateTransferFull(id, tp.DoneBytes, tp.TotalBytes, tp.DoneFiles, tp.TotalFiles, 0, tp.CurrentFile, core.TransferRunning, "", true)
 				})
@@ -2516,18 +3624,16 @@ func (c *Controller) discardActiveEditor(ed *EditorSession) {
 }
 
 func (c *Controller) SendCommandToSession(cmd string) {
+	c.sendCommandToTab(cmd, c.FocusedSession())
+}
+
+func (c *Controller) sendCommandToTab(cmd string, tab *SessionTab) {
 	c.Vault.TouchActivity()
 	cmd = strings.TrimSpace(cmd)
 	if cmd == "" {
 		return
 	}
-	if len(c.CommandHistory) == 0 || c.CommandHistory[len(c.CommandHistory)-1] != cmd {
-		c.CommandHistory = append(c.CommandHistory, cmd)
-		if len(c.CommandHistory) > 100 {
-			c.CommandHistory = c.CommandHistory[len(c.CommandHistory)-100:]
-		}
-	}
-	c.CommandHistIdx = -1
+	c.rememberCommand(cmd)
 
 	payload := []byte(cmd + "\r")
 	if c.BroadcastMode {
@@ -2543,11 +3649,21 @@ func (c *Controller) SendCommandToSession(cmd string) {
 		c.PushToast(ToastSuccess, fmt.Sprintf("已广播至 %d 个会话", sent))
 		return
 	}
-	if cur := c.ActiveSession(); cur != nil && cur.State == SessionConnected {
-		if t := cur.PrimaryTerminal(); t != nil {
+	if tab != nil && tab.State == SessionConnected {
+		if t := tab.PrimaryTerminal(); t != nil {
 			t.Send(payload)
 		}
 	}
+}
+
+func (c *Controller) rememberCommand(cmd string) {
+	if len(c.CommandHistory) == 0 || c.CommandHistory[len(c.CommandHistory)-1] != cmd {
+		c.CommandHistory = append(c.CommandHistory, cmd)
+		if len(c.CommandHistory) > 100 {
+			c.CommandHistory = c.CommandHistory[len(c.CommandHistory)-100:]
+		}
+	}
+	c.CommandHistIdx = -1
 }
 
 func (c *Controller) ActiveTunnelCount() int {

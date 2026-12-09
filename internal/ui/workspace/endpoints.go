@@ -39,11 +39,21 @@ func displayNetworkEndpoint(host string, port int, mask bool) string {
 	return host
 }
 
+// Connection labels conceal the endpoint even for loopback and wildcard
+// hosts; forwarding routes keep their local bind addresses for debugging.
+func displayConnectionEndpoint(host string, port int, mask bool) string {
+	name := displayHost(host, mask)
+	if mask && name != "" && name == displayHost(host, false) {
+		name = "•••"
+	}
+	return displayNetworkEndpoint(name, port, false)
+}
+
 func (c *Controller) maskEndpoint(user, host string, port int) string {
 	if port == 22 {
 		port = 0
 	}
-	addr := displayNetworkEndpoint(host, port, c.PrivacyMask)
+	addr := displayConnectionEndpoint(host, port, c.PrivacyMask)
 	if user == "" {
 		return addr
 	}
@@ -69,19 +79,57 @@ func (c *Controller) displayConnectionName(conn core.Connection) string {
 		port, _ = strconv.Atoi(p)
 	}
 	if strings.EqualFold(strings.Trim(host, "[]"), strings.Trim(conn.Host, "[]")) {
-		masked := displayNetworkEndpoint(host, port, true)
+		masked := displayConnectionEndpoint(host, port, true)
 		if username != "" {
 			return "•••@" + masked
 		}
 		return masked
 	}
-	return vault.RedactDisplay(conn.Name, true, conn.Username)
+	return redactEndpointLabel(conn.Name, conn.Username, strings.Trim(conn.Host, "[]"))
+}
+
+func redactEndpointLabel(label, user, host string) string {
+	folded := strings.ToLower(label)
+	if user != "" && strings.Contains(folded, strings.ToLower(user)) ||
+		host != "" && strings.Contains(folded, strings.ToLower(host)) {
+		return "•••"
+	}
+	return vault.RedactDisplay(label, true)
 }
 
 func (c *Controller) displaySessionName(tab *SessionTab) string {
 	conn := tab.ConnCfg
 	conn.Name = tab.Title
 	return c.displayConnectionName(conn)
+}
+
+func (c *Controller) displaySessionTabLabel(tab *SessionTab) string {
+	name := c.displaySessionName(tab)
+	var count, ordinal int
+	for _, other := range c.Sessions {
+		if sameSessionHost(tab, other) {
+			count++
+			if tab == other {
+				ordinal = count
+			}
+		}
+	}
+	if count > 1 && ordinal > 0 {
+		return fmt.Sprintf("%s #%d", name, ordinal)
+	}
+	return name
+}
+
+func sameSessionHost(a, b *SessionTab) bool {
+	if a.IsLocal || b.IsLocal {
+		return a.IsLocal && b.IsLocal
+	}
+	if a == b {
+		return true
+	}
+	x, y := a.ConnCfg, b.ConnCfg
+	return x.ID != "" && x.ID == y.ID || x.Host != "" && x.Username == y.Username &&
+		strings.EqualFold(strings.Trim(x.Host, "[]"), strings.Trim(y.Host, "[]")) && x.Port == y.Port
 }
 
 func (c *Controller) displayJumpRef(ref string) string {
@@ -110,7 +158,7 @@ func (c *Controller) renderHostRoute(u *ui.Context, p theme.Palette, conn core.C
 		route += strings.Join(hops, " → ") + " → "
 	}
 	route += port
-	ui.Row(u).Grow(1).MinWidth(0).Gap(7).AlignItems(ui.Center).Clip().Tooltip(route).Children(func() {
+	ui.Row(u).MinWidth(0).Gap(7).AlignItems(ui.Center).Clip().Tooltip(route).Children(func() {
 		ui.Text(u, "本机").FontSize(11.5).TextColor(p.TextSecondary).Shrink(0).SingleLine()
 		if len(hops) > 0 {
 			renderTopologyArrow(u, p.TextMuted, 14)

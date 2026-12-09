@@ -38,11 +38,13 @@ func (c *Controller) buildTerminalOptions(tab *SessionTab, conn io.ReadWriteClos
 		Font:            c.terminalFont(),
 		Theme:           lightTh,
 		DarkTheme:       darkTh,
-		Cursor:          terminal.CursorBar,
-		NoBlink:         true,
+		Cursor:          c.terminalCursorStyle(),
+		NoBlink:         !c.Prefs.TermCursorBlink,
+		Transparent:     true,
 		Padding:         terminal.Padding{X: 18, Y: 14},
 		MinimumContrast: c.Prefs.TermMinContrast,
 		ClipboardRead:   terminal.ClipboardAsk,
+		OnZoom:          c.zoomTerminalFont,
 		OnClipboardRequest: func(req terminal.ClipboardRequest) {
 			if req.List {
 				req.Allow()
@@ -94,6 +96,8 @@ func (c *Controller) handleTerminalPaste(tab *SessionTab, d transfer.Data) bool 
 			}
 			tid := c.PushToast(ToastLoading, "正在上传截图 "+fileName)
 			go func() {
+				release := c.acquireTransferWakeLock()
+				defer release()
 				remotePath, usedFallback, uErr := tab.SFTPSvc.UploadBytesWithTmpFallback(context.Background(), pngBytes, targetDir, fileName)
 				c.PostUI(func() {
 					if uErr != nil {
@@ -103,7 +107,7 @@ func (c *Controller) handleTerminalPaste(tab *SessionTab, d transfer.Data) bool 
 					escaped := mewosftp.ShellQuotePOSIX(remotePath)
 					term.Paste(escaped)
 					if usedFallback {
-						c.FinishToast(tid, ToastSuccess, "已降级上传截图至 "+remotePath)
+						c.FinishToast(tid, ToastSuccess, "截图已上传到临时目录："+remotePath)
 					} else {
 						c.FinishToast(tid, ToastSuccess, "已上传截图 "+fileName)
 						c.NavigateRemoteDir(tab, tab.RemoteCWD)
@@ -144,31 +148,42 @@ func (c *Controller) uploadDroppedOrPastedPaths(tab *SessionTab, term *terminal.
 		targetDir = "/tmp"
 	}
 
-	for _, lp := range localPaths {
-		localPath := lp
-		fi, err := os.Stat(localPath)
-		if err != nil {
-			continue
+	localPaths = append([]string(nil), localPaths...)
+	go func() {
+		type entry struct {
+			path string
+			dir  bool
 		}
-		if fi.IsDir() {
-			remoteRoot := path.Join(targetDir, filepath.Base(localPath))
-			c.StartUploadTreeToTab(tab, localPath, remoteRoot, func(donePath string) {
-				if insertIntoTerm && term != nil {
-					term.Paste(mewosftp.ShellQuotePOSIX(donePath) + " ")
-				}
-			})
-			continue
-		}
-
-		c.StartUploadFileToTab(tab, localPath, targetDir, true, func(donePath string, fallback bool) {
-			if insertIntoTerm && term != nil {
-				term.Paste(mewosftp.ShellQuotePOSIX(donePath) + " ")
+		entries := make([]entry, 0, len(localPaths))
+		for _, localPath := range localPaths {
+			if fi, err := os.Stat(localPath); err == nil {
+				entries = append(entries, entry{localPath, fi.IsDir()})
 			}
-			if fallback {
-				c.ActionBanner = "当前目录无写权限，文件已自动上传至 " + donePath
+		}
+		c.PostTabUI(tab, func() {
+			if c.sessionTabIndex(tab) == 0 {
+				return
+			}
+			for _, e := range entries {
+				pastePath := func(donePath string) {
+					if insertIntoTerm && term != nil {
+						term.Paste(mewosftp.ShellQuotePOSIX(donePath) + " ")
+					}
+				}
+				if e.dir {
+					remoteRoot := path.Join(targetDir, filepath.Base(e.path))
+					c.StartUploadTreeToTab(tab, e.path, remoteRoot, pastePath)
+					continue
+				}
+				c.StartUploadFileToTab(tab, e.path, targetDir, true, func(donePath string, fallback bool) {
+					pastePath(donePath)
+					if fallback {
+						c.ActionBanner = "当前目录无写权限，文件已自动上传至 " + donePath
+					}
+				})
 			}
 		})
-	}
+	}()
 }
 
 // handleTerminalOpenLink intercepts Ctrl+Click on remote/local file paths printed in terminal output

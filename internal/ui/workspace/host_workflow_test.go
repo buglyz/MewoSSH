@@ -15,8 +15,46 @@ import (
 	"mewossh/internal/core"
 	mewossh "mewossh/internal/ssh"
 
+	"github.com/egoist/mygo/ui"
 	gossh "golang.org/x/crypto/ssh"
 )
+
+func TestHostFormPastesAddressIntoConnectionFields(t *testing.T) {
+	c, _ := newPhase1TestController(t)
+	for _, tc := range []struct {
+		paste, host, user, port string
+		width                   int
+	}{
+		{"ssh deploy@relay.example.test -p 2222", "relay.example.test", "deploy", "2222", 1280},
+		{"ssh://ops@[2001:db8::4]:2202", "2001:db8::4", "ops", "2202", 420},
+		{"root@bastion.example.test:2200", "bastion.example.test", "root", "2200", 1280},
+		{"backup.example.test:2022", "backup.example.test", "saved-user", "2022", 1280},
+		{"host.example.test", "host.example.test", "saved-user", "2223", 420},
+	} {
+		t.Run(tc.paste, func(t *testing.T) {
+			c.OpenNewHostModal()
+			c.HostForm.User, c.HostForm.Port = "saved-user", "2223"
+			tt := newDualWorkspaceTester(c, tc.width, 760)
+			addr, ok := tt.AccessByRole(ui.RoleTextField, "主机地址")
+			if !ok {
+				t.Fatal("missing host input")
+			}
+			clickDualRect(tt, addr.Bounds)
+			if !tt.Focused("主机地址") {
+				t.Fatal("host input did not take focus")
+			}
+			tt.SetClipboard(tc.paste)
+			tt.Key(ui.Cmd, ui.KeyV)
+			tt.Frame()
+			if c.HostForm.Host != tc.host || c.HostForm.User != tc.user || c.HostForm.Port != tc.port {
+				t.Fatalf("paste produced host=%q user=%q port=%q", c.HostForm.Host, c.HostForm.User, c.HostForm.Port)
+			}
+			if addr, ok := tt.AccessByRole(ui.RoleTextField, "主机地址"); !ok || addr.Value != tc.host {
+				t.Fatalf("host input did not show the parsed address: %+v", addr)
+			}
+		})
+	}
+}
 
 func TestHostDraftRejectsInvalidEndpointsAndPreservesStoredFields(t *testing.T) {
 	before := core.Connection{ID: "saved", Host: "example.test", MonitorEnabled: true, SortOrder: 12,

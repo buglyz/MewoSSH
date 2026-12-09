@@ -35,7 +35,7 @@ func TestCompactWorkspaceNavigationAndModes(t *testing.T) {
 			c.Prefs.UIZoom = 1
 			c.SftpRightSide = true
 			tt := ui.NewTester(c.View, w, 680)
-			tt.SetTitleBar(ui.TitleBar{Height: 31, Right: 138})
+			tt.SetTitleBar(ui.TitleBar{Height: WorkspaceTitleBarHeight, Right: 138, Bottom: WorkspaceTitleBarHeight})
 			settle := func() {
 				tt.Frame()
 				tt.Advance(260 * time.Millisecond)
@@ -59,6 +59,8 @@ func TestCompactWorkspaceNavigationAndModes(t *testing.T) {
 			fits("导航", 44, 44, w, 680)
 			fits("文件", 44, 44, w, 680)
 			fits("发送", 44, 44, w, 680)
+			fits("收藏当前命令", 44, 44, w, 680)
+			fits("收藏命令", 44, 44, w, 680)
 			click("文件")
 			if c.StageMode != 1 || tt.HasText("群发") {
 				t.Fatalf("文件应独占内容区: %v", tt.Texts())
@@ -76,14 +78,26 @@ func TestCompactWorkspaceNavigationAndModes(t *testing.T) {
 			}
 			fits("连接主机 演示服务器", 100, 44, w, 680)
 			click("主机操作 演示服务器")
-			fits("克隆配置", 140, 44, w, 680)
+			fits("复制为新主机", 140, 44, w, 680)
 			tt.Key(0, ui.KeyEscape)
 			settle()
 			click("导航")
+			settingsLinks := 0
+			for _, label := range tt.Texts() {
+				if label == "设置" {
+					settingsLinks++
+				}
+			}
+			if r, ok := tt.Find("设置"); settingsLinks > 1 || (ok && r.Y >= WorkspaceTitleBarHeight) {
+				t.Fatal("设置 should not be a workbench navigation item")
+			}
+			click("关闭导航")
 			click("设置")
 			if !c.SettingsOpen {
-				t.Fatal("导航未打开设置")
+				t.Fatal("窄窗顶栏未打开设置")
 			}
+			tt.Scroll(float32(w)/2, 480, 0, 440)
+			settle()
 			click("125%")
 			if c.Prefs.UIZoom != 1.25 {
 				t.Fatal("窄屏缩放选项未生效")
@@ -93,9 +107,9 @@ func TestCompactWorkspaceNavigationAndModes(t *testing.T) {
 			fits("关闭设置", 44, 44, w, 390)
 			fits("关于", 44, 44, w, 390)
 			click("搜索设置")
-			tt.Key(0, ui.KeyTab)
+			tt.Key(ui.Shift, ui.KeyTab)
 			if !tt.Focused("关闭设置") {
-				t.Fatal("从设置搜索按 Tab 应聚焦同一弹窗内的关闭按钮")
+				t.Fatal("从设置搜索按 Shift+Tab 应回到同一弹窗内的关闭按钮")
 			}
 			tt.Key(0, ui.KeyEscape)
 			settle()
@@ -118,6 +132,27 @@ func TestCompactWorkspaceNavigationAndModes(t *testing.T) {
 				t.Fatal("桌面尺寸仍显示紧凑覆盖层")
 			}
 		})
+	}
+}
+
+func TestSFTPRightDockUsesRemainingStageWidth(t *testing.T) {
+	c := Controller{ShowWing: true, Prefs: AppPreferences{PinnedNavBar: true, PinnedNavBarStyle: "rail"}}
+	tab := &SessionTab{ID: "sftp", State: SessionConnected}
+	var docked bool
+	tester := ui.NewTester(func(u *ui.Context) {
+		docked = c.canDockFilesRight(u, tab)
+	}, 1037, 840) // 755 DIPs after the rail, drawer and inset.
+	if docked {
+		t.Fatal("the stage is too narrow for a right-hand file dock with both sidebars visible")
+	}
+	tester.SetSize(1038, 840)
+	if !docked {
+		t.Fatal("the right-hand file dock should fit at the 756 DIP stage minimum")
+	}
+	c.ShowWing = false
+	tester.SetSize(940, 840)
+	if !docked {
+		t.Fatal("closing the drawer should free enough space for the right-hand file dock")
 	}
 }
 

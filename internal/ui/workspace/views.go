@@ -6,9 +6,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"mewossh/assets"
 	"mewossh/internal/core"
 	mewosftp "mewossh/internal/sftp"
 	"mewossh/internal/ui/theme"
@@ -30,18 +32,43 @@ func (c *Controller) broadcastCount() int {
 }
 
 func (c *Controller) View(u *ui.Context) {
-	p := theme.ApplyWorkspace(u, c.Prefs.Dark, c.Prefs.ColorScheme, c.Prefs.Font)
+	if !c.backdropPreviewActive() {
+		c.BackdropPreview = false
+	}
+	base := theme.ApplyPaletteWithFontFamily(u, c.workspacePalette(c.isDark()), c.uiFontFamily())
 	if c.Prefs.UIZoom >= 0.8 && c.Prefs.UIZoom <= 1.5 {
 		u.SetZoom(c.Prefs.UIZoom)
 	}
+	tab := c.FocusedSession()
+	dual := c.dualSessionVisible(u)
+	backdropTab := tab
+	if dual {
+		backdropTab = c.LeftSplitSession()
+	}
+	backdrop := c.applyWindowBackdrop(u, backdropTab, false)
+	p := base.WithSurfaceOpacity(backdrop.cfg.ChassisOpacity, backdrop.cfg.IslandOpacity, backdrop.active())
+	focused := c.FocusMode && tab != nil && tabUsesMainWindow(tab)
 	compact := narrowWorkspace(u)
-	root := ui.Column(u.Key("workspace-root")).Fill().Background(p.Chassis).Transition(theme.TransSurface())
+	showWing, showRail := c.workspaceSidebars(compact, focused)
+	root := ui.Column(u.Key("workspace-root")).Fill().Background(backdrop.rootColor(base, p)).Transition(theme.TransSurface())
 	navOpen := ui.Local(root, "compact-navigation", func() bool { return false })
-	if !compact {
+	if !compact || focused {
 		*navOpen = false
 	}
-	if c.ShowWing && !compact || c.ServerInfoModalOpen || compact && *navOpen {
-		c.visibleMetrics.Store(c.ActiveSession())
+	if focused {
+		c.ShowTransfers = false
+	}
+	if compactWorkspace(u) {
+		c.HelpPopoverHosts = false
+	}
+	if !tabUsesMainWindow(tab) || !c.showsSessionCommandCapsule(u, tab, false) || c.StageMode == 2 && !dual {
+		c.favoritesOpen = false
+	}
+	windowOverlayBlocks := func() bool {
+		return c.hasBlockingOverlay(nil) || compact && *navOpen
+	}
+	if showWing || c.ServerInfoModalOpen || compact && *navOpen {
+		c.visibleMetrics.Store(c.FocusedSession())
 	} else {
 		c.visibleMetrics.Store(nil)
 	}
@@ -51,8 +78,15 @@ func (c *Controller) View(u *ui.Context) {
 		c.CmdPaletteOpen = !c.CmdPaletteOpen
 		c.CmdPaletteCursor = 0
 	})
+	u.OnShortcut(ui.Ctrl, ui.KeyJ, func() {
+		if !u.ShortcutRepeated() {
+			c.toggleSnippetsModal(nil)
+		}
+	})
 	u.OnShortcut(ui.Ctrl, ui.KeyB, func() {
-		if compact {
+		if focused {
+			return
+		} else if compact {
 			*navOpen = !*navOpen
 		} else {
 			c.ShowWing = !c.ShowWing
@@ -66,12 +100,12 @@ func (c *Controller) View(u *ui.Context) {
 	})
 	u.OnShortcut(ui.Ctrl, ui.KeyComma, c.OpenSettings)
 	u.OnShortcut(ui.Ctrl, ui.KeyF, func() {
-		if c.ActiveSession() != nil && (c.StageMode == 0 || !compact && c.StageMode == 1) {
-			c.TermFindOpen = !c.TermFindOpen
+		if target := c.FocusedSession(); target != nil && (dual || c.StageMode == 0 || !compact && c.StageMode == 1) {
+			c.toggleTerminalFind(target)
 		}
 	})
 	u.OnShortcut(ui.Ctrl, ui.KeyS, func() {
-		if tab := c.ActiveSession(); tab != nil && c.StageMode == 2 && tab.Editor != nil {
+		if tab := c.FocusedSession(); !dual && tab != nil && c.StageMode == 2 && tab.Editor != nil {
 			c.SaveActiveEditor(tab, false)
 		}
 	})
@@ -85,6 +119,11 @@ func (c *Controller) View(u *ui.Context) {
 			c.SplitSessionPane(tab, SplitVertical)
 		}
 	})
+	u.OnShortcut(ui.Ctrl|ui.Shift, ui.KeyL, func() {
+		if !c.SettingsOpen && !u.ShortcutRepeated() && (!compact || c.SplitSessionMode) {
+			c.ToggleDualSessionSplit()
+		}
+	})
 	u.OnShortcut(ui.Ctrl|ui.Shift, ui.KeyEnter, func() {
 		if tab := c.ActiveSession(); tab != nil {
 			c.TogglePaneZoom(tab)
@@ -95,31 +134,53 @@ func (c *Controller) View(u *ui.Context) {
 			c.PopOutSessionWindow(tab)
 		}
 	})
+	if tab != nil && tabUsesMainWindow(tab) {
+		u.OnShortcut(ui.Ctrl|ui.Shift, ui.KeyZ, func() {
+			if !u.ShortcutRepeated() {
+				c.toggleFocusMode()
+			}
+		})
+	}
+	if focused {
+		u.OnShortcut(0, ui.KeyEscape, func() { c.FocusMode = false })
+	}
 
 	// Seamless L-Shaped Matte Chassis + 14px Floating Main Stage Island (Smooth Theme Transition)
 	root.Children(func() {
-		if compact {
-			c.renderCompactTopBar(u, p, navOpen)
+		backdrop.renderWallpaper(u, p)
+		covered := c.Splash.Render(u, base)
+		allowDrag := !c.Splash.Active && !covered && !windowOverlayBlocks()
+		if focused {
+			bar := u.TitleBar()
+			titlebar := ui.Row(u.Key("focus-titlebar")).FillWidth().Height(workspaceTopBarHeight(bar, 18)).Shrink(0)
+			if allowDrag {
+				titlebar.DragWindow()
+			}
+		} else if compact {
+			c.renderCompactTopBar(u, p, navOpen, allowDrag)
 		} else {
-			c.renderSeamlessTopBar(u, p)
+			c.renderSeamlessTopBar(u, p, allowDrag)
 		}
 
 		body := ui.Row(u).Grow(1).FillWidth().AlignItems(ui.Stretch)
 		body.Children(func() {
-			if c.ShowWing && !compact {
+			if showRail {
+				c.renderPinnedNavRail(u, p)
+			}
+			if showWing {
 				c.renderRecessedTray(u, p)
 			}
 
 			leftPad := float32(0)
-			if !c.ShowWing || compact {
-				leftPad = 10
+			if !showWing && !showRail {
+				leftPad = workspaceIslandInset
 			}
-			ui.Column(u).Grow(1).FillHeight().Padding(0, 10, 10, leftPad).Transition(theme.TransMicro()).Children(func() {
-				island := ui.Column(u).Fill().Radius(theme.RadiusSurface).Clip().Background(p.Island).Transition(theme.TransSurface())
+			ui.Column(u).Grow(1).FillHeight().Padding(0, workspaceIslandInset, workspaceIslandInset, leftPad).Transition(theme.TransMicro()).Children(func() {
+				dual, stageTab := c.dualSessionVisible(u), c.FocusedSession()
+				hasTerminal := dual || tabUsesMainWindow(stageTab) && c.sessionStageShowsTerminal(stageTab, compact)
+				island := backdrop.island(u, p, hasTerminal).Transition(theme.TransSurface())
 				if c.BroadcastMode && c.ActiveTabIdx > 0 {
 					island.Border(1.5, p.Vermilion)
-				} else {
-					island.Border(1, p.BorderIsland)
 				}
 				if p.Dark {
 					island.Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.28))
@@ -128,41 +189,55 @@ func (c *Controller) View(u *ui.Context) {
 				}
 
 				island.Children(func() {
-					if tab := c.ActiveSession(); tab != nil {
-						ui.Column(u.Key("stage-sess-" + tab.ID)).Fill().Transition(theme.TransPage(c.TabSlideDir)).Children(func() {
-							if tab.DetachedWin != nil && !tab.DetachedWin.IsDestroyed() {
-								c.renderDetachedPlaceholderIsland(u, p, tab)
+					switch {
+					case dual:
+						ui.Column(u.Key("stage-dual-session")).Fill().MinWidth(0).Children(func() {
+							c.renderDualSessionSplit(u, p, c.LeftSplitSession(), backdrop)
+						})
+					case stageTab != nil:
+						ui.Column(u.Key("stage-sess-" + stageTab.ID)).Fill().MinWidth(0).
+							Transition(theme.TransPage(c.TabSlideDir)).Children(func() {
+							if !tabUsesMainWindow(stageTab) {
+								c.renderDetachedPlaceholderIsland(u, p, stageTab)
 							} else {
-								c.renderSessionIsland(u, p, tab, false)
+								c.renderSessionIsland(u, p, stageTab, backdrop, false, true)
 							}
 						})
-					} else {
-						ui.Column(u.Key("stage-hub")).Fill().Transition(theme.TransPage(c.TabSlideDir)).Children(func() {
-							c.renderHubIsland(u, p)
+					default:
+						ui.Column(u.Key("stage-hub")).Fill().MinWidth(0).
+							Transition(theme.TransPage(c.TabSlideDir)).Children(func() {
+							c.renderHubIsland(u, p, backdrop, windowOverlayBlocks())
 						})
 					}
 				})
 			})
 		})
 
-		renderToastOverlay(u, p, c.Toasts, c.DismissToast)
-		if compact && *navOpen {
-			c.renderCompactNavigation(u, p, navOpen)
+		toastBottom := float32(20)
+		if tab := c.FocusedSession(); tabUsesMainWindow(tab) && c.showsSessionCommandCapsule(u, tab, false) {
+			toastBottom = c.commandToastInset(u, false)
 		}
-		c.renderAllModals(u, p)
+		if c.backdropPreviewActive() {
+			toastBottom = max(toastBottom, c.backdropPreviewBottom(u)+2*backdropPreviewPad+controlSize(u, 34)+8)
+		}
+		renderToastOverlayAt(u, base, c.Toasts, toastBottom, c.DismissToast)
+		if compact && *navOpen {
+			c.renderCompactNavigation(u, base, navOpen)
+		}
+		c.renderAllModals(u, base)
+		c.ThemeWipe.Render(u, base)
 	})
 }
 
 func (c *Controller) renderDetachedPlaceholderIsland(u *ui.Context, p theme.Palette, tab *SessionTab) {
 	ui.Column(u).Fill().Justify(ui.Center).AlignItems(ui.Center).Padding(32).Children(func() {
 		ui.Column(u).MaxWidth(400).Padding(22, 26).Gap(14).Radius(12).Background(p.SubSheet).Transition(theme.TransModalPanel()).Children(func() {
-			ui.Text(u, tab.Title+" · 独立窗口运行中").FontSize(14).FontWeight(600).TextColor(p.TextPrimary)
+			ui.Text(u, c.displaySessionName(tab)+" · 独立窗口运行中").FontSize(14).FontWeight(600).TextColor(p.TextPrimary)
 			ui.Row(u).Gap(10).Children(func() {
 				focBtn := applyPressMicro(ui.ButtonBase(u.Key("det-focus-"+tab.ID)).Height(32).Padding(0, 14).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
 				focBtn.Children(func() { ui.Text(u, "定位窗口").FontSize(12).TextColor(p.TextPrimary) })
 				if focBtn.Clicked() && tab.DetachedWin != nil && !tab.DetachedWin.IsDestroyed() {
-					tab.DetachedWin.Show()
-					tab.DetachedWin.Focus()
+					c.PopOutSessionWindow(tab)
 				}
 
 				dockBtn := applyPressMicro(ui.ButtonBase(u.Key("det-dock-"+tab.ID)).Height(32).Padding(0, 15).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
@@ -175,263 +250,352 @@ func (c *Controller) renderDetachedPlaceholderIsland(u *ui.Context, p theme.Pale
 	})
 }
 
-func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette) {
+func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette, allowDrag bool) ui.Element {
 	bar := u.TitleBar()
-	h := max(bar.Height, float32(42))
+	h := workspaceTopBarHeight(bar, 42)
 
-	ui.Row(u).Height(h).FillWidth().
+	topbar := ui.Row(u.Key("workspace-topbar")).Height(h).FillWidth().Shrink(0).
 		Padding(0, bar.Right+12, 0, bar.Left+14).
-		AlignItems(ui.Center).
-		DragWindow().
-		Transition(theme.TransSurface()).
-		Children(func() {
-			leftW := float32(210)
-			if !c.ShowWing {
-				leftW = 128
+		AlignItems(ui.Center)
+	if allowDrag {
+		topbar.DragWindow()
+	}
+	return topbar.Children(func() {
+		leftW := float32(210)
+		if !c.ShowWing {
+			leftW = 128
+		}
+		ui.Row(u).Width(leftW).FillHeight().Shrink(0).Gap(8).AlignItems(ui.Center).Transition(theme.TransMicro()).Children(func() {
+			sideBtn := applyPressMicro(ui.ButtonBase(u.Key("toggle-wing")).
+				Padding(6).Radius(7).Label("切换侧边栏").Tooltip("切换侧边栏 (Ctrl+B)"))
+			if sideBtn.Hovered() {
+				sideBtn.Background(p.Hover)
 			}
-			ui.Row(u).Width(leftW).Shrink(0).Gap(8).AlignItems(ui.Center).Transition(theme.TransMicro()).Children(func() {
-				sideBtn := applyPressMicro(ui.ButtonBase(u.Key("toggle-wing")).
-					Padding(6).Radius(7).Label("切换侧边栏").Tooltip("切换侧边栏 (Ctrl+B)"))
-				if sideBtn.Hovered() {
-					sideBtn.Background(p.Hover)
-				}
-				sideBtn.Children(func() {
-					ui.Icon(u, theme.IconSidebar).FontSize(14.5).TextColor(p.TextSecondary)
-				})
-				if sideBtn.Clicked() {
-					c.ShowWing = !c.ShowWing
-				}
+			sideBtn.Children(func() {
+				ui.Icon(u, theme.IconSidebar).FontSize(14.5).TextColor(p.TextSecondary)
+			})
+			if sideBtn.Clicked() {
+				c.ShowWing = !c.ShowWing
+			}
 
+			brand := ui.Row(u.Key("workspace-topbar-brand")).FillHeight().Gap(5).AlignItems(ui.Center)
+			if allowDrag {
+				brand.DragWindow()
+			}
+			brand.Children(func() {
+				ui.Image(u, assets.AppLogo()).Size(27, 27).Fit(ui.Contain).Shrink(0).Role(ui.RoleNone)
 				ui.Text(u, "MewoSSH").FontSize(13).FontWeight(600).LetterSpacing(-0.2).TextColor(p.TextPrimary).SingleLine()
 			})
+		})
 
-			// Fixed Hub Entry + Dynamic Live Session Tabs
-			ui.ScrollHorizontal(u.Key("workspace-tab-strip")).Height(34).Grow(1).MinWidth(0).Scrollbars(false).Children(func() {
-				ui.Row(u).Height(34).Gap(3).AlignItems(ui.Center).Children(func() {
-					hubActive := c.ActiveTabIdx == 0
-					hubTab := applyPressMicro(ui.ButtonBase(u.Key("ctab-hub")).Height(29).Padding(0, 10).Gap(6).Radius(7).AlignItems(ui.Center))
-					if hubActive {
-						hubTab.Background(p.TrayActive)
-					} else if hubTab.Hovered() {
-						hubTab.Background(p.Hover)
-					}
-					hubTab.Children(func() {
-						ui.Icon(u, theme.IconGrid).FontSize(12.5).TextColor(p.TextSecondary)
-						col := p.TextSecondary
-						if hubActive {
-							col = p.TextPrimary
-						}
-						t := ui.Text(u, "工作台").FontSize(12).TextColor(col).SingleLine()
-						if hubActive {
-							t.FontWeight(500)
-						}
-					})
-					if hubTab.Clicked() {
-						c.SwitchActiveTab(0)
-					}
-
-					for i, sess := range c.Sessions {
-						tIdx := i + 1
-						s := sess
-						active := c.ActiveTabIdx == tIdx
-						tab := ui.Row(u.Key("sess-tab-"+s.ID)).Height(29).Padding(0, 6, 0, 10).Gap(6).Radius(7).
-							AlignItems(ui.Center).Transition(theme.TransListItem(i))
-						if active {
-							tab.Background(p.TrayActive)
-						} else if tab.Hovered() {
-							tab.Background(p.Hover)
-						}
-						tab.Children(func() {
-							clickArea := applyPressMicro(ui.ButtonBase(u.Key("sess-sel-" + s.ID)).Height(27).Gap(6).AlignItems(ui.Center))
-							clickArea.Children(func() {
-								if s.State == SessionConnecting {
-									ui.Spinner(u).FontSize(10.5).TextColor(p.Live)
-								} else {
-									dotCol := p.Live
-									if s.State == SessionDisconnected {
-										dotCol = p.Vermilion
-									} else if c.BroadcastMode && s.InBroadcast {
-										dotCol = p.Vermilion
-									}
-									ui.Box(u).Size(6, 6).Radius(99).Background(dotCol).Transition(theme.TransMicro())
-								}
-
-								col := p.TextSecondary
-								if active {
-									col = p.TextPrimary
-								}
-								txt := ui.Text(u, c.displaySessionName(s)).FontSize(12).TextColor(col).SingleLine()
-								if active {
-									txt.FontWeight(500)
-								}
-								if s.DetachedWin != nil && !s.DetachedWin.IsDestroyed() {
-									ui.Text(u, "独立").FontSize(9.5).TextColor(p.Live).SingleLine()
-								} else if active && s.RTTText != "" {
-									ui.Text(u, s.RTTText).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
-								}
-							})
-							if clickArea.Clicked() {
-								c.SwitchActiveTab(tIdx)
-								if s.DetachedWin != nil && !s.DetachedWin.IsDestroyed() {
-									s.DetachedWin.Show()
-									s.DetachedWin.Focus()
-								}
-							}
-
-							if active || tab.Hovered() {
-								xBtn := closeButton(u, p, "sess-close-"+s.ID, "关闭会话", 21)
-								if xBtn.Clicked() {
-									c.RequestCloseTab(tIdx)
-								}
-							}
-						})
-
-						cm := ui.ContextMenuBase(u, tab, &s.TabMenuOpen)
-						cm.Popup(func(panel ui.Element) {
-							panel.Width(204).Padding(5).Radius(10).Background(p.Dock).Border(1, p.BorderStrong).Transition(theme.TransPopover())
-							panel.Children(func() {
-								if s.DetachedWin != nil && !s.DetachedWin.IsDestroyed() {
-									renderContextMenuItem(u, cm, p, theme.IconSidebar, "合并回主窗口", "", false, func() {
-										c.DockBackSession(s)
-									})
-								} else {
-									renderContextMenuItem(u, cm, p, theme.IconExternal, "独立窗口打开", "Ctrl+Shift+N", false, func() {
-										c.PopOutSessionWindow(s)
-									})
-								}
-								renderContextMenuItem(u, cm, p, theme.IconSplitRight, "水平分屏", "Ctrl+Shift+D", false, func() {
-									c.SwitchActiveTab(tIdx)
-									c.SplitSessionPane(s, SplitHorizontal)
-								})
-								renderContextMenuItem(u, cm, p, theme.IconDockBottom, "垂直分屏", "Ctrl+Shift+E", false, func() {
-									c.SwitchActiveTab(tIdx)
-									c.SplitSessionPane(s, SplitVertical)
-								})
-								renderContextMenuItem(u, cm, p, theme.IconTrash, "关闭会话", "", true, func() {
-									c.RequestCloseTab(tIdx)
-								})
-							})
-						})
-					}
-
-					locBtn := applyPressMicro(ui.ButtonBase(u.Key("top-local-shell")).Height(27).Padding(0, 8).Gap(5).Radius(7).
-						AlignItems(ui.Center).Label("新建本机终端").Tooltip("新建本机终端 (Ctrl+T)"))
-					if locBtn.Hovered() {
-						locBtn.Background(p.Hover)
-					}
-					locBtn.Children(func() {
-						ui.Icon(u, theme.IconTerminal).FontSize(12.5).TextColor(p.TextMuted)
-					})
-					if locBtn.Clicked() {
-						c.OpenLocalShellTab()
-					}
-
-					plusBtn := applyPressMicro(ui.ButtonBase(u.Key("top-new-ssh")).Padding(5, 7).Radius(7).Label("新建主机").Tooltip("新建主机 (Ctrl+N)"))
-					if plusBtn.Hovered() {
-						plusBtn.Background(p.Hover)
-					}
-					plusBtn.Children(func() {
-						ui.Icon(u, theme.IconPlus).FontSize(13.5).TextColor(p.TextMuted)
-					})
-					if plusBtn.Clicked() {
-						c.OpenNewHostModal()
-					}
-				})
-			})
-
-			// Right Control Cluster
-			ui.Row(u).Gap(4).AlignItems(ui.Center).Children(func() {
-				cmdBtn := applyPressMicro(ui.ButtonBase(u.Key("top-cmdk")).Height(27).Padding(0, 9).Gap(6).Radius(7).
-					Border(1, p.BorderSubtle).AlignItems(ui.Center).Label("搜索").Tooltip("命令面板 (Ctrl+K)"))
-				if cmdBtn.Hovered() {
-					cmdBtn.Background(p.Hover)
+		// Fixed Hub Entry + Dynamic Live Session Tabs
+		ui.ScrollHorizontal(u.Key("workspace-tab-strip")).Height(34).Shrink(1).MinWidth(0).Scrollbars(false).Children(func() {
+			ui.Row(u).Height(34).Gap(3).AlignItems(ui.Center).Children(func() {
+				hubActive := c.ActiveTabIdx == 0
+				hubTab := applyPressMicro(ui.ButtonBase(u.Key("ctab-hub")).Height(29).Padding(0, 10).Gap(6).Radius(7).AlignItems(ui.Center))
+				if hubActive {
+					hubTab.Background(p.TrayActive)
+				} else if hubTab.Hovered() {
+					hubTab.Background(p.Hover)
 				}
-				cmdBtn.Children(func() {
-					ui.Icon(u, theme.IconSearch).FontSize(12).TextColor(p.TextMuted)
-					ui.Text(u, "搜索").FontSize(11.5).TextColor(p.TextSecondary).SingleLine()
-					ui.Text(u, "Ctrl+K").Font(theme.ContextMono(u)).FontSize(10).TextColor(p.TextMuted).SingleLine()
-				})
-				if cmdBtn.Clicked() {
-					c.CmdPaletteOpen = true
-					c.CmdPaletteCursor = 0
-				}
-
-				// Live Transfer Queue Trigger & Anchored Popover
-				runningCnt, speedSum := c.transferSummary()
-				xferBtn := applyPressMicro(ui.ButtonBase(u.Key("top-xfer")).Height(28).Padding(0, 9).Gap(6).Radius(7).
-					AlignItems(ui.Center).Label("传输队列").Tooltip("传输队列"))
-				if c.ShowTransfers {
-					xferBtn.Background(p.LiveSoft).Border(1, p.Live)
-				} else if xferBtn.Hovered() {
-					xferBtn.Background(p.Hover)
-				}
-				xferBtn.Children(func() {
-					if runningCnt > 0 {
-						ui.Spinner(u).FontSize(11).TextColor(p.Live)
-						ui.Text(u, fmt.Sprintf("%s/s", mewosftp.FormatIECBytes(speedSum))).
-							Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.Live).SingleLine()
-					} else {
-						ui.Icon(u, theme.IconTransfer).FontSize(13).TextColor(p.TextSecondary)
-					}
-				})
-				if xferBtn.Clicked() {
-					c.ShowTransfers = !c.ShowTransfers
-				}
-				c.renderAnchoredTransferPopover(u, p, xferBtn)
-
-				// Privacy Shutter
-				privBtn := applyPressMicro(ui.ButtonBase(u.Key("top-privacy")).Height(28).Padding(0, 8).Gap(5).Radius(7).
-					AlignItems(ui.Center).Label("隐私脱敏").Tooltip("切换地址脱敏"))
-				if c.PrivacyMask {
-					privBtn.Background(p.VermilionSoft)
-				} else if privBtn.Hovered() {
-					privBtn.Background(p.Hover)
-				}
-				privBtn.Children(func() {
-					ic := theme.IconEye
+				hubTab.Children(func() {
+					ui.Icon(u, theme.IconGrid).FontSize(12.5).TextColor(p.TextSecondary)
 					col := p.TextSecondary
-					if c.PrivacyMask {
-						ic = theme.IconEyeOff
-						col = p.Vermilion
+					if hubActive {
+						col = p.TextPrimary
 					}
-					ui.Icon(u, ic).FontSize(14).TextColor(col).ContentTransition(ui.ContentTransition{})
-					if c.PrivacyMask {
-						ui.Text(u, "已脱敏").FontSize(11.5).FontWeight(500).TextColor(p.Vermilion).SingleLine()
+					t := ui.Text(u, "工作台").FontSize(12).TextColor(col).SingleLine()
+					if hubActive {
+						t.FontWeight(500)
 					}
 				})
-				if privBtn.Clicked() {
-					c.SetAppearance(c.Prefs.Dark, !c.PrivacyMask)
+				if hubTab.Clicked() {
+					c.SwitchActiveTab(0)
 				}
 
-				// Theme Switch (Smooth Icon + Surface Transition)
-				thIcon := theme.IconSun
-				if !c.Prefs.Dark {
-					thIcon = theme.IconMoon
+				var closing *SessionTab
+				for i, sess := range c.Sessions {
+					tIdx := i + 1
+					s := sess
+					active := c.FocusedSession() == s
+					name := c.displaySessionTabLabel(s)
+					tab := ui.Row(u.Key("sess-tab-"+s.ID)).Height(29).Padding(0, 6, 0, 10).Gap(6).Radius(7).
+						AlignItems(ui.Center).Transition(theme.TransListItem(i))
+					if active {
+						tab.Background(p.TrayActive)
+					} else if tab.Hovered() {
+						tab.Background(p.Hover)
+					}
+					tab.Children(func() {
+						clickArea := applyPressMicro(ui.ButtonBase(u.Key("sess-sel-" + s.ID)).
+							Height(27).Gap(6).AlignItems(ui.Center).Label(name).AccessSelected(active))
+						clickArea.Children(func() {
+							if s.State == SessionConnecting {
+								ui.Spinner(u).FontSize(10.5).TextColor(p.Live)
+							} else {
+								dotCol := p.Live
+								if s.State == SessionDisconnected {
+									dotCol = p.Vermilion
+								} else if c.BroadcastMode && s.InBroadcast {
+									dotCol = p.Vermilion
+								}
+								ui.Box(u).Size(6, 6).Radius(99).Background(dotCol).Transition(theme.TransMicro())
+							}
+
+							col := p.TextSecondary
+							if active {
+								col = p.TextPrimary
+							}
+							txt := ui.Text(u, name).FontSize(12).TextColor(col).SingleLine()
+							if active {
+								txt.FontWeight(500)
+							}
+							if s.DetachedWin != nil && !s.DetachedWin.IsDestroyed() {
+								ui.Text(u, "独立").FontSize(9.5).TextColor(p.Live).SingleLine()
+							} else if active && s.RTTText != "" {
+								ui.Text(u, s.RTTText).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
+							}
+						})
+						if clickArea.Clicked() {
+							c.SelectSessionTab(tIdx)
+						}
+
+						if active || tab.Hovered() {
+							xBtn := closeButton(u, p, "sess-close-"+s.ID, "关闭会话", 21)
+							if xBtn.Clicked() {
+								closing = s
+							}
+						}
+					})
+
+					cm := ui.ContextMenuBase(u, tab, &s.TabMenuOpen)
+					cm.Popup(func(panel ui.Element) {
+						panel.Width(204).Padding(5).Radius(10).Background(c.workspacePalette(p.Dark).Dock).Border(1, p.BorderStrong).Transition(theme.TransPopover())
+						panel.Children(func() {
+							c.renderSessionMenuActions(u, cm, p, s)
+							if s.DetachedWin != nil && !s.DetachedWin.IsDestroyed() {
+								renderContextMenuItem(u, cm, p, theme.IconSidebar, "合并回主窗口", "", false, func() {
+									c.DockBackSession(s)
+								})
+							} else {
+								renderContextMenuItem(u, cm, p, theme.IconExternal, "移到独立窗口", "Ctrl+Shift+N", false, func() {
+									c.PopOutSessionWindow(s)
+								})
+							}
+							renderContextMenuItem(u, cm, p, theme.IconSplitRight, "水平分屏", "Ctrl+Shift+D", false, func() {
+								c.SelectSessionTab(tIdx)
+								c.SplitSessionPane(s, SplitHorizontal)
+							})
+							renderContextMenuItem(u, cm, p, theme.IconDockBottom, "垂直分屏", "Ctrl+Shift+E", false, func() {
+								c.SelectSessionTab(tIdx)
+								c.SplitSessionPane(s, SplitVertical)
+							})
+							renderContextMenuItem(u, cm, p, theme.IconTrash, "关闭会话", "", true, func() {
+								closing = s
+							})
+						})
+					})
 				}
-				thBtn := applyPressMicro(ui.ButtonBase(u.Key("top-theme")).Padding(6, 7).Radius(7).Label("切换主题").Tooltip("切换深色 / 浅色主题"))
-				if thBtn.Hovered() {
-					thBtn.Background(p.Hover)
-				}
-				thBtn.Children(func() {
-					ui.Icon(u, thIcon).FontSize(14).TextColor(p.TextSecondary).ContentTransition(ui.ContentTransition{})
-				})
-				if thBtn.Clicked() {
-					c.SetAppearance(!c.Prefs.Dark, c.PrivacyMask)
+				if closing != nil {
+					c.RequestCloseTab(c.sessionTabIndex(closing))
 				}
 
-				// Preferences Trigger
-				prefBtn := applyPressMicro(ui.ButtonBase(u.Key("top-settings")).Padding(6, 7).Radius(7).Label("设置").Tooltip("设置 (Ctrl+,)"))
-				if prefBtn.Hovered() {
-					prefBtn.Background(p.Hover)
+				locBtn := applyPressMicro(ui.ButtonBase(u.Key("top-local-shell")).Height(27).Padding(0, 8).Gap(5).Radius(7).
+					AlignItems(ui.Center).Label("新建本机终端").Tooltip("新建本机终端 (Ctrl+T)"))
+				if locBtn.Hovered() {
+					locBtn.Background(p.Hover)
 				}
-				prefBtn.Children(func() {
-					ui.Icon(u, theme.IconSettings).FontSize(14).TextColor(p.TextSecondary)
+				locBtn.Children(func() {
+					ui.Icon(u, theme.IconTerminal).FontSize(12.5).TextColor(p.TextMuted)
 				})
-				if prefBtn.Clicked() {
-					c.OpenSettings()
+				if locBtn.Clicked() {
+					c.OpenLocalShellTab()
+				}
+
+				plusBtn := applyPressMicro(ui.ButtonBase(u.Key("top-new-ssh")).Padding(5, 7).Radius(7).Label("新建主机").Tooltip("新建主机 (Ctrl+N)"))
+				if plusBtn.Hovered() {
+					plusBtn.Background(p.Hover)
+				}
+				plusBtn.Children(func() {
+					ui.Icon(u, theme.IconPlus).FontSize(13.5).TextColor(p.TextMuted)
+				})
+				if plusBtn.Clicked() {
+					c.OpenNewHostModal()
 				}
 			})
 		})
+
+		dragFill := ui.Box(u.Key("workspace-topbar-drag")).Grow(1).FillHeight().MinWidth(28)
+		if allowDrag {
+			dragFill.DragWindow()
+		}
+
+		// Right Control Cluster
+		ui.Row(u).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
+			// Live Transfer Queue Trigger & Anchored Popover
+			runningCnt, speedSum := c.transferSummary()
+			xferBtn := applyPressMicro(ui.ButtonBase(u.Key("top-xfer")).Height(28).Padding(0, 9).Gap(6).Radius(7).
+				AlignItems(ui.Center).Label("传输队列").Tooltip("传输队列"))
+			if c.ShowTransfers {
+				xferBtn.Background(p.LiveSoft).Border(1, p.Live)
+			} else if xferBtn.Hovered() {
+				xferBtn.Background(p.Hover)
+			}
+			xferBtn.Children(func() {
+				if runningCnt > 0 {
+					ui.Spinner(u).FontSize(11).TextColor(p.Live)
+					ui.Text(u, fmt.Sprintf("%s/s", mewosftp.FormatIECBytes(speedSum))).
+						Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.Live).SingleLine()
+				} else {
+					ui.Icon(u, theme.IconTransfer).FontSize(13).TextColor(p.TextSecondary)
+				}
+			})
+			if xferBtn.Clicked() {
+				c.ShowTransfers = !c.ShowTransfers
+			}
+			c.renderAnchoredTransferPopover(u, p, xferBtn)
+
+			// Privacy Shutter
+			privBtn := applyPressMicro(ui.ButtonBase(u.Key("top-privacy")).Height(28).Padding(0, 8).Gap(5).Radius(7).
+				AlignItems(ui.Center).Label("隐私脱敏").Tooltip("切换地址脱敏"))
+			if c.PrivacyMask {
+				privBtn.Background(p.VermilionSoft)
+			} else if privBtn.Hovered() {
+				privBtn.Background(p.Hover)
+			}
+			privBtn.Children(func() {
+				ic := theme.IconEye
+				col := p.TextSecondary
+				if c.PrivacyMask {
+					ic = theme.IconEyeOff
+					col = p.Vermilion
+				}
+				ui.Icon(u, ic).FontSize(14).TextColor(col).ContentTransition(ui.ContentTransition{})
+				if c.PrivacyMask {
+					ui.Text(u, "已脱敏").FontSize(11.5).FontWeight(500).TextColor(p.Vermilion).SingleLine()
+				}
+			})
+			if privBtn.Clicked() {
+				c.SetPrivacyMask(!c.PrivacyMask)
+			}
+
+			// Theme Switch (Smooth Icon + Surface Transition)
+			thIcon := theme.IconSun
+			if !p.Dark {
+				thIcon = theme.IconMoon
+			}
+			thBtn := applyPressMicro(ui.ButtonBase(u.Key("top-theme")).Size(28, 28).Center().
+				Radius(7).Label("切换主题").Tooltip("切换深色 / 浅色主题"))
+			if thBtn.Hovered() {
+				thBtn.Background(p.Hover)
+			}
+			thBtn.Children(func() {
+				ui.Icon(u, thIcon).FontSize(14).TextColor(p.TextSecondary).ContentTransition(ui.ContentTransition{})
+			})
+			if thBtn.Clicked() {
+				c.SetDarkMode(false, !p.Dark)
+			}
+
+			// Preferences Trigger
+			prefBtn := applyPressMicro(ui.ButtonBase(u.Key("top-settings")).Size(28, 28).Center().
+				Radius(7).Label("设置").Tooltip("设置 (Ctrl+,)"))
+			if prefBtn.Hovered() {
+				prefBtn.Background(p.Hover)
+			}
+			prefBtn.Children(func() {
+				ui.Icon(u, theme.IconSettings).FontSize(14).TextColor(p.TextSecondary)
+			})
+			if prefBtn.Clicked() {
+				c.OpenSettingsFromTopBar()
+			}
+
+			cmdBtn := applyPressMicro(ui.ButtonBase(u.Key("top-cmdk")).Height(28).Padding(0, 9).Gap(6).Radius(7).
+				Border(1, p.BorderSubtle).AlignItems(ui.Center).Label("搜索").Tooltip("搜索 (Ctrl+K)"))
+			if cmdBtn.Hovered() {
+				cmdBtn.Background(p.Hover)
+			}
+			cmdBtn.Children(func() {
+				ui.Icon(u, theme.IconSearch).FontSize(12).TextColor(p.TextMuted)
+				ui.Text(u, "搜索").FontSize(11.5).TextColor(p.TextSecondary).SingleLine()
+				ui.Text(u, "Ctrl+K").Font(theme.ContextMono(u)).FontSize(10).TextColor(p.TextMuted).SingleLine()
+			})
+			if cmdBtn.Clicked() {
+				c.CmdPaletteOpen, c.CmdPaletteCursor = true, 0
+			}
+			c.renderTopAccount(u, p, 0, 28)
+		})
+	})
+}
+
+func (c *Controller) renderTopAccount(u *ui.Context, p theme.Palette, width, height float32) {
+	st := &c.SyncSettings
+	login := !st.SignedIn && (st.Backend == SyncBackendOff || st.Backend == "" || st.Backend == SyncBackendMewoCloud)
+	key, label, tip := "top-sync", c.syncIndicator(), ""
+	icon, ink := theme.IconRefresh, p.TextSecondary
+	hasConflicts := st.ConflictCount > 0
+	if login {
+		key, label, tip = "top-account", "登录", "登录或注册 MewoCloud 账号"
+		icon, ink = theme.IconKey, p.Accent
+	} else {
+		tip = label
+		if st.SignedIn {
+			tip += " · 已登录"
+			if st.UserEmail != "" {
+				email := syncDisplayText(st.UserEmail, false)
+				if c.PrivacyMask {
+					email = syncMaskedAccount(st.UserEmail)
+				}
+				tip += " · " + email
+			}
+		}
+		if st.Syncing {
+			ink = p.Accent
+		} else if st.SyncUnlocked && st.LastSyncText != "" && !st.StatusIsError && st.PendingChanges == 0 && !hasConflicts {
+			ink = p.Live
+		}
+	}
+
+	btn := applyPressMicro(ui.ButtonBase(u.Key(key)).Height(height).Shrink(0).
+		Radius(7).AlignItems(ui.Center).Justify(ui.Center).Label(label).Tooltip(tip))
+	switch {
+	case width > 0:
+		btn.Size(width, height).Padding(0).Gap(3)
+	case login:
+		btn.Padding(0, 8).Gap(5)
+	default:
+		btn.Padding(0, 9).Gap(6)
+	}
+	if !login {
+		btn.Border(1, p.BorderSubtle)
+	}
+	if btn.Hovered() || btn.FocusVisible() {
+		btn.Background(p.Hover)
+	} else if login {
+		btn.Background(p.AccentSoft)
+	}
+	btn.Children(func() {
+		ui.Icon(u, icon).FontSize(13).TextColor(ink)
+		if width == 0 {
+			text := "同步"
+			if login {
+				text = "登录"
+			}
+			ui.Text(u, text).FontSize(11.5).FontWeight(500).TextColor(ink).SingleLine()
+		}
+		if !login && hasConflicts {
+			ui.Box(u).Size(5, 5).Shrink(0).Radius(3).Background(p.Vermilion)
+		}
+	})
+	btn.OnClick(func() {
+		switch {
+		case login:
+			c.OpenAuthModal(false)
+		case hasConflicts:
+			c.OpenSyncConflictsModal()
+		default:
+			c.OpenSyncSettingsPage()
+		}
+	})
 }
 
 func (c *Controller) transferSummary() (running int, speedBps int64) {
@@ -448,8 +612,63 @@ func (c *Controller) transferSummary() (running int, speedBps int64) {
 
 // --- Clean Left Sidebar (Zero "体征 / 片段 / 进程" Clutter, Requirement 5) ---
 
+func (c *Controller) renderPinnedNavRail(u *ui.Context, p theme.Palette) {
+	ui.Column(u.Key("pinned-nav-rail")).Width(workspaceRailWidth).FillHeight().Shrink(0).
+		Padding(6, 7, 14, 7).AlignItems(ui.Center).Gap(4).
+		Radius(theme.RadiusSurface).Background(p.SubSheet).Border(1, p.BorderSubtle).
+		Transition(theme.TransSidebarWidth()).Children(func() {
+		button := func(key, label, tip string, icon *ui.SVG, active bool) ui.Element {
+			b := applyPressMicro(ui.ButtonBase(u.Key(key)).Size(36, 36).Shrink(0).Center().
+				Radius(theme.RadiusGroup).Label("常驻导航 · " + label).Tooltip(tip).Selected(active).FocusRingColor(p.Accent))
+			ink, marker := p.TextSecondary, ui.Transparent
+			switch {
+			case active:
+				b.Background(p.AccentSoft)
+				ink, marker = p.Accent, p.Accent
+			case b.Pressed(), b.Hovered(), b.FocusVisible():
+				b.Background(p.Hover)
+				ink = p.TextPrimary
+			}
+			b.Children(func() {
+				ui.Box(u).Absolute().Left(0).Top(11).Size(2.5, 14).Radius(2).
+					Background(marker).Transition(theme.TransMicro())
+				ui.Icon(u, icon).FontSize(17).TextColor(ink)
+			})
+			return b
+		}
+
+		inSession := c.ActiveSession() != nil
+		for i, dest := range workbenchDestinations {
+			button(fmt.Sprintf("rail-hub-%d", i), dest.name, dest.name, dest.icon, !inSession && c.HubSection == i).OnClick(func() {
+				c.SwitchActiveTab(0)
+				c.SwitchHubSection(i)
+			})
+		}
+		ui.Box(u).Width(22).Height(1).Background(p.BorderSubtle).Margin(4, 0)
+
+		shellIcon := theme.IconTerminal
+		if len(c.Sessions) > 0 {
+			button("rail-session", "当前会话", "当前会话", theme.IconTerminal, inSession).OnClick(func() {
+				if c.ActiveSession() == nil {
+					c.SelectSessionTab(1)
+				}
+			})
+			shellIcon = theme.IconPlus
+		}
+		button("rail-local", "本机终端", "新建本机终端 (Ctrl+T)", shellIcon, false).OnClick(c.OpenLocalShellTab)
+
+		ui.Box(u).Grow(1)
+		mcpActive := c.SettingsOpen && c.SettingsPage == settingsMCP
+		button("pinned-nav-mcp", "MCP 与审计", "MCP 与审计", theme.IconShield, mcpActive).OnClick(func() {
+			c.settingsOpenFromTopBar = false
+			c.OpenMCPSettingsPage()
+		})
+		button("pinned-nav-settings", "设置", "设置 (Ctrl+,)", theme.IconSettings, c.SettingsOpen && !mcpActive).OnClick(c.OpenSettings)
+	})
+}
+
 func (c *Controller) renderRecessedTray(u *ui.Context, p theme.Palette) {
-	ui.Column(u.Key("left-sidebar")).Width(220).FillHeight().Shrink(0).
+	ui.Column(u.Key("left-sidebar")).Width(workspaceTrayWidth).FillHeight().Shrink(0).
 		Padding(6, 12, 14, 12).
 		Transition(theme.TransSidebarWidth()).
 		Children(func() {
@@ -461,52 +680,42 @@ func (c *Controller) renderRecessedTray(u *ui.Context, p theme.Palette) {
 		})
 }
 
+func (c *Controller) renderWorkbenchNavigation(u *ui.Context, p theme.Palette, keyPrefix string, fromSession bool) {
+	counts := [...]int{len(c.Connections), len(c.SSHKeys), len(c.ForwardRules) + len(c.Proxies)}
+	ui.Column(u).Gap(2).Shrink(0).Children(func() {
+		ui.Text(u, "导航").FontSize(11).FontWeight(500).TextColor(p.TextMuted).Padding(0, 8, 4, 8)
+		for i, dest := range workbenchDestinations {
+			renderBraunTrayNavRow(u, p, fmt.Sprintf("%s%d", keyPrefix, i), dest.icon, dest.name, fmt.Sprint(counts[i]), !fromSession && c.HubSection == i, func() {
+				if fromSession {
+					c.SwitchActiveTab(0)
+				}
+				c.SwitchHubSection(i)
+			})
+		}
+	})
+}
+
 func (c *Controller) renderHubTray(u *ui.Context, p theme.Palette) {
 	ui.Column(u).Fill().Gap(10).Children(func() {
+		if c.Prefs.PinnedNavBar && c.effectivePinnedNavBarStyle() == "full" {
+			c.renderWorkbenchNavigation(u, p, "hub-m", false)
+		}
 		ui.Scroll(u).Grow(1).FillWidth().Children(func() {
 			ui.Column(u).FillWidth().Gap(18).Children(func() {
-				ui.Column(u).Gap(2).Children(func() {
-					ui.Text(u, "导航").FontSize(11).FontWeight(500).TextColor(p.TextMuted).Padding(0, 8, 4, 8)
-					renderBraunTrayNavRow(u, p, "hub-m0", theme.IconServer, "主机", fmt.Sprintf("%d", len(c.Connections)), c.HubSection == 0, func() {
-						c.SwitchHubSection(0)
-					})
-					renderBraunTrayNavRow(u, p, "hub-m1", theme.IconKey, "密钥与凭据", fmt.Sprintf("%d", len(c.SSHKeys)), c.HubSection == 1, func() {
-						c.SwitchHubSection(1)
-					})
-					renderBraunTrayNavRow(u, p, "hub-m2", theme.IconRoute, "端口转发", fmt.Sprintf("%d", len(c.ForwardRules)+len(c.Proxies)), c.HubSection == 2, func() {
-						c.SwitchHubSection(2)
-					})
-					renderBraunTrayNavRow(u, p, "hub-m3", theme.IconSettings, "设置", "", c.SettingsOpen, c.OpenSettings)
-				})
+				if !c.Prefs.PinnedNavBar {
+					c.renderWorkbenchNavigation(u, p, "hub-m", false)
+				}
 
-				if c.HubSection == 0 {
+				switch c.HubSection {
+				case 0:
 					c.renderHostGroups(u, p, func() {})
+				case 1:
+					c.renderSidebarKeyGroups(u, p, func() {})
 				}
 			})
 		})
 
-		// Pinned Bottom-Left Status Card (Requirement 1)
-		ui.Column(u.Key("hub-bottom-status")).FillWidth().Shrink(0).
-			Padding(10, 11).Gap(6).Radius(10).
-			Background(p.Island).Border(1, p.BorderSubtle).
-			Transition(theme.TransSurface()).
-			Children(func() {
-				ui.Row(u).AlignItems(ui.Center).MarginBottom(1).Children(func() {
-					ui.Text(u, "状态").FontSize(11).FontWeight(600).TextColor(p.TextMuted).Grow(1)
-					dotCol := p.Live
-					if c.Vault.IsLocked() {
-						dotCol = p.Vermilion
-					}
-					ui.Box(u).Size(6, 6).Radius(99).Background(dotCol)
-				})
-				vTxt := "已解锁"
-				if c.Vault.IsLocked() {
-					vTxt = "已锁定"
-				}
-				renderQuietKeyVal(u, p, "保险箱", vTxt)
-				renderQuietKeyVal(u, p, "密钥", fmt.Sprintf("%d", len(c.SSHKeys)))
-				renderQuietKeyVal(u, p, "活跃隧道", fmt.Sprintf("%d", c.ActiveTunnelCount()))
-			})
+		c.renderHubStatus(u, p)
 	})
 }
 
@@ -625,8 +834,12 @@ func (c *Controller) renderFolderTreeRows(u *ui.Context, p theme.Palette, parent
 }
 
 func (c *Controller) renderSessionSidebar(u *ui.Context, p theme.Palette) {
-	tab := c.ActiveSession()
+	dual := c.dualSessionVisible(u)
+	left, right := c.LeftSplitSession(), c.RightSplitSession()
 	ui.Column(u).Fill().Gap(10).Children(func() {
+		if c.Prefs.PinnedNavBar && c.effectivePinnedNavBarStyle() == "full" {
+			c.renderWorkbenchNavigation(u, p, "sess-nav-", true)
+		}
 		ui.Scroll(u).Grow(1).FillWidth().Children(func() {
 			ui.Column(u).FillWidth().Gap(18).Children(func() {
 				// Active Sessions List
@@ -640,56 +853,14 @@ func (c *Controller) renderSessionSidebar(u *ui.Context, p theme.Palette) {
 						}
 					})
 
-					for i, s := range c.Sessions {
-						tIdx := i + 1
-						sess := s
-						isFocused := c.ActiveTabIdx == tIdx
-						row := applyPressMicro(ui.ButtonBase(u.Key("tray-sess-"+sess.ID)).
-							Padding(7, 8, 7, 0).Radius(8).FillWidth().AlignItems(ui.Center))
-						if isFocused {
-							row.Background(p.TrayActive)
-						} else if row.Hovered() {
-							row.Background(p.Hover)
+					var closing *SessionTab
+					for i, sess := range c.Sessions {
+						if c.renderSidebarSessionRow(u, p, sess, i+1, dual && (sess == left || sess == right), sess == right) {
+							closing = sess
 						}
-						row.Children(func() {
-							tickCol := ui.Transparent
-							if isFocused {
-								tickCol = p.Vermilion
-							}
-							ui.Box(u).Size(2.5, 15).Radius(2).Background(tickCol).Transition(theme.TransMicro()).MarginRight(5.5)
-
-							ui.Column(u).Grow(1).Gap(1).Children(func() {
-								ui.Row(u).AlignItems(ui.Center).Gap(6).Children(func() {
-									col := p.TextSecondary
-									if isFocused {
-										col = p.TextPrimary
-									}
-									txt := ui.Text(u, c.displaySessionName(sess)).FontSize(12.5).TextColor(col).Grow(1).SingleLine()
-									if isFocused {
-										txt.FontWeight(500)
-									}
-									if c.BroadcastMode {
-										renderCheckSquare(u, p, sess.InBroadcast, p.Vermilion)
-									} else if sess.State == SessionConnecting {
-										ui.Spinner(u).FontSize(10.5).TextColor(p.Live)
-									} else {
-										ui.Text(u, sess.RTTText).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextMuted)
-									}
-								})
-								sub := "本机 Shell"
-								if !sess.IsLocal {
-									sub = c.maskEndpoint(sess.ConnCfg.Username, sess.ConnCfg.Host, sess.ConnCfg.Port)
-								}
-								ui.Text(u, sub).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
-							})
-						})
-						if row.Clicked() {
-							if c.BroadcastMode {
-								sess.InBroadcast = !sess.InBroadcast
-							} else {
-								c.SwitchActiveTab(tIdx)
-							}
-						}
+					}
+					if closing != nil {
+						c.RequestCloseTab(c.sessionTabIndex(closing))
 					}
 				})
 
@@ -740,59 +911,145 @@ func (c *Controller) renderSessionSidebar(u *ui.Context, p theme.Palette) {
 		})
 
 		// Bottom-Left Pinned Server Performance Switcher + Server Info Card (Requirement 2)
-		if tab != nil {
+		if tab := c.FocusedSession(); tab != nil {
 			c.renderSessionBottomLeftDock(u, p, tab)
 		}
 	})
 }
 
+func (c *Controller) renderSidebarSessionRow(u *ui.Context, p theme.Palette, tab *SessionTab, idx int, inSplit, right bool) (closeRequested bool) {
+	focused := c.FocusedSession() == tab
+	name := c.displaySessionTabLabel(tab)
+	row := applyPressMicro(ui.ButtonBase(u.Key("tray-sess-"+tab.ID)).FillWidth().MinWidth(0).Height(32).
+		Padding(0, 8).Gap(8).Radius(7).AlignItems(ui.Center).Label(name).AccessSelected(focused))
+	if focused {
+		row.Background(p.TrayActive)
+	} else if row.Hovered() {
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		renderSessionStatusDot(u, p, tab.State)
+		ink := p.TextSecondary
+		if focused {
+			ink = p.TextPrimary
+		}
+		ui.Text(u, name).FontSize(12.5).TextColor(ink).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
+		if c.BroadcastMode {
+			renderCheckSquare(u, p, tab.InBroadcast, p.Vermilion)
+		} else if inSplit {
+			label := "左"
+			if right {
+				label = "右"
+			}
+			ui.Text(u, label).FontSize(10.5).TextColor(p.TextMuted)
+		}
+	})
+	row.OnClick(func() {
+		if c.BroadcastMode {
+			tab.InBroadcast = !tab.InBroadcast
+		} else {
+			c.SelectSessionTab(idx)
+		}
+	})
+	open := ui.Local(row, "context-menu", func() bool { return false })
+	cm := ui.ContextMenuBase(u, row, open)
+	cm.Popup(func(panel ui.Element) {
+		panel.Width(188).Padding(5).Radius(10).Background(c.workspacePalette(p.Dark).Dock).
+			Border(1, p.BorderStrong).Transition(theme.TransPopover()).Children(func() {
+			c.renderSessionMenuActions(u, cm, p, tab)
+			renderContextMenuItem(u, cm, p, theme.IconTrash, "关闭会话", "", true, func() { closeRequested = true })
+		})
+	})
+	return closeRequested
+}
+
+func renderSessionStatusDot(u *ui.Context, p theme.Palette, state SessionState) {
+	ink := p.Live
+	switch state {
+	case SessionConnecting:
+		ink = p.Accent
+	case SessionDisconnected:
+		ink = p.Vermilion
+	}
+	ui.Box(u).Size(6, 6).Shrink(0).Radius(3).Background(ink)
+}
+
+func (c *Controller) renderSessionMenuActions(u *ui.Context, cm ui.MenuParts, p theme.Palette, tab *SessionTab) {
+	renderContextMenuItem(u, cm, p, theme.IconPlus, "新建同主机连接", "", false, func() { c.duplicateSession(tab) })
+	label, action := c.dualSessionRightAction(tab)
+	renderContextMenuItem(u, cm, p, theme.IconSplitRight, label, "", false, action)
+}
+
 // --- Hub Island Views (Animated Route Transitions + Concise Copy + Key DropZone) ---
 
-func (c *Controller) renderHubIsland(u *ui.Context, p theme.Palette) {
+func (c *Controller) renderHubIsland(u *ui.Context, p theme.Palette, backdrop windowBackdrop, blocked bool) {
 	ui.Column(u.Key(fmt.Sprintf("hub-route-%d", c.HubSection))).Fill().
 		Transition(theme.TransPage(c.PageSlideDir)).
 		Children(func() {
 			switch c.HubSection {
 			case 1:
-				c.renderVaultKeysIsland(u, p)
+				c.renderVaultKeysIsland(u, p, backdrop, blocked)
 			case 2:
-				c.renderTunnelsHubIsland(u, p)
+				c.renderTunnelsHubIsland(u, p, backdrop, blocked)
 			default:
-				c.renderHostDirectoryIsland(u, p)
+				c.renderHostDirectoryIsland(u, p, backdrop, blocked)
 			}
 		})
 }
 
-func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette) {
-	compact := compactWorkspace(u)
-	padY, padX := float32(26), float32(34)
-	if compact {
-		padY, padX = 12, 12
+const maxHubPageWidth = 1440
+
+func (c *Controller) hubPageLayout(u *ui.Context) (width, padY, padX float32) {
+	width = c.workspaceStageWidth(u)
+	if compactWorkspace(u) {
+		return width, 12, 12
 	}
-	ui.Scroll(u).Fill().TrackScroll(&c.HubScroll).Children(func() {
-		ui.Column(u).Padding(padY, padX).Gap(16).FillWidth().MaxWidth(1140).Children(func() {
-			renderPullRefreshBar(u, p, "hosts", c.RefreshingHub, &c.HubPullOffset, c.TriggerHubRefresh)
+	return width, 26, min(34, max(16, width*0.026))
+}
+
+func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette, backdrop windowBackdrop, blocked bool) {
+	compact := compactWorkspace(u)
+	contentWidth, padY, padX := c.hubPageLayout(u)
+	// Reserve two DIPs for the island border before selecting the column layout.
+	tableWidth := min(contentWidth, maxHubPageWidth) - 2*padX - 2
+	hosts := c.visibleHostIndexes()
+	if !slices.Contains(hosts, c.SelectedConn) {
+		c.SelectedConn = -1
+	}
+	var columns []ui.Track
+	if !compact {
+		columns = hostDirectoryColumns(tableWidth - hostNewConnectionWidth - hostTableGap)
+	}
+	ui.Scroll(u).Fill().AlignItems(ui.Center).TrackScroll(&c.HubScroll).Children(func() {
+		ui.Column(u).Padding(padY, padX).Gap(16).FillWidth().MaxWidth(maxHubPageWidth).Children(func() {
+			renderPullRefreshBar(u, p, "hosts", c.RefreshingHub, blocked, &c.HubPullOffset, c.TriggerHubRefresh)
 
 			ui.Column(u).Gap(12).FillWidth().Children(func() {
-				ui.Row(u).AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(u, "主机").FontSize(17).FontWeight(600).LetterSpacing(-0.2).TextColor(p.TextPrimary)
+				ui.Row(u).MinHeight(42).AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.Text(u, "主机").FontSize(22).FontWeight(650).LetterSpacing(-0.35).TextColor(p.TextPrimary).SingleLine()
+					count := fmt.Sprintf("%d 台", len(hosts))
+					if len(hosts) != len(c.Connections) {
+						count = fmt.Sprintf("%d / %d 台", len(hosts), len(c.Connections))
+					}
+					ui.Text(u, count).FontSize(11).FontFeatures("tnum").TextColor(p.TextSecondary).SingleLine().
+						Padding(3, 7).Radius(6).Background(p.SubSheet)
 					if compact {
 						ui.Spacer(u)
 						if compactIconButton(u, p, "dir-refresh-small", "刷新主机列表", theme.IconRefresh, c.RefreshingHub).Disabled(c.RefreshingHub).Clicked() {
 							c.TriggerHubRefresh()
 						}
-						if compactIconButton(u, p, "dir-import-small", "导入 SSH 配置", theme.IconDownload, c.ImportModalOpen).Clicked() {
-							c.ScanLocalSSHConfig()
+						if compactIconButton(u, p, "dir-import-small", "导入主机", theme.IconImport, c.MultiImport.Open).Clicked() {
+							c.OpenMultiImportModal()
 						}
 						if assetAction(u, p, "dir-new-small", "新建主机", true, false, false).Height(compactControlSize).Clicked() {
 							c.OpenNewHostModal()
 						}
 						return
 					}
-					renderHelpPopoverBtn(u, p, "help-hosts", &c.HelpPopoverHosts, "快捷建连说明", []string{
-						"输入框支持按名称/IP/标签实时筛选",
-						"直接输入 user@host -p 2222 -J bastion 回车即可直连",
-						"支持下拉刷新列表与右键弹出独立窗口",
+					renderHelpPopoverBtn(u, c.workspacePalette(p.Dark), "help-hosts", &c.HelpPopoverHosts, "快捷建连说明", []string{
+						"按名称、IP 或标签搜索",
+						"输入 user@host -p 2222 -J bastion，按回车连接",
+						"双击主机即可连接；点击行尾 + 可另开一个连接",
 					})
 					ui.Spacer(u)
 
@@ -837,19 +1094,20 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette) {
 						c.BackupModal = BackupModalState{Open: true}
 					}
 
-					impBtn := applyPressMicro(ui.ButtonBase(u.Key("dir-import-cfg")).Height(32).Padding(0, 12).Radius(7).
+					impBtn := applyPressMicro(ui.ButtonBase(u.Key("dir-import-cfg")).Label("导入主机").Height(32).Padding(0, 12).Gap(6).Radius(7).
 						Border(1, p.BorderStrong).AlignItems(ui.Center))
 					if impBtn.Hovered() {
 						impBtn.Background(p.Hover)
 					}
 					impBtn.Children(func() {
-						ui.Text(u, "导入配置").FontSize(12).TextColor(p.TextSecondary)
+						ui.Icon(u, theme.IconImport).FontSize(12.5).TextColor(p.TextSecondary)
+						ui.Text(u, "导入主机").FontSize(12).TextColor(p.TextSecondary)
 					})
 					if impBtn.Clicked() {
-						c.ScanLocalSSHConfig()
+						c.OpenMultiImportModal()
 					}
 
-					newBtn := applyPressMicro(ui.ButtonBase(u.Key("dir-new-host")).Height(32).Padding(0, 14).Gap(6).Radius(7).
+					newBtn := applyPressMicro(ui.ButtonBase(u.Key("dir-new-host")).Height(36).Padding(0, 14).Gap(6).Radius(8).
 						Background(p.InvertBg).AlignItems(ui.Center))
 					newBtn.Children(func() {
 						ui.Icon(u, theme.IconPlus).FontSize(13).TextColor(p.InvertFg)
@@ -861,52 +1119,57 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette) {
 				})
 
 				// Quick-Connect CLI & Search Bar with Clear Action
-				ui.Row(u).Height(controlSize(u, 42)).Padding(0, 6, 0, 12).Gap(5).Radius(10).
-					Background(p.SubSheet).Border(1, p.BorderStrong).AlignItems(ui.Center).
-					Transition(theme.TransSurface()).
-					Children(func() {
-						ui.Text(u, "ssh ▸").Font(theme.ContextMono(u)).FontSize(13).FontWeight(600).TextColor(p.TextPrimary)
-						placeholder := "搜索主机，或输入 user@host -p 22 回车直连..."
-						if compact {
-							placeholder = "搜索主机或输入地址"
-						}
-						ui.TextInputBase(u.Key("dir-quick-input"), &c.SearchQuery).Label("搜索主机或输入地址").
-							Placeholder(placeholder).PlaceholderColor(p.TextMuted).Grow(1).MinWidth(0).
-							OnTextKey(func(k ui.TextKey) bool {
-								if k.Key == ui.KeyEnter && k.Mods == 0 {
-									txt := strings.TrimSpace(k.Text())
-									if txt != "" {
-										if qc, err := core.ParseQuickConnect(txt); err == nil {
-											k.SetText("")
-											c.ConnectSSH(qc)
-										} else {
-											c.PushToast(ToastError, "地址格式无效")
-										}
+				search := ui.Row(u.Key("host-search-box")).Height(controlSize(u, 45)).Padding(0, 6, 0, 12).Gap(8).Radius(9).
+					Background(p.SubSheet).Border(1, p.BorderStrong).AlignItems(ui.Center).Transition(theme.TransSurface())
+				if search.FocusWithin() {
+					search.Border(1, p.Accent)
+				}
+				search.Children(func() {
+					ui.Icon(u, theme.IconSearch).FontSize(14).TextColor(p.TextMuted).Shrink(0)
+					placeholder := "搜索主机，或输入 user@host -p 22 后按回车"
+					if compact {
+						placeholder = "搜索主机或输入地址"
+					}
+					ui.TextInputBase(u.Key("dir-quick-input"), &c.SearchQuery).Label("搜索主机或输入地址").
+						Placeholder(placeholder).PlaceholderColor(p.TextMuted).Grow(1).MinWidth(0).
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEnter && k.Mods == 0 {
+								txt := strings.TrimSpace(k.Text())
+								if txt != "" {
+									if qc, err := core.ParseQuickConnect(txt); err == nil {
+										k.SetText("")
+										c.ConnectSSH(qc)
+									} else {
+										c.PushToast(ToastError, "地址格式无效")
 									}
-									return true
-								}
-								return false
-							})
-						if strings.TrimSpace(c.SearchQuery) != "" {
-							clr := closeButton(u, p, "dir-q-clr", "清除主机搜索", 23)
-							if clr.Clicked() {
-								c.SearchQuery = ""
-							}
-						}
-						if compact {
-							if compactIconButton(u, p, "dir-quick-go", "连接输入的地址", theme.IconChevronR, false).
-								Disabled(strings.TrimSpace(c.SearchQuery) == "").Clicked() {
-								if qc, err := core.ParseQuickConnect(strings.TrimSpace(c.SearchQuery)); err == nil {
-									c.SearchQuery = ""
-									c.ConnectSSH(qc)
 								} else {
-									c.PushToast(ToastError, "地址格式无效")
+									c.connectSelectedHost(c.visibleHostIndexes())
 								}
+								return true
 							}
-						} else {
-							ui.Text(u, "↵").Font(theme.ContextMono(u)).FontSize(13).TextColor(p.TextMuted)
+							return false
+						})
+					if strings.TrimSpace(c.SearchQuery) != "" {
+						clr := closeButton(u, p, "dir-q-clr", "清除主机搜索", 23)
+						if clr.Clicked() {
+							c.SearchQuery = ""
 						}
-					})
+					}
+					if compact {
+						if compactIconButton(u, p, "dir-quick-go", "连接输入的地址", theme.IconChevronR, false).
+							Disabled(strings.TrimSpace(c.SearchQuery) == "").Clicked() {
+							if qc, err := core.ParseQuickConnect(strings.TrimSpace(c.SearchQuery)); err == nil {
+								c.SearchQuery = ""
+								c.ConnectSSH(qc)
+							} else {
+								c.PushToast(ToastError, "地址格式无效")
+							}
+						}
+					} else {
+						ui.Text(u, "SSH ↵").Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextMuted).SingleLine().
+							Padding(2, 5).Radius(4).Background(p.Dock)
+					}
+				})
 
 				// Tag Filter Chips
 				allTags := c.AllUniqueTags()
@@ -952,7 +1215,10 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette) {
 
 			// Concise Empty State
 			if len(c.Connections) == 0 {
-				ui.Column(u).Padding(28, 26).Gap(14).Radius(12).Background(p.SubSheet).FillWidth().Transition(theme.TransSurface()).Children(func() {
+				ui.Column(u).Padding(24, 26).Gap(12).Radius(12).Background(p.SubSheet).Border(1, p.BorderSubtle).FillWidth().Transition(theme.TransSurface()).Children(func() {
+					ui.Box(u).Size(36, 36).Radius(8).Background(p.AccentSoft).Center().Children(func() {
+						ui.Icon(u, theme.IconServer).FontSize(18).TextColor(p.Accent)
+					})
 					ui.Text(u, "暂无远程主机").FontSize(14).FontWeight(600).TextColor(p.TextPrimary)
 					if compact {
 						return
@@ -997,167 +1263,31 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette) {
 				return
 			}
 
-			// Host Directory Table
-			windowWidth, _ := u.Size()
-			compactTable := windowWidth < 1060
-			nameWidth, addrWidth, stateWidth := float32(170), float32(174), float32(76)
-			if compactTable {
-				nameWidth, addrWidth, stateWidth = 136, 154, 68
-			}
-			ui.Column(u).Gap(3).FillWidth().Children(func() {
-				if !compact {
-					ui.Row(u).Padding(0, 14, 6, 14).Gap(12).AlignItems(ui.Center).Children(func() {
-						ui.Row(u).Width(nameWidth).PaddingLeft(16).Children(func() {
-							ui.Text(u, "名称").FontSize(11).FontWeight(500).TextColor(p.TextMuted)
-						})
-						ui.Text(u, "地址").Width(addrWidth).FontSize(11).FontWeight(500).TextColor(p.TextMuted)
-						ui.Text(u, "链路").Grow(1).MinWidth(0).FontSize(11).FontWeight(500).TextColor(p.TextMuted)
-						if !compactTable {
-							ui.Text(u, "分组").Width(88).FontSize(11).FontWeight(500).TextColor(p.TextMuted)
-							ui.Text(u, "认证").Width(75).FontSize(11).FontWeight(500).TextColor(p.TextMuted)
-						}
-						ui.Text(u, "状态").Width(stateWidth).FontSize(11).FontWeight(500).TextColor(p.TextMuted)
-					})
-				}
-
-				q := strings.ToLower(strings.TrimSpace(c.SearchQuery))
-				matchedRows := 0
-				for i := range c.Connections {
-					idx := i
-					cn := c.Connections[idx]
-					if c.OnlyFavorites && !cn.Favorite {
-						continue
-					}
-					if c.ActiveFolderID != "" && cn.FolderID != c.ActiveFolderID {
-						continue
-					}
-					if c.ActiveFolderID == "" && !c.OnlyFavorites && c.HomeFilter != "全部主机" && cn.GroupName != c.HomeFilter {
-						continue
-					}
-					if c.ActiveTagFilter != "" {
-						hasTag := false
-						for _, tg := range cn.Tags {
-							if tg == c.ActiveTagFilter {
-								hasTag = true
-								break
-							}
-						}
-						if !hasTag {
-							continue
-						}
-					}
-					searchBlob := strings.ToLower(cn.Name + " " + cn.Host + " " + cn.GroupName + " " + cn.Username + " " + strings.Join(cn.Tags, " "))
-					if q != "" && !strings.Contains(searchBlob, q) {
-						continue
-					}
-					visIdx := matchedRows
-					matchedRows++
-
-					isOnline := false
-					isDialing := c.IsConnectionDialing(cn.ID)
-					for _, s := range c.Sessions {
-						if !s.IsLocal && s.ConnCfg.ID == cn.ID && s.State == SessionConnected {
-							isOnline = true
-							break
-						}
-					}
-
-					sel := c.SelectedConn == idx
-					if compact {
-						c.renderCompactHostRow(u, p, cn, idx, sel, isOnline, isDialing)
-						continue
-					}
-					row := ui.ButtonBase(u.Key("conn-row-"+cn.ID)).
-						Label("连接主机 "+c.displayConnectionName(cn)).Selected(sel).
-						Height(44).Padding(0, 14).Gap(12).Radius(9).FillWidth().AlignItems(ui.Center).
-						Transition(theme.TransListItem(visIdx))
-					if sel {
-						row.Background(p.RowSelect)
-					} else if row.Hovered() {
-						row.Background(p.Hover)
-					}
-					row.Children(func() {
-						ui.Row(u).Width(nameWidth).Gap(8).AlignItems(ui.Center).Children(func() {
-							if isDialing {
-								ui.Spinner(u).FontSize(11).TextColor(p.Live)
-							} else if isOnline {
-								ui.Box(u).Size(7, 7).Radius(99).Background(p.Live)
-							} else {
-								ui.Box(u).Size(7, 7).Radius(99).Border(1.4, p.BorderStrong)
-							}
-							if cn.Favorite {
-								ui.Icon(u, theme.IconStar).FontSize(11.5).TextColor(p.Vermilion)
-							}
-							ui.Text(u, c.displayConnectionName(cn)).FontSize(13).FontWeight(600).TextColor(p.TextPrimary).
-								Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-						})
-
-						endpoint := c.maskEndpoint(cn.Username, cn.Host, cn.Port)
-						ui.Text(u, endpoint).Width(addrWidth).MinWidth(0).Font(theme.ContextMono(u)).
-							FontSize(11.5).TextColor(p.TextSecondary).SingleLine().Ellipsis("…").Tooltip(endpoint)
-						c.renderHostRoute(u, p, cn, isOnline)
-
-						if !compactTable {
-							grpTxt := cn.GroupName
-							if len(cn.Tags) > 0 {
-								grpTxt += " · #" + cn.Tags[0]
-							}
-							ui.Text(u, grpTxt).Width(88).MinWidth(0).FontSize(11.5).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
-							authLabel := string(cn.AuthType)
-							if cn.TOTPSecretID != "" {
-								authLabel += " · TOTP"
-							}
-							ui.Text(u, authLabel).Width(75).MinWidth(0).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
-						}
-
-						ui.Row(u).Width(stateWidth).AlignItems(ui.Center).Children(func() {
-							if isDialing {
-								ui.Text(u, "连接中...").FontSize(11.5).TextColor(p.Live).SingleLine()
-							} else if isOnline {
-								ui.Text(u, "已连接 →").FontSize(11.5).FontWeight(600).TextColor(p.Live).SingleLine()
-							} else if sel || row.Hovered() {
-								ui.Text(u, "连接 ↵").FontSize(11.5).FontWeight(600).TextColor(p.TextPrimary).SingleLine()
-							} else {
-								ui.Text(u, "待命").FontSize(11.5).TextColor(p.TextMuted)
-							}
-						})
-					})
-
-					if idx < len(c.ConnMenus) {
-						cm := ui.ContextMenuBase(u, row, &c.ConnMenus[idx])
-						cm.Popup(func(panel ui.Element) {
-							panel.Width(200).Padding(5).Radius(10).Background(p.Dock).Border(1, p.BorderStrong).Transition(theme.TransPopover())
-							panel.Children(func() {
-								c.renderHostActions(u, cm, p, cn)
-							})
-						})
-					}
-
-					if row.Clicked() {
-						c.SelectedConn = idx
-						c.ConnectSSH(cn)
-					}
-				}
-
-				if matchedRows == 0 {
-					ui.Row(u).Padding(22).Radius(10).Background(p.SubSheet).Justify(ui.Center).Transition(theme.TransCollapseVertical()).Children(func() {
-						ui.Text(u, "无匹配主机").FontSize(12.5).TextColor(p.TextMuted)
-					})
-				}
-			})
+			c.renderHostDirectoryList(u, p, backdrop, columns, hosts, blocked)
 		})
 	})
+}
+
+func hostDirectoryColumns(width float32) []ui.Track {
+	switch {
+	case width >= 792:
+		return []ui.Track{ui.Fr(1.12).Min(125), ui.Fr(1.48).Min(164), ui.Fr(0.72).Min(132), ui.Fr(0.62).Min(82), ui.Fixed(100), ui.Fixed(80)}
+	case width >= 548:
+		return []ui.Track{ui.Fr(1.1).Min(135), ui.Fr(1.4).Min(145), ui.Fr(0.65).Min(130), ui.Fixed(74)}
+	default:
+		return nil
+	}
 }
 
 func (c *Controller) renderHostActions(u *ui.Context, cm ui.MenuParts, p theme.Palette, cn core.Connection) {
 	renderContextMenuItem(u, cm, p, theme.IconTerminal, "连接主机", "Enter", false, func() {
 		c.ConnectSSH(cn)
 	})
-	renderContextMenuItem(u, cm, p, theme.IconExternal, "新窗口打开", "", false, func() {
-		c.ConnectSSH(cn)
-		if cur := c.ActiveSession(); cur != nil && cur.ConnCfg.ID == cn.ID {
-			c.PopOutSessionWindow(cur)
-		}
+	renderContextMenuItem(u, cm, p, theme.IconPlus, "新建连接标签", "", false, func() {
+		c.ConnectSSHNewTab(cn)
+	})
+	renderContextMenuItem(u, cm, p, theme.IconExternal, "在新窗口打开", "", false, func() {
+		c.ConnectSSHInNewWindow(cn)
 	})
 	favLb := "置顶收藏"
 	if cn.Favorite {
@@ -1166,10 +1296,10 @@ func (c *Controller) renderHostActions(u *ui.Context, cm ui.MenuParts, p theme.P
 	renderContextMenuItem(u, cm, p, theme.IconStar, favLb, "", false, func() {
 		c.ToggleFavoriteConnection(cn)
 	})
-	renderContextMenuItem(u, cm, p, theme.IconCopy, "克隆配置", "", false, func() {
+	renderContextMenuItem(u, cm, p, theme.IconCopy, "复制为新主机", "", false, func() {
 		c.CloneConnection(cn)
 	})
-	renderContextMenuItem(u, cm, p, theme.IconEdit, "编辑...", "", false, func() {
+	renderContextMenuItem(u, cm, p, theme.IconEdit, "编辑…", "", false, func() {
 		c.OpenEditHostModal(cn)
 	})
 	renderContextMenuItem(u, cm, p, theme.IconCommand, "复制 ssh 命令", "", false, func() {
@@ -1207,10 +1337,10 @@ func (c *Controller) renderKeyDropZone(u *ui.Context, p theme.Palette, key strin
 	}
 
 	dz.Children(func() {
-		ui.Row(u).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(u).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 			if c.ImportingKeyBusy {
 				ui.Spinner(u).FontSize(14).TextColor(p.Live)
-				ui.Text(u, "正在校验并导入密钥...").FontSize(12.5).FontWeight(500).TextColor(p.Live)
+				ui.Text(u, "正在导入密钥…").FontSize(12.5).FontWeight(500).TextColor(p.Live)
 			} else if isDragOver {
 				ui.Icon(u, theme.IconUpload).FontSize(15).TextColor(p.Live)
 				ui.Text(u, "松开鼠标立即导入私钥文件").FontSize(12.5).FontWeight(600).TextColor(p.Live)
@@ -1235,10 +1365,16 @@ func (c *Controller) renderKeyDropZone(u *ui.Context, p theme.Palette, key strin
 	})
 }
 
-func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette) {
+func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette, backdrop windowBackdrop, blocked bool) {
+	width, padY, padX := c.hubPageLayout(u)
+	compact := width < 680
 	if c.Vault.IsLocked() {
-		ui.Column(u).Fill().Justify(ui.Center).AlignItems(ui.Center).Padding(32).Children(func() {
-			ui.Column(u).Width(400).Padding(26, 28).Gap(15).Radius(14).
+		ui.Column(u).Fill().Justify(ui.Center).AlignItems(ui.Center).Padding(32, padX).Children(func() {
+			card := ui.Column(u).Width(400).MaxWidth(400)
+			if compact {
+				card.FillWidth()
+			}
+			card.Padding(26, 28).Gap(15).Radius(14).
 				Background(p.SubSheet).Border(1, p.BorderStrong).Transition(theme.TransModalPanel()).Children(func() {
 				ui.Row(u).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Row(u).Size(34, 34).Radius(9).Background(p.VermilionSoft).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
@@ -1262,55 +1398,71 @@ func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette) {
 		return
 	}
 
-	ui.Scroll(u).Fill().Children(func() {
-		ui.Column(u).Padding(26, 34).Gap(18).FillWidth().MaxWidth(1140).Children(func() {
-			renderPullRefreshBar(u, p, "keys", c.RefreshingHub, &c.HubPullOffset, c.TriggerHubRefresh)
+	ui.Scroll(u).Fill().AlignItems(ui.Center).Children(func() {
+		ui.Column(u).Padding(padY, padX).Gap(18).FillWidth().MaxWidth(maxHubPageWidth).Children(func() {
+			renderPullRefreshBar(u, p, "keys", c.RefreshingHub, blocked, &c.HubPullOffset, c.TriggerHubRefresh)
 
-			ui.Row(u).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(u, "密钥与凭据").FontSize(17).FontWeight(600).LetterSpacing(-0.2).TextColor(p.TextPrimary)
-				renderHelpPopoverBtn(u, p, "help-keys", &c.HelpPopoverKeys, "密钥与加密说明", []string{
-					"支持直接拖入 OpenSSH、PEM 或加密 PuTTY .ppk 私钥文件",
-					"私钥与口令均经 AES-256-GCM 加密存储于本地 Vault",
-					"已被主机引用的密钥受防误删保护",
-				})
-				ui.Spacer(u)
+			ui.Row(u).AlignItems(ui.Center).FillWidth().Gap(8).Children(func() {
+				help := func() {
+					renderHelpPopoverBtn(u, c.workspacePalette(p.Dark), "help-keys", &c.HelpPopoverKeys, "密钥与加密说明", []string{
+						"支持直接拖入 OpenSSH、PEM 或加密 PuTTY .ppk 私钥文件",
+						"私钥和口令使用 AES-256-GCM 加密，保存在本机保险箱",
+						"删除密钥前，请先解除主机绑定",
+					})
+				}
+				if !compact {
+					ui.Row(u).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(u, "密钥与凭据").FontSize(17).FontWeight(600).LetterSpacing(-0.2).TextColor(p.TextPrimary).SingleLine()
+						help()
+					})
+					ui.Spacer(u)
+				}
+				actions := ui.Row(u).AlignItems(ui.Center).Gap(8)
+				if compact {
+					actions.Wrap().FillWidth().Justify(ui.End)
+				}
+				actions.Children(func() {
+					if compact {
+						help()
+					}
+					lockBtn := applyPressMicro(ui.ButtonBase(u.Key("vault-lock-now")).Height(controlSize(u, 32)).Padding(0, 12).Gap(6).Radius(7).
+						Border(1, p.BorderStrong).AlignItems(ui.Center).Disabled(c.VaultBusy))
+					if lockBtn.Hovered() {
+						lockBtn.Background(p.Hover)
+					}
+					lockBtn.Children(func() {
+						ui.Icon(u, theme.IconLock).FontSize(12.5).TextColor(p.TextSecondary)
+						ui.Text(u, "锁定").FontSize(12).TextColor(p.TextSecondary)
+					})
+					if lockBtn.Clicked() {
+						c.Vault.Lock()
+						c.syncVaultLocked()
+						c.PushToast(ToastInfo, "保险箱已锁定")
+						c.RefreshTrayMenu()
+					}
 
-				lockBtn := applyPressMicro(ui.ButtonBase(u.Key("vault-lock-now")).Height(32).Padding(0, 12).Gap(6).Radius(7).
-					Border(1, p.BorderStrong).AlignItems(ui.Center).Disabled(c.VaultBusy))
-				if lockBtn.Hovered() {
-					lockBtn.Background(p.Hover)
-				}
-				lockBtn.Children(func() {
-					ui.Icon(u, theme.IconLock).FontSize(12.5).TextColor(p.TextSecondary)
-					ui.Text(u, "锁定").FontSize(12).TextColor(p.TextSecondary)
-				})
-				if lockBtn.Clicked() {
-					c.Vault.Lock()
-					c.PushToast(ToastInfo, "保险箱已锁定")
-					c.RefreshTrayMenu()
-				}
+					pasteKeyBtn := applyPressMicro(ui.ButtonBase(u.Key("key-paste-open")).Height(controlSize(u, 32)).Padding(0, 12).Radius(7).
+						Border(1, p.BorderSubtle).AlignItems(ui.Center))
+					if pasteKeyBtn.Hovered() {
+						pasteKeyBtn.Background(p.Hover)
+					}
+					pasteKeyBtn.Children(func() {
+						ui.Text(u, "粘贴导入").FontSize(12).TextColor(p.TextSecondary)
+					})
+					if pasteKeyBtn.Clicked() {
+						c.KeyModal = KeyModalState{Open: true, ModeIdx: 1, Name: "imported-key", GroupID: c.keyGroupForNewKey()}
+					}
 
-				pasteKeyBtn := applyPressMicro(ui.ButtonBase(u.Key("key-paste-open")).Height(32).Padding(0, 12).Radius(7).
-					Border(1, p.BorderSubtle).AlignItems(ui.Center))
-				if pasteKeyBtn.Hovered() {
-					pasteKeyBtn.Background(p.Hover)
-				}
-				pasteKeyBtn.Children(func() {
-					ui.Text(u, "粘贴导入").FontSize(12).TextColor(p.TextSecondary)
+					genBtn := applyPressMicro(ui.ButtonBase(u.Key("key-gen-open")).Height(controlSize(u, 32)).Padding(0, 14).Gap(6).Radius(7).
+						Background(p.InvertBg).AlignItems(ui.Center))
+					genBtn.Children(func() {
+						ui.Icon(u, theme.IconPlus).FontSize(13).TextColor(p.InvertFg)
+						ui.Text(u, "生成密钥").FontSize(12).FontWeight(600).TextColor(p.InvertFg)
+					})
+					if genBtn.Clicked() {
+						c.KeyModal = KeyModalState{Open: true, ModeIdx: 0, Name: "mewossh-ed25519", GroupID: c.keyGroupForNewKey()}
+					}
 				})
-				if pasteKeyBtn.Clicked() {
-					c.KeyModal = KeyModalState{Open: true, ModeIdx: 1, Name: "imported-key", GroupID: c.keyGroupForNewKey()}
-				}
-
-				genBtn := applyPressMicro(ui.ButtonBase(u.Key("key-gen-open")).Height(32).Padding(0, 14).Gap(6).Radius(7).
-					Background(p.InvertBg).AlignItems(ui.Center))
-				genBtn.Children(func() {
-					ui.Icon(u, theme.IconPlus).FontSize(13).TextColor(p.InvertFg)
-					ui.Text(u, "生成密钥").FontSize(12).FontWeight(600).TextColor(p.InvertFg)
-				})
-				if genBtn.Clicked() {
-					c.KeyModal = KeyModalState{Open: true, ModeIdx: 0, Name: "mewossh-ed25519", GroupID: c.keyGroupForNewKey()}
-				}
 			})
 
 			ui.Row(u).AlignItems(ui.Center).Children(func() {
@@ -1330,95 +1482,68 @@ func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette) {
 					showKey := func(k core.SSHKeyRecord) bool {
 						return c.KeyGroupView == allKeyGroups || c.KeyGroupView == k.GroupID
 					}
-					firstKey := -1
-					for i, k := range c.SSHKeys {
-						if showKey(k) {
-							firstKey = i
-							break
-						}
+					if c.SelectedKey >= len(c.SSHKeys) || c.SelectedKey >= 0 && !showKey(c.SSHKeys[c.SelectedKey]) {
+						c.SelectedKey = -1
 					}
-					if firstKey == -1 {
+					if !slices.ContainsFunc(c.SSHKeys, showKey) {
 						ui.Row(u).Padding(20).Radius(10).Background(p.SubSheet).Justify(ui.Center).Children(func() {
-							ui.Text(u, "暂无已托管密钥").FontSize(12.5).TextColor(p.TextMuted)
+							ui.Text(u, "暂无 SSH 密钥").FontSize(12.5).TextColor(p.TextMuted)
 						})
 					} else {
-						if c.SelectedKey < 0 || c.SelectedKey >= len(c.SSHKeys) || !showKey(c.SSHKeys[c.SelectedKey]) {
-							c.SelectedKey = firstKey
+						var keyPane ui.Element
+						if compact {
+							keyPane = ui.Column(u)
+						} else {
+							keyPane = ui.Row(u)
 						}
-						ui.Row(u).Gap(20).FillWidth().AlignItems(ui.Stretch).Children(func() {
-							ui.Column(u).Grow(1).Gap(4).Children(func() {
+						keyPane.Gap(20).FillWidth().AlignItems(ui.Stretch).Children(func() {
+							ui.Column(u).Grow(1).MinWidth(0).Gap(4).Children(func() {
 								for i, k := range c.SSHKeys {
 									if !showKey(k) {
 										continue
 									}
-									idx := i
-									keyRec := k
-									sel := c.SelectedKey == idx
-									boundCnt := len(c.KeyRefCounts[keyRec.ID])
-									row := ui.ButtonBase(u.Key("krow-"+keyRec.ID)).
-										Padding(11, 14).Radius(9).FillWidth().AlignItems(ui.Center).Gap(12).
-										Transition(theme.TransListItem(idx))
-									if sel {
-										row.Background(p.RowSelect)
-									} else if row.Hovered() {
-										row.Background(p.Hover)
-									}
-									row.Children(func() {
-										ui.Icon(u, theme.IconKey).FontSize(14).TextColor(p.TextSecondary)
-										ui.Column(u).Grow(1).Gap(3).Children(func() {
-											ui.Row(u).Gap(8).AlignItems(ui.Center).Children(func() {
-												ui.Text(u, keyRec.Name).FontSize(13).FontWeight(600).TextColor(p.TextPrimary)
-												ui.Text(u, fmt.Sprintf("%s · %d", keyRec.Algorithm, keyRec.Bits)).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.TextSecondary)
-												if boundCnt > 0 {
-													ui.Text(u, fmt.Sprintf("%d 台绑定", boundCnt)).FontSize(10.5).TextColor(p.Live)
-												}
-											})
-											ui.Text(u, keyRec.FingerprintSHA256).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.TextMuted).SingleLine()
-										})
-									})
-									if row.Clicked() {
-										c.SelectedKey = idx
-									}
+									c.renderManagedKeyRow(u, p, k, i)
 								}
 							})
 
 							if c.SelectedKey >= 0 && c.SelectedKey < len(c.SSHKeys) {
 								sk := c.SSHKeys[c.SelectedKey]
 								boundHosts := c.KeyRefCounts[sk.ID]
-								ui.Column(u.Key("kdetail-" + sk.ID)).Width(350).Shrink(0).Padding(18).Gap(12).Radius(11).
+								detail := ui.Column(u.Key("kdetail-" + sk.ID)).Shrink(0)
+								if compact {
+									detail.FillWidth()
+								} else {
+									detail.Width(350)
+								}
+								detail.Padding(18).Gap(12).Radius(11).
 									Background(p.SubSheet).Transition(theme.TransPage(0)).Children(func() {
 									ui.Text(u, sk.Name).Font(theme.ContextMono(u)).FontSize(13).FontWeight(600).TextColor(p.TextPrimary)
 									renderQuietKeyVal(u, p, "算法", fmt.Sprintf("%s (%d-bit)", sk.Algorithm, sk.Bits))
-									ui.Row(u).Gap(8).AlignItems(ui.Center).Children(func() {
-										ui.Text(u, "分组").FontSize(12).TextColor(p.TextSecondary)
-										ui.Text(u, c.keyGroupName(sk.GroupID)).FontSize(11.5).TextColor(p.TextPrimary).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-										if assetAction(u, p, "key-move-"+sk.ID, "移动", false, false, false).Clicked() {
-											c.KeyGroupMove = keyGroupMove{Open: true, KeyID: sk.ID, GroupID: sk.GroupID}
-										}
-									})
+									renderQuietKeyVal(u, p, "分组", c.keyGroupName(sk.GroupID))
 									renderQuietKeyVal(u, p, "绑定主机", fmt.Sprintf("%d", len(boundHosts)))
 									renderQuietKeyVal(u, p, "创建于", time.UnixMilli(sk.CreatedAt).Format("2006-01-02 15:04"))
 
 									ui.Column(u).Gap(4).Children(func() {
 										ui.Text(u, "公钥").FontSize(11).FontWeight(500).TextColor(p.TextMuted)
-										ui.Column(u).Padding(10, 12).Radius(8).Background(p.Island).Children(func() {
+										ui.Column(u).Padding(10, 12).Radius(8).Background(backdrop.innerSurface(p)).Children(func() {
 											ui.Text(u, sk.PublicKey).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.TextSecondary)
 										})
 									})
 
-									ui.Row(u).Gap(8).Children(func() {
-										cpBtn := applyPressMicro(ui.ButtonBase(u.Key("copy-pk")).Height(30).Padding(0, 12).Gap(6).Radius(7).
-											Border(1, p.BorderStrong).Grow(1).Justify(ui.Center).AlignItems(ui.Center))
-										if cpBtn.Hovered() {
-											cpBtn.Background(p.Hover)
-										}
-										cpBtn.Children(func() {
-											ui.Icon(u, theme.IconCopy).FontSize(12).TextColor(p.TextPrimary)
-											ui.Text(u, "复制公钥").FontSize(12).FontWeight(500).TextColor(p.TextPrimary)
-										})
-										if cpBtn.Clicked() {
-											mygo.Clipboard.WriteText(sk.PublicKey)
+									ui.Row(u).FillWidth().Wrap().Gap(8).Children(func() {
+										if assetAction(u, p, "copy-pk", "复制公钥", false, false, false).Clicked() {
+											u.Services().WriteClipboard(sk.PublicKey)
 											c.PushToast(ToastSuccess, "已复制公钥")
+										}
+										if assetAction(u, p, "copy-key-deploy", "复制部署命令", false, false, false).
+											Tooltip("在目标主机的终端运行").Disabled(strings.TrimSpace(sk.PublicKey) == "").Clicked() {
+											u.WriteClipboardThen(publicKeyDeployCommand(sk.PublicKey), func(err error) {
+												if err != nil {
+													c.PushToast(ToastError, "复制部署命令失败")
+													return
+												}
+												c.PushToast(ToastSuccess, "已复制部署命令")
+											})
 										}
 
 										delBtn := applyPressMicro(ui.ButtonBase(u.Key("del-pk")).Height(30).Padding(0, 10).Gap(5).Radius(7).
@@ -1437,7 +1562,6 @@ func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette) {
 												c.PushToast(ToastError, "移除密钥失败："+vault.SanitizeLogText(err.Error()))
 											} else {
 												c.ReloadAllFromDB(context.Background())
-												c.SelectedKey = 0
 												c.PushToast(ToastSuccess, "已移除密钥："+sk.Name)
 											}
 										}
@@ -1511,14 +1635,61 @@ func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette) {
 	})
 }
 
-func (c *Controller) renderTunnelsHubIsland(u *ui.Context, p theme.Palette) {
-	ui.Scroll(u).Fill().Children(func() {
-		ui.Column(u).Padding(26, 34).Gap(18).FillWidth().MaxWidth(1140).Children(func() {
-			renderPullRefreshBar(u, p, "tunnels", c.RefreshingHub, &c.HubPullOffset, c.TriggerHubRefresh)
+func (c *Controller) renderManagedKeyRow(u *ui.Context, p theme.Palette, keyRec core.SSHKeyRecord, index int) {
+	selected := c.SelectedKey == index
+	row := ui.Row(u.Key("krow-frame-" + keyRec.ID)).FillWidth().Height(44).AlignItems(ui.Center).
+		Gap(4).Radius(9).Transition(theme.TransListItem(index))
+	if selected {
+		row.Background(p.RowSelect)
+	} else if row.Hovered() {
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		pick := ui.ButtonBase(u.Key("krow-"+keyRec.ID)).Grow(1).MinWidth(0).Height(44).Padding(0, 10).
+			Gap(8).AlignItems(ui.Center).Label(keyRec.Name).AccessSelected(selected)
+		pick.Children(func() {
+			ui.Icon(u, theme.IconKey).FontSize(14).TextColor(p.TextSecondary).Shrink(0)
+			ui.Column(u).Grow(1).MinWidth(0).Gap(3).Children(func() {
+				ui.Text(u, keyRec.Name).FontSize(13).FontWeight(600).TextColor(p.TextPrimary).
+					SingleLine().Ellipsis("…").Tooltip(keyRec.Name)
+				metadata := fmt.Sprintf("%s · %d", keyRec.Algorithm, keyRec.Bits)
+				if keyRec.FingerprintSHA256 != "" {
+					metadata += " · " + keyRec.FingerprintSHA256
+				}
+				ui.Text(u, metadata).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.TextMuted).
+					SingleLine().Ellipsis("…").Tooltip(metadata)
+			})
+			if n := len(c.KeyRefCounts[keyRec.ID]); n > 0 {
+				ui.Text(u, fmt.Sprintf("%d 台绑定", n)).FontSize(10.5).TextColor(p.Live).Shrink(0)
+			}
+		})
+		if pick.Clicked() {
+			c.SelectedKey = index
+		}
+		size := controlSize(u, 28)
+		splitIconButton(u, p, "key-move-"+keyRec.ID, "移动", theme.IconFolder).Size(size, size).Tooltip("移动到分组").
+			OnClick(func() { c.KeyGroupMove = keyGroupMove{Open: true, KeyID: keyRec.ID, GroupID: keyRec.GroupID} })
+	})
+}
 
-			ui.Row(u).AlignItems(ui.Center).Gap(8).Children(func() {
+func publicKeyDeployCommand(publicKey string) string {
+	return fmt.Sprintf(`(umask 077; key=%s; mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && { grep -Fqx -- "$key" ~/.ssh/authorized_keys || printf '%%s\n' "$key" >> ~/.ssh/authorized_keys; })`,
+		mewosftp.ShellQuotePOSIX(strings.TrimSpace(publicKey)))
+}
+
+func (c *Controller) renderTunnelsHubIsland(u *ui.Context, p theme.Palette, backdrop windowBackdrop, blocked bool) {
+	_, padY, padX := c.hubPageLayout(u)
+	rowPalette := p
+	if backdrop.active() {
+		rowPalette.SubSheet = backdrop.innerSurface(p)
+	}
+	ui.Scroll(u).Fill().AlignItems(ui.Center).Children(func() {
+		ui.Column(u).Padding(padY, padX).Gap(18).FillWidth().MaxWidth(maxHubPageWidth).Children(func() {
+			renderPullRefreshBar(u, p, "tunnels", c.RefreshingHub, blocked, &c.HubPullOffset, c.TriggerHubRefresh)
+
+			ui.Row(u).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Text(u, "端口转发").FontSize(17).FontWeight(600).LetterSpacing(-0.2).TextColor(p.TextPrimary)
-				renderHelpPopoverBtn(u, p, "help-tun", &c.HelpPopoverTunnel, "转发与代理说明", []string{
+				renderHelpPopoverBtn(u, c.workspacePalette(p.Dark), "help-tun", &c.HelpPopoverTunnel, "转发与代理说明", []string{
 					"-L 本地转发：将远端内网端口映射至本机",
 					"-R 远端暴露：将本机端口反向暴露至远端",
 					"-D 动态代理：在本机启动 SOCKS5 出口代理",
@@ -1526,7 +1697,7 @@ func (c *Controller) renderTunnelsHubIsland(u *ui.Context, p theme.Palette) {
 				ui.Spacer(u)
 
 				if c.TunnelsSub == 0 {
-					addBtn := applyPressMicro(ui.ButtonBase(u.Key("tun-hub-add")).Height(32).Padding(0, 14).Gap(6).Radius(7).
+					addBtn := applyPressMicro(ui.ButtonBase(u.Key("tun-hub-add")).Height(controlSize(u, 32)).Padding(0, 14).Gap(6).Radius(7).
 						Background(p.InvertBg).AlignItems(ui.Center))
 					addBtn.Children(func() {
 						ui.Icon(u, theme.IconPlus).FontSize(13).TextColor(p.InvertFg)
@@ -1539,7 +1710,7 @@ func (c *Controller) renderTunnelsHubIsland(u *ui.Context, p theme.Palette) {
 						}
 					}
 				} else {
-					addPrx := applyPressMicro(ui.ButtonBase(u.Key("prx-hub-add")).Height(32).Padding(0, 14).Gap(6).Radius(7).
+					addPrx := applyPressMicro(ui.ButtonBase(u.Key("prx-hub-add")).Height(controlSize(u, 32)).Padding(0, 14).Gap(6).Radius(7).
 						Background(p.InvertBg).AlignItems(ui.Center))
 					addPrx.Children(func() {
 						ui.Icon(u, theme.IconPlus).FontSize(13).TextColor(p.InvertFg)
@@ -1574,7 +1745,7 @@ func (c *Controller) renderTunnelsHubIsland(u *ui.Context, p theme.Palette) {
 					ui.Column(u).Gap(3).FillWidth().Children(func() {
 						for idx, prx := range c.Proxies {
 							item := prx
-							ui.Row(u.Key("prx-row-"+item.ID)).Height(46).Padding(0, 14).Radius(9).Background(p.SubSheet).
+							ui.Row(u.Key("prx-row-"+item.ID)).Height(46).Padding(0, 14).Radius(9).Background(rowPalette.SubSheet).
 								FillWidth().AlignItems(ui.Center).Gap(10).Transition(theme.TransListItem(idx)).Children(func() {
 								ui.Text(u, strings.ToUpper(item.Protocol)).Width(78).Font(theme.ContextMono(u)).FontSize(11.5).FontWeight(600).TextColor(p.Live)
 								ui.Text(u, item.Name).Width(180).FontSize(13).FontWeight(600).TextColor(p.TextPrimary).SingleLine()
@@ -1620,7 +1791,7 @@ func (c *Controller) renderTunnelsHubIsland(u *ui.Context, p theme.Palette) {
 
 				ui.Column(u).Gap(3).FillWidth().Children(func() {
 					for _, rule := range c.ForwardRules {
-						c.renderForwardRow(u, p, rule)
+						c.renderForwardRow(u, rowPalette, rule)
 					}
 				})
 			})
@@ -1650,9 +1821,20 @@ func renderPrefSwitchCompact(u *ui.Context, p theme.Palette, key, title string, 
 
 // --- Live Session Island (Animated Stage Transitions + Connecting Progress + SFTP Refresh) ---
 
-func (c *Controller) renderSessionIsland(u *ui.Context, p theme.Palette, tab *SessionTab, inDetachedWin bool) {
+func (c *Controller) renderSessionIsland(u *ui.Context, p theme.Palette, tab *SessionTab, backdrop windowBackdrop, inDetachedWin, allowAutoFocus bool) {
 	compact := narrowWorkspace(u)
+	focused := c.FocusMode && !inDetachedWin
+	renderTerminal := func() {
+		if allowAutoFocus {
+			c.renderTerminalSurface(u, p, tab, backdrop)
+		} else {
+			c.renderTerminalSurfaceWithFocus(u, p, tab, backdrop, false)
+		}
+	}
 	ui.Column(u).Fill().Children(func() {
+		if stripe, ok := backdrop.hostBanner(tab); ok {
+			ui.Box(u.Key("session-host-accent")).FillWidth().Height(2.5).Shrink(0).Background(stripe)
+		}
 		if c.BroadcastMode && !inDetachedWin {
 			cnt := c.broadcastCount()
 			ui.Row(u.Key("bc-banner")).MinHeight(controlSize(u, 32)).FillWidth().Padding(0, 16).Gap(8).
@@ -1669,81 +1851,23 @@ func (c *Controller) renderSessionIsland(u *ui.Context, p theme.Palette, tab *Se
 			})
 		}
 
-		// OSC 52 Remote Clipboard Read Consent Banner
-		if tab.ClipboardReq != nil {
-			req := tab.ClipboardReq
-			ui.Row(u.Key("osc52-"+tab.ID)).MinHeight(controlSize(u, 34)).FillWidth().Padding(0, 16).Gap(10).
-				Background(p.SubSheet).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderStrong).AlignItems(ui.Center).
-				Transition(theme.TransCollapseVertical()).
-				Children(func() {
-					ui.Icon(u, theme.IconShield).FontSize(13).TextColor(p.Vermilion)
-					ui.Text(u, "远端程序请求读取剪贴板").FontSize(11.5).TextColor(p.TextPrimary).Grow(1).SingleLine()
-					denyB := applyPressMicro(ui.ButtonBase(u.Key("osc52-deny-"+tab.ID)).Height(controlSize(u, 23)).Padding(0, 9).Radius(5).Border(1, p.BorderSubtle).AlignItems(ui.Center))
-					denyB.Children(func() { ui.Text(u, "拒绝").FontSize(11).TextColor(p.TextSecondary) })
-					if denyB.Clicked() {
-						tab.ClipboardReq = nil
-						req.Deny()
-					}
-					allowB := applyPressMicro(ui.ButtonBase(u.Key("osc52-allow-"+tab.ID)).Height(controlSize(u, 23)).Padding(0, 10).Radius(5).Background(p.InvertBg).AlignItems(ui.Center))
-					allowB.Children(func() { ui.Text(u, "允许").FontSize(11).FontWeight(600).TextColor(p.InvertFg) })
-					if allowB.Clicked() {
-						tab.ClipboardReq = nil
-						req.Allow()
-					}
-				})
-		}
+		c.renderSessionClipboardBanner(u, p, tab)
 
-		if compact {
-			c.renderCompactSessionHeader(u, p, tab, inDetachedWin)
-		} else {
-			c.renderSessionHeader(u, p, tab, inDetachedWin)
+		header := ui.Column(u.Key("session-header-surface")).FillWidth().Shrink(0)
+		if backdrop.active() && c.sessionStageShowsTerminal(tab, compact) {
+			header.Background(p.Island)
 		}
+		header.Children(func() {
+			if focused {
+				c.renderFocusHeader(u, p, tab)
+			} else if compact {
+				c.renderCompactSessionHeader(u, p, tab, inDetachedWin)
+			} else {
+				c.renderSessionHeader(u, p, tab, inDetachedWin)
+			}
+		})
 
-		if tab.State == SessionConnecting {
-			ui.Column(u).Grow(1).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Padding(32).Children(func() {
-				ui.Column(u).FillWidth().MaxWidth(360).Padding(24, 28).Gap(14).Radius(12).Background(p.SubSheet).
-					AlignItems(ui.Center).Transition(theme.TransModalPanel()).Children(func() {
-					ui.Row(u).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-						ui.Spinner(u).FontSize(15).TextColor(p.Live)
-						ui.Text(u, tab.StepText).Font(theme.ContextMono(u)).FontSize(12.5).TextColor(p.TextPrimary).
-							Grow(1).MinWidth(0).ContentTransition(ui.ContentTransition{}).SingleLine().Ellipsis("…")
-					})
-					renderThinTrack(u, p.BorderSubtle, p.Live, max(tab.ConnectProgress, 0.2), 4)
-					abortBtn := applyPressMicro(ui.ButtonBase(u.Key("abort-dial-"+tab.ID)).Height(controlSize(u, 30)).Padding(0, 14).Radius(7).
-						Border(1, p.BorderStrong).AlignItems(ui.Center))
-					abortBtn.Children(func() { ui.Text(u, "取消连接").FontSize(12).TextColor(p.TextSecondary) })
-					if abortBtn.Clicked() && tab.CancelDial != nil {
-						tab.CancelDial()
-					}
-				})
-			})
-			return
-		}
-
-		if tab.State == SessionDisconnected {
-			ui.Column(u).Grow(1).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Padding(32).Children(func() {
-				ui.Column(u).MaxWidth(480).Padding(24, 28).Gap(14).Radius(12).Background(p.SubSheet).
-					Transition(theme.TransModalPanel()).Children(func() {
-					ui.Text(u, "连接已断开").FontSize(15).FontWeight(600).TextColor(p.Vermilion)
-					ui.Text(u, tab.ErrorMsg).Font(theme.ContextMono(u)).FontSize(12).TextColor(p.TextSecondary)
-					ui.Row(u).Gap(10).Children(func() {
-						retry := applyPressMicro(ui.ButtonBase(u.Key("retry-"+tab.ID)).Height(32).Padding(0, 14).Radius(7).
-							Background(p.InvertBg).AlignItems(ui.Center))
-						retry.Children(func() { ui.Text(u, "重新连接").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
-						if retry.Clicked() {
-							c.ReconnectSessionInPlace(tab)
-						}
-						if tab.ConnCfg.ID != "" {
-							editB := applyPressMicro(ui.ButtonBase(u.Key("edit-err-"+tab.ID)).Height(32).Padding(0, 14).Radius(7).
-								Border(1, p.BorderStrong).AlignItems(ui.Center))
-							editB.Children(func() { ui.Text(u, "编辑配置").FontSize(12).TextColor(p.TextPrimary) })
-							if editB.Clicked() {
-								c.OpenEditHostModal(tab.ConnCfg)
-							}
-						}
-					})
-				})
-			})
+		if c.renderSessionConnectionStage(u, p, tab) {
 			return
 		}
 
@@ -1757,20 +1881,16 @@ func (c *Controller) renderSessionIsland(u *ui.Context, p theme.Palette, tab *Se
 			Transition(theme.TransPage(0)).Children(func() {
 			switch c.StageMode {
 			case 0:
-				c.renderPaneTree(u, p, tab)
+				renderTerminal()
 			case 1:
 				if compact {
 					c.renderSftpSheet(u, p, tab, false)
-				} else if c.SftpRightSide && c.canDockFilesRight(u, tab) {
-					ui.Split(u, &c.RightSplitWidth, func() {
-						c.renderPaneTree(u, p, tab)
-					}, func() {
+				} else if c.SftpRightSide && (focused || c.canDockFilesRight(u, tab)) {
+					ui.Split(u, &c.RightSplitWidth, renderTerminal, func() {
 						c.renderSftpSheet(u, p, tab, true)
 					}).SplitSecond().SplitLimits(ui.SplitLimits{FirstMin: 380, SecondMin: 360, SecondMax: 640}).Fill()
 				} else {
-					ui.SplitVertical(u, &c.BottomDockHeight, func() {
-						c.renderPaneTree(u, p, tab)
-					}, func() {
+					ui.SplitVertical(u, &c.BottomDockHeight, renderTerminal, func() {
 						c.renderSftpSheet(u, p, tab, false)
 					}).SplitSecond().SplitLimits(ui.SplitLimits{FirstMin: 180, SecondMin: 165, SecondMax: 440}).Fill()
 				}
@@ -1779,82 +1899,155 @@ func (c *Controller) renderSessionIsland(u *ui.Context, p theme.Palette, tab *Se
 			}
 		})
 
-		if !compact || c.StageMode == 0 {
-			c.renderCommandCapsule(u, p)
+		if c.showsSessionCommandCapsule(u, tab, inDetachedWin) {
+			var owner *SessionTab
+			if inDetachedWin {
+				owner = tab
+			}
+			c.renderCommandCapsule(u, p, owner, backdrop)
 		}
 	})
 }
 
-func (c *Controller) renderSessionHeader(u *ui.Context, p theme.Palette, tab *SessionTab, inDetachedWin bool) {
-	hdr := ui.Row(u).Height(40).FillWidth().Padding(0, 18).Gap(9).
-		BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).AlignItems(ui.Center).
-		Transition(theme.TransSurface())
-	if inDetachedWin {
-		hdr.DragWindow()
+func (c *Controller) showsSessionCommandCapsule(u *ui.Context, tab *SessionTab, inDetachedWin bool) bool {
+	return tab != nil && tab.State == SessionConnected && (inDetachedWin || !c.FocusMode) &&
+		(!narrowWorkspace(u) || c.StageMode == 0)
+}
+
+// Keep the clipboard-read consent available in every presentation of a tab.
+func (c *Controller) renderSessionClipboardBanner(u *ui.Context, p theme.Palette, tab *SessionTab) {
+	req := tab.ClipboardReq
+	if req == nil {
+		return
 	}
-	hdr.Children(func() {
-		for _, jp := range tab.ConnCfg.JumpChain {
-			ui.Text(u, c.displayJumpRef(jp)).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextMuted)
-			renderTopologyArrow(u, p.TextMuted, 18)
-		}
-		ui.Text(u, c.displaySessionName(tab)).Font(theme.ContextMono(u)).FontSize(12.5).FontWeight(600).TextColor(p.TextPrimary)
-		ui.Text(u, "·").TextColor(p.TextMuted)
-		ui.Text(u, tab.RemoteCWD).Font(theme.ContextMono(u)).FontSize(12).TextColor(p.TextSecondary).SingleLine()
+	ui.Row(u.Key("osc52-"+tab.ID)).MinHeight(controlSize(u, 34)).FillWidth().Padding(0, 12).Gap(8).
+		Background(p.SubSheet).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderStrong).AlignItems(ui.Center).
+		Transition(theme.TransCollapseVertical()).Children(func() {
+		ui.Icon(u, theme.IconShield).FontSize(13).TextColor(p.Vermilion)
+		ui.Text(u, "远端程序请求读取剪贴板").FontSize(11.5).TextColor(p.TextPrimary).Grow(1).MinWidth(0).SingleLine()
+		deny := applyPressMicro(ui.ButtonBase(u.Key("osc52-deny-"+tab.ID)).Height(controlSize(u, 23)).
+			Padding(0, 9).Radius(5).Border(1, p.BorderSubtle).AlignItems(ui.Center))
+		deny.Children(func() { ui.Text(u, "拒绝").FontSize(11).TextColor(p.TextSecondary) })
+		deny.OnClick(func() { tab.ClipboardReq = nil; req.Deny() })
+		allow := applyPressMicro(ui.ButtonBase(u.Key("osc52-allow-"+tab.ID)).Height(controlSize(u, 23)).
+			Padding(0, 10).Radius(5).Background(p.InvertBg).AlignItems(ui.Center))
+		allow.Children(func() { ui.Text(u, "允许").FontSize(11).FontWeight(600).TextColor(p.InvertFg) })
+		allow.OnClick(func() { tab.ClipboardReq = nil; req.Allow() })
+	})
+}
 
-		ui.Spacer(u)
-
-		if c.StageMode != 2 {
-			fBtn := applyPressMicro(ui.ButtonBase(u.Key("sess-find-"+tab.ID)).Height(26).Padding(0, 7).Radius(6).AlignItems(ui.Center).Tooltip("查找 (Ctrl+F)"))
-			if c.TermFindOpen {
-				fBtn.Background(p.RowSelect)
-			} else if fBtn.Hovered() {
-				fBtn.Background(p.Hover)
-			}
-			fBtn.Children(func() { ui.Icon(u, theme.IconSearch).FontSize(12).TextColor(p.TextMuted) })
-			if fBtn.Clicked() {
-				c.TermFindOpen = !c.TermFindOpen
-				if !c.TermFindOpen {
-					if t := tab.PrimaryTerminal(); t != nil {
-						t.EndSearch()
+func (c *Controller) renderSessionConnectionStage(u *ui.Context, p theme.Palette, tab *SessionTab) bool {
+	switch tab.State {
+	case SessionConnecting:
+		renderConnectingStage(u, p, tab)
+	case SessionDisconnected:
+		ui.Column(u).Grow(1).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Padding(18).Children(func() {
+			ui.Column(u).FillWidth().MaxWidth(480).Padding(20).Gap(12).Radius(12).Background(p.SubSheet).
+				Transition(theme.TransModalPanel()).Children(func() {
+				ui.Text(u, "连接已断开").FontSize(15).FontWeight(600).TextColor(p.Vermilion)
+				if message := tab.ErrorMsg; message != "" {
+					if c.PrivacyMask {
+						message = redactEndpointLabel(message, tab.ConnCfg.Username, tab.ConnCfg.Host)
 					}
+					ui.Text(u, message).FillWidth().Font(theme.ContextMono(u)).FontSize(12).TextColor(p.TextSecondary)
 				}
-			}
+				ui.Row(u).Gap(8).Children(func() {
+					assetAction(u, p, "retry-"+tab.ID, "重新连接", true, false, false).
+						OnClick(func() { c.ReconnectSessionInPlace(tab) })
+					if tab.ConnCfg.ID != "" {
+						assetAction(u, p, "edit-err-"+tab.ID, "编辑配置", false, false, false).
+							OnClick(func() { c.OpenEditHostModal(tab.ConnCfg) })
+					}
+				})
+			})
+		})
+	default:
+		return false
+	}
+	return true
+}
 
-			spH := applyPressMicro(ui.ButtonBase(u.Key("sess-split-h-"+tab.ID)).Height(26).Padding(0, 7).Radius(6).AlignItems(ui.Center).Tooltip("水平分屏 (Ctrl+Shift+D)"))
-			if spH.Hovered() {
-				spH.Background(p.Hover)
-			}
-			spH.Children(func() { ui.Icon(u, theme.IconSplitRight).FontSize(12.5).TextColor(p.TextMuted) })
-			if spH.Clicked() {
-				c.SplitSessionPane(tab, SplitHorizontal)
-			}
+func (c *Controller) toggleFocusMode() {
+	if tab := c.ActiveSession(); tab != nil && tabUsesMainWindow(tab) {
+		c.FocusMode = !c.FocusMode
+	}
+}
 
-			spV := applyPressMicro(ui.ButtonBase(u.Key("sess-split-v-"+tab.ID)).Height(26).Padding(0, 7).Radius(6).AlignItems(ui.Center).Tooltip("垂直分屏 (Ctrl+Shift+E)"))
-			if spV.Hovered() {
-				spV.Background(p.Hover)
-			}
-			spV.Children(func() { ui.Icon(u, theme.IconDockBottom).FontSize(12.5).TextColor(p.TextMuted) })
-			if spV.Clicked() {
-				c.SplitSessionPane(tab, SplitVertical)
-			}
+func (c *Controller) renderFocusHeader(u *ui.Context, p theme.Palette, tab *SessionTab) {
+	ui.Row(u).FillWidth().Height(controlSize(u, 36)).Shrink(0).Padding(0, 10).Gap(8).
+		BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).AlignItems(ui.Center).Children(func() {
+		ui.Text(u, c.displaySessionTabLabel(tab)).Grow(1).MinWidth(0).SingleLine().TruncateMiddle().
+			Font(theme.ContextMono(u)).FontSize(12).FontWeight(600).TextColor(p.TextPrimary)
+		exit := closeButton(u, p, "session-focus-exit", "退出专注模式", 24).Width(98).Gap(5).Radius(theme.RadiusGroup)
+		exit.Children(func() {
+			ui.Text(u, "退出专注").FontSize(11.5).TextColor(p.TextSecondary).SingleLine()
+		})
+		if exit.Clicked() {
+			c.FocusMode = false
 		}
+	})
+}
 
-		if inDetachedWin {
-			dockB := applyPressMicro(ui.ButtonBase(u.Key("sess-dock-back-"+tab.ID)).Height(26).Padding(0, 9).Radius(6).Border(1, p.BorderSubtle).AlignItems(ui.Center))
-			dockB.Children(func() { ui.Text(u, "合并回主窗口").FontSize(11).TextColor(p.TextSecondary) })
-			if dockB.Clicked() {
-				c.DockBackSession(tab)
+func (c *Controller) renderFocusButton(u *ui.Context, p theme.Palette, tab *SessionTab) {
+	if !tabUsesMainWindow(tab) {
+		return
+	}
+	splitIconButton(u, p, "session-focus-"+tab.ID, "专注模式", theme.IconFocus).
+		Tooltip("专注模式 (Ctrl+Shift+Z)").OnClick(func() { c.FocusMode = true })
+}
+
+func (c *Controller) renderSessionHeader(u *ui.Context, p theme.Palette, tab *SessionTab, inDetachedWin bool) {
+	ui.Row(u).Height(43).FillWidth().Shrink(0).Padding(0, 14).Gap(9).
+		BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).AlignItems(ui.Center).
+		Transition(theme.TransSurface()).Children(func() {
+		cwd := vault.RedactDisplay(tab.RemoteCWD, c.PrivacyMask, tab.ConnCfg.Username)
+		ui.Column(u).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Row(u).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(8).Children(func() {
+				if !inDetachedWin {
+					name := c.displaySessionTabLabel(tab)
+					ui.Text(u, name).FontSize(12.5).FontWeight(600).TextColor(p.TextPrimary).
+						MinWidth(0).SingleLine().TruncateMiddle().Tooltip(name)
+				}
+				if cwd != "" {
+					ui.Text(u, cwd).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextSecondary).
+						Grow(1).MinWidth(0).SingleLine().TruncateMiddle().Tooltip(cwd)
+				}
+			})
+			if !tab.IsLocal && !inDetachedWin {
+				endpoint := c.sessionEndpoint(tab)
+				route := make([]string, 0, len(tab.ConnCfg.JumpChain)+1)
+				for _, jp := range tab.ConnCfg.JumpChain {
+					route = append(route, c.displayJumpRef(jp))
+				}
+				endpoint = strings.Join(append(route, endpoint), " → ")
+				ui.Text(u, endpoint).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextMuted).
+					FillWidth().MinWidth(0).SingleLine().TruncateMiddle().Tooltip(endpoint)
 			}
-		} else {
-			popB := applyPressMicro(ui.ButtonBase(u.Key("sess-popout-"+tab.ID)).Height(26).Padding(0, 7).Radius(6).AlignItems(ui.Center).Tooltip("弹出独立窗口 (Ctrl+Shift+N)"))
-			if popB.Hovered() {
-				popB.Background(p.Hover)
-			}
-			popB.Children(func() { ui.Icon(u, theme.IconExternal).FontSize(12).TextColor(p.TextMuted) })
-			if popB.Clicked() {
-				c.PopOutSessionWindow(tab)
-			}
+		})
+		if !c.ShowWing && !inDetachedWin {
+			c.renderServerInfoButton(u, p, "sess-header-server-info-"+tab.ID)
 		}
+		ui.Row(u).Gap(4).Shrink(0).AlignItems(ui.Center).Children(func() {
+			if c.StageMode != 2 {
+				find := splitIconButton(u, p, "sess-find-"+tab.ID, "查找", theme.IconSearch).
+					Tooltip("查找 (Ctrl+F)").Selected(c.TermFindOpen)
+				if c.TermFindOpen {
+					find.Background(p.RowSelect)
+				}
+				find.OnClick(func() { c.toggleTerminalFind(tab) })
+
+				splitIconButton(u, p, "sess-split-h-"+tab.ID, "水平分屏", theme.IconSplitRight).
+					Tooltip("水平分屏 (Ctrl+Shift+D)").OnClick(func() { c.SplitSessionPane(tab, SplitHorizontal) })
+				splitIconButton(u, p, "sess-split-v-"+tab.ID, "垂直分屏", theme.IconDockBottom).
+					Tooltip("垂直分屏 (Ctrl+Shift+E)").OnClick(func() { c.SplitSessionPane(tab, SplitVertical) })
+			}
+			if !inDetachedWin {
+				c.renderDualSplitToggle(u, p, tab)
+				c.renderFocusButton(u, p, tab)
+				splitIconButton(u, p, "sess-popout-"+tab.ID, "弹出独立窗口", theme.IconExternal).
+					Tooltip("弹出独立窗口 (Ctrl+Shift+N)").OnClick(func() { c.PopOutSessionWindow(tab) })
+			}
+		})
 
 		c.renderSessionModes(u, p, tab)
 	})
@@ -1897,7 +2090,19 @@ func (c *Controller) renderSessionModes(u *ui.Context, p theme.Palette, tab *Ses
 				c.StageMode = idx
 			}
 		}
+		if narrowWorkspace(u) {
+			c.renderFocusButton(u, p, tab)
+		}
 	})
+}
+
+func (c *Controller) toggleTerminalFind(tab *SessionTab) {
+	c.TermFindOpen = !c.TermFindOpen
+	if !c.TermFindOpen {
+		if term := tab.PrimaryTerminal(); term != nil {
+			term.EndSearch()
+		}
+	}
 }
 
 func (c *Controller) renderTermFindStrip(u *ui.Context, p theme.Palette, term interface {
@@ -2103,7 +2308,7 @@ func (c *Controller) renderFileList(u *ui.Context, p theme.Palette, tab *Session
 		if isRemote && !it.IsParent && idx < len(tab.RemoteMenus) {
 			cm := ui.ContextMenuBase(u, row, &tab.RemoteMenus[idx])
 			cm.Popup(func(panel ui.Element) {
-				panel.Width(196).Padding(5).Radius(10).Background(p.Dock).Border(1, p.BorderStrong).Transition(theme.TransPopover())
+				panel.Width(196).Padding(5).Radius(10).Background(c.workspacePalette(p.Dark).Dock).Border(1, p.BorderStrong).Transition(theme.TransPopover())
 				panel.Children(func() {
 					if it.IsDir {
 						renderContextMenuItem(u, cm, p, theme.IconFolder, "打开文件夹", "", false, func() {
@@ -2119,7 +2324,7 @@ func (c *Controller) renderFileList(u *ui.Context, p theme.Palette, tab *Session
 								term.Send([]byte("cd " + mewosftp.ShellQuotePOSIX(dir) + "\r"))
 							}
 						})
-						renderContextMenuItem(u, cm, p, theme.IconDownload, "下载文件夹...", "", false, func() {
+						renderContextMenuItem(u, cm, p, theme.IconDownload, "下载文件夹…", "", false, func() {
 							if !mewosftp.LocalEntryName(it.Name) {
 								c.PushToast(ToastError, "此名称不适用于本机，请先在远端重命名")
 								return
@@ -2141,7 +2346,7 @@ func (c *Controller) renderFileList(u *ui.Context, p theme.Palette, tab *Session
 						renderContextMenuItem(u, cm, p, theme.IconFileCode, "在线编辑", "", false, func() {
 							c.OpenFileInEditor(tab, it, true)
 						})
-						renderContextMenuItem(u, cm, p, theme.IconDownload, "下载...", "", false, func() {
+						renderContextMenuItem(u, cm, p, theme.IconDownload, "下载…", "", false, func() {
 							if !mewosftp.LocalEntryName(it.Name) {
 								c.PushToast(ToastError, "此名称不适用于本机，请先在远端重命名")
 								return
@@ -2160,10 +2365,10 @@ func (c *Controller) renderFileList(u *ui.Context, p theme.Palette, tab *Session
 							}()
 						})
 					}
-					renderContextMenuItem(u, cm, p, theme.IconEdit, "重命名...", "", false, func() {
+					renderContextMenuItem(u, cm, p, theme.IconEdit, "重命名…", "", false, func() {
 						c.showSFTPPrompt(tab, "rename", true, it.FullPath, it.Name)
 					})
-					renderContextMenuItem(u, cm, p, theme.IconShield, fmt.Sprintf("权限 (%04o)...", it.Octal), "", false, func() {
+					renderContextMenuItem(u, cm, p, theme.IconShield, fmt.Sprintf("权限（%04o）…", it.Octal), "", false, func() {
 						c.OpenChmodForEntry(tab, idx, it)
 					})
 					renderContextMenuItem(u, cm, p, theme.IconCopy, "复制路径", "", false, func() {
@@ -2178,7 +2383,7 @@ func (c *Controller) renderFileList(u *ui.Context, p theme.Palette, tab *Session
 		} else if !isRemote && menuAvailable {
 			cm := ui.ContextMenuBase(u, row, &tab.LocalMenus[idx])
 			cm.Popup(func(panel ui.Element) {
-				panel.Width(188).Padding(5).Radius(10).Background(p.Dock).Border(1, p.BorderStrong).Transition(theme.TransPopover())
+				panel.Width(188).Padding(5).Radius(10).Background(c.workspacePalette(p.Dark).Dock).Border(1, p.BorderStrong).Transition(theme.TransPopover())
 				panel.Children(func() {
 					upLb := "上传至远端"
 					if it.IsDir {
@@ -2328,140 +2533,324 @@ func (c *Controller) renderEditorPane(u *ui.Context, p theme.Palette, tab *Sessi
 	})
 }
 
-func (c *Controller) renderCommandCapsule(u *ui.Context, p theme.Palette) {
-	compact := compactWorkspace(u)
+func (c *Controller) commandStageWidth(u *ui.Context, detached bool) float32 {
+	if detached {
+		w, _ := u.Size()
+		return w - 2*workspaceIslandInset
+	}
+	return c.workspaceStageWidth(u)
+}
+
+func (c *Controller) commandCapsuleHeight(u *ui.Context, detached bool) float32 {
+	if c.commandStageWidth(u, detached) < 560 {
+		return 2*controlSize(u, 25) + 20
+	}
+	return 50
+}
+
+func (c *Controller) commandToastInset(u *ui.Context, detached bool) float32 {
+	return max(72, c.commandCapsuleHeight(u, detached)+workspaceIslandInset+2)
+}
+
+func (c *Controller) renderCommandCapsule(u *ui.Context, p theme.Palette, owner *SessionTab, backdrop windowBackdrop) {
+	w := c.commandStageWidth(u, owner != nil)
+	h := c.commandCapsuleHeight(u, owner != nil)
+	tight := h != 50
+	iconTools := w < 320
 	trimmed := strings.TrimSpace(c.CommandInput)
 	hasCmd := trimmed != ""
+	starred := hasCmd && slices.ContainsFunc(c.Snippets, func(sn core.Snippet) bool {
+		return sn.Favorite && strings.TrimSpace(sn.Template) == trimmed
+	})
 	cnt := c.broadcastCount()
-
-	row := ui.Row(u).Height(50).FillWidth().Padding(4, 18, 10, 18).Background(p.Island).AlignItems(ui.Center).Transition(theme.TransSurface())
-	if compact {
-		row.Height(62).Padding(4, 8, 6, 8)
+	send := func(cmd string) {
+		if owner != nil {
+			c.sendCommandToTab(cmd, owner)
+		} else {
+			c.SendCommandToSession(cmd)
+		}
 	}
-	row.Children(func() {
-		capBorder := p.BorderStrong
+
+	height := controlSize(u, 25)
+	button := func(key, label string) ui.Element {
+		b := applyPressMicro(ui.ButtonBase(u.Key(key)).Label(label).Height(height).Padding(0, 7).
+			Gap(4).Radius(6).Center().Shrink(0))
+		if b.Hovered() || b.Pressed() || b.FocusVisible() {
+			b.Background(p.Hover)
+		}
+		return b
+	}
+	toolContents := func(b ui.Element, icon *ui.SVG, title string, iconInk, ink ui.Color) {
+		b.Children(func() {
+			ui.Icon(u, icon).FontSize(13).TextColor(iconInk)
+			if !iconTools {
+				ui.Text(u, title).FontSize(11.5).FontWeight(500).TextColor(ink).SingleLine()
+			}
+		})
+		if iconTools {
+			b.Width(height)
+		}
+	}
+
+	var commandInput ui.Element
+	renderInput := func() {
+		sigilInk := p.TextMuted
+		placeholder := "发送命令（↑/↓ 历史）"
 		if c.BroadcastMode {
-			capBorder = p.Vermilion
+			sigilInk = p.Vermilion
+			placeholder = fmt.Sprintf("群发命令至 %d 个会话", cnt)
 		}
-		capsule := ui.Row(u).Grow(1).Height(36).Padding(0, 12).Gap(10).Radius(theme.RadiusGroup).
-			Background(p.Dock).Border(1, capBorder).AlignItems(ui.Center).Transition(theme.TransMicro())
-		if compact {
-			capsule.Height(52).Padding(0, 4, 0, 10).Gap(4)
-		}
-		capsule.Children(func() {
-			sigilCol := p.TextMuted
-			if c.BroadcastMode {
-				sigilCol = p.Vermilion
-			}
-			ui.Text(u, "❯").Font(theme.ContextMono(u)).FontSize(12.5).FontWeight(600).TextColor(sigilCol)
-
-			ph := "发送命令 (↑/↓ 历史)..."
-			if c.BroadcastMode {
-				ph = fmt.Sprintf("群发命令至 %d 个会话...", cnt)
-			}
-			ui.TextInputBase(u.Key("ws-cmd-in"), &c.CommandInput).
-				Label("命令").Placeholder(ph).PlaceholderColor(p.TextMuted).Grow(1).MinWidth(0).
-				OnTextKey(func(k ui.TextKey) bool {
-					switch k.Key {
-					case ui.KeyEnter:
-						if k.Mods == 0 {
-							cmd := strings.TrimSpace(k.Text())
-							if cmd != "" {
-								c.SendCommandToSession(cmd)
-								k.SetText("")
-							}
-							return true
+		ui.Text(u, "❯").Font(theme.ContextMono(u)).FontSize(12.5).FontWeight(600).TextColor(sigilInk).Shrink(0)
+		commandInput = ui.TextInputBase(u.Key("ws-cmd-in"), &c.CommandInput).
+			Label("命令").Placeholder(placeholder).PlaceholderColor(p.TextMuted).Grow(1).MinWidth(0).
+			OnTextKey(func(k ui.TextKey) bool {
+				switch k.Key {
+				case ui.KeyEnter:
+					if k.Mods == 0 {
+						if cmd := strings.TrimSpace(k.Text()); cmd != "" {
+							send(cmd)
+							k.SetText("")
 						}
-					case ui.KeyUp:
-						if len(c.CommandHistory) > 0 {
-							if c.CommandHistIdx < 0 {
-								c.CommandHistIdx = len(c.CommandHistory) - 1
-							} else if c.CommandHistIdx > 0 {
-								c.CommandHistIdx--
-							}
+						return true
+					}
+				case ui.KeyUp:
+					if len(c.CommandHistory) > 0 {
+						if c.CommandHistIdx < 0 {
+							c.CommandHistIdx = len(c.CommandHistory) - 1
+						} else if c.CommandHistIdx > 0 {
+							c.CommandHistIdx--
+						}
+						k.SetText(c.CommandHistory[c.CommandHistIdx])
+						return true
+					}
+				case ui.KeyDown:
+					if len(c.CommandHistory) > 0 && c.CommandHistIdx >= 0 {
+						if c.CommandHistIdx+1 < len(c.CommandHistory) {
+							c.CommandHistIdx++
 							k.SetText(c.CommandHistory[c.CommandHistIdx])
-							return true
+						} else {
+							c.CommandHistIdx = -1
+							k.SetText("")
 						}
-					case ui.KeyDown:
-						if len(c.CommandHistory) > 0 && c.CommandHistIdx >= 0 {
-							if c.CommandHistIdx+1 < len(c.CommandHistory) {
-								c.CommandHistIdx++
-								k.SetText(c.CommandHistory[c.CommandHistIdx])
-							} else {
-								c.CommandHistIdx = -1
-								k.SetText("")
-							}
-							return true
-						}
-					}
-					return false
-				})
-
-			if !compact {
-				for i, sn := range []string{"ls -la", "df -h", "pwd"} {
-					cmd := sn
-					chip := applyPressMicro(ui.ButtonBase(u.Key(fmt.Sprintf("ws-snip-%d", i))).Height(22).Padding(0, 8).Radius(5).
-						Background(p.SubSheet).AlignItems(ui.Center))
-					if chip.Hovered() {
-						chip.Background(p.RowSelect)
-					}
-					chip.Children(func() { ui.Text(u, cmd).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.TextSecondary) })
-					if chip.Clicked() {
-						c.SendCommandToSession(cmd)
+						return true
 					}
 				}
+				return false
+			})
+		if vault.RedactDisplay(c.CommandInput, c.PrivacyMask) != c.CommandInput {
+			commandInput.Password()
+		}
+
+		star := button("ws-cmd-star", "收藏当前命令").Size(height, height).Padding(0).
+			Tooltip("收藏当前命令").Selected(starred).Disabled(!hasCmd || c.SnippetDrawer.Busy)
+		icon, ink := "☆", p.TextMuted
+		if starred {
+			icon, ink = "★", p.Accent
+			star.Background(p.AccentSoft)
+		}
+		star.Children(func() { ui.Text(u, icon).FontSize(16).TextColor(ink) })
+		star.OnClick(func() { c.QuickBookmarkCommandAsync(trimmed) })
+	}
+
+	renderTools := func() {
+		if w >= 850 {
+			limit, count := min(3, 1+int(w-850)/100), 0
+			for sn := range c.eachFavoriteSnippet {
+				cmd := vault.RedactDisplay(strings.Join(strings.Fields(sn.Template), " "), c.PrivacyMask)
+				chip := button("ws-snip-"+sn.ID, cmd).MaxWidth(100).Tooltip(cmd).Disabled(c.SnippetDrawer.Busy)
+				if !chip.Hovered() {
+					chip.Background(p.SubSheet)
+				}
+				chip.Children(func() {
+					ui.Text(u, cmd).MinWidth(0).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.TextSecondary).SingleLine().Ellipsis("…")
+				})
+				chip.OnClick(func() { c.runFavoriteCommand(owner, sn) })
+				count++
+				if count == limit {
+					break
+				}
+			}
+			if count > 0 {
 				ui.Box(u).Size(1, 14).Background(p.BorderSubtle)
 			}
+		}
 
-			bcBtn := applyPressMicro(ui.ButtonBase(u.Key("ws-bc-btn")).Label("命令群发").Selected(c.BroadcastMode).
-				Height(controlSize(u, 24)).Padding(0, 9).Gap(5).Radius(6).AlignItems(ui.Center).Shrink(0))
-			if c.BroadcastMode {
-				bcBtn.Background(p.VermilionSoft)
-			} else if bcBtn.Hovered() {
-				bcBtn.Background(p.Hover)
+		if c.StageMode != 2 || owner == nil && c.dualSessionVisible(u) {
+			snippets := button("ws-open-snippets", "片段").Tooltip("命令片段 (Ctrl+J)")
+			toolContents(snippets, theme.IconSnippet, "片段", p.TextSecondary, p.TextSecondary)
+			snippets.OnClick(func() { c.openSnippetsFor(owner) })
+
+			open := &c.favoritesOpen
+			if owner != nil {
+				open = &owner.favoritesOpen
 			}
-			bcBtn.Children(func() {
-				col := p.TextSecondary
-				lb := "群发"
-				if c.BroadcastMode {
-					col = p.Vermilion
-					lb = fmt.Sprintf("群发 · %d", cnt)
+			favs := button("ws-open-favs", "收藏命令").Tooltip("收藏命令").Expanded(*open)
+			starInk := p.TextSecondary
+			if *open {
+				favs.Background(p.AccentSoft)
+				starInk = p.Accent
+			}
+			if iconTools {
+				favs.Width(height)
+			}
+			favs.Children(func() {
+				ui.Text(u, "★").FontSize(13).TextColor(starInk)
+				if !iconTools {
+					ui.Text(u, "收藏").FontSize(11.5).FontWeight(500).TextColor(starInk).SingleLine()
 				}
-				ui.Icon(u, theme.IconBroadcast).FontSize(12.5).TextColor(col)
-				ui.Text(u, lb).FontSize(11.5).FontWeight(500).TextColor(col)
 			})
-			if bcBtn.Clicked() {
-				c.BroadcastMode = !c.BroadcastMode
+			if favs.Clicked() {
+				*open = !*open
 			}
+			c.renderCommandFavorites(u, favs, owner, open, func(cmd string) {
+				c.CommandInput = cmd
+				commandInput.Focus()
+				u.Services().Invalidate()
+			})
+		}
 
-			if hasCmd || compact {
-				subBtn := applyPressMicro(ui.ButtonBase(u.Key("ws-cmd-send")).Disabled(!hasCmd).Shrink(0).
-					MinWidth(controlSize(u, 0)).Height(controlSize(u, 24)).Padding(0, 10).Radius(6).AlignItems(ui.Center))
-				fg := p.InvertFg
-				lb := "发送"
-				if c.BroadcastMode {
-					subBtn.Background(p.Vermilion)
-					fg = p.InvertFg
-					lb = "广播"
-				} else {
-					subBtn.Background(p.InvertBg)
-				}
-				if !hasCmd {
-					subBtn.Background(p.SubSheet)
-					fg = p.TextMuted
-				}
-				subBtn.Label(lb).Children(func() { ui.Text(u, lb).FontSize(11.5).FontWeight(600).TextColor(fg) })
-				if subBtn.Clicked() {
-					c.SendCommandToSession(trimmed)
-					c.CommandInput = ""
-				}
+		bc := button("ws-bc-btn", "命令群发").Tooltip("命令群发").Selected(c.BroadcastMode)
+		ink, label := p.TextSecondary, "群发"
+		if c.BroadcastMode {
+			bc.Background(p.VermilionSoft)
+			ink, label = p.Vermilion, fmt.Sprintf("群发 · %d", cnt)
+		}
+		toolContents(bc, theme.IconBroadcast, label, ink, ink)
+		bc.OnClick(func() { c.BroadcastMode = !c.BroadcastMode })
+	}
+
+	renderSend := func() {
+		if !hasCmd && !tight {
+			return
+		}
+		label, bg, ink := "发送", p.InvertBg, p.InvertFg
+		if c.BroadcastMode {
+			label, bg = "广播", p.Vermilion
+		}
+		if !hasCmd {
+			bg, ink = p.SubSheet, p.TextMuted
+		}
+		submit := button("ws-cmd-send", label).MinWidth(height).Disabled(!hasCmd).Background(bg)
+		submit.Children(func() { ui.Text(u, label).FontSize(11.5).FontWeight(600).TextColor(ink) })
+		submit.OnClick(func() {
+			send(trimmed)
+			c.CommandInput = ""
+		})
+	}
+
+	strip := ui.Row(u.Key("command-strip")).Height(h).FillWidth().Shrink(0).Padding(4, 18, 10, 18).
+		Background(backdrop.innerSurface(p)).AlignItems(ui.Center).Transition(theme.TransSurface())
+	if tight {
+		strip.Padding(4, 8, 6, 8)
+	}
+	strip.Children(func() {
+		border := p.BorderStrong
+		if c.BroadcastMode {
+			border = p.Vermilion
+		}
+		if tight {
+			ui.Column(u.Key("command-capsule")).Grow(1).MinWidth(0).FillHeight().Padding(3, 8).Gap(3).
+				Radius(theme.RadiusGroup).Background(p.Dock).Border(1, border).Children(func() {
+				ui.Row(u).Height(height).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+					renderInput()
+					renderSend()
+				})
+				ui.Row(u).Height(height).FillWidth().Gap(5).AlignItems(ui.Center).Justify(ui.End).Children(renderTools)
+			})
+		} else {
+			ui.Row(u.Key("command-capsule")).Grow(1).MinWidth(0).Height(36).Padding(0, 12).Gap(7).
+				Radius(theme.RadiusGroup).Background(p.Dock).Border(1, border).AlignItems(ui.Center).Children(func() {
+				renderInput()
+				renderTools()
+				renderSend()
+			})
+		}
+	})
+}
+
+func (c *Controller) runFavoriteCommand(owner *SessionTab, sn core.Snippet) {
+	active := owner
+	if active == nil {
+		active = c.FocusedSession()
+	}
+	// Keep parameter entry and the snippet's confirmation policy in the
+	// same run dialog as the library. Plain favorites can send immediately.
+	if sn.RequireConfirm || core.IsDangerousCommand(sn.Template) || len(core.ExtractSnippetVars(sn.Template)) > 0 {
+		c.openSnippetsFor(owner)
+		c.SnippetDrawer.PrepareRun(sn, c.snippetTargets(active))
+		return
+	}
+	var targets []string
+	if c.BroadcastMode {
+		for _, tab := range c.Sessions {
+			if tab.InBroadcast {
+				targets = append(targets, tab.ID)
 			}
+		}
+	} else if active != nil {
+		targets = append(targets, active.ID)
+	}
+	c.ExecuteSnippetOnSessions(sn.Template, sn.AutoEnter, targets)
+}
+
+func (c *Controller) renderCommandFavorites(u *ui.Context, anchor ui.Element, owner *SessionTab, open *bool, fill func(string)) {
+	renderAnchoredPopover(u, "ws-open-favs", anchor, open, func(panel ui.Element) {
+		p := c.workspacePalette(c.isDark())
+		w, h := u.Size()
+		panel.AttachTo(anchor, ui.AnchorTopRight, ui.AnchorBottomRight).MarginBottom(7).
+			Width(min(w-24, 364)).Padding(10).Gap(8).Radius(10).
+			Background(p.Dock).Border(1, p.BorderStrong).Transition(theme.TransPopover()).Children(func() {
+			favorites := c.FavoriteSnippets()
+			if len(favorites) == 0 {
+				ui.Text(u, "暂无收藏命令").Padding(5, 4).FontSize(12).TextColor(p.TextMuted)
+			} else {
+				ui.Scroll(u.Key("ws-fav-list")).FillWidth().MaxHeight(min(276, h/2)).Children(func() {
+					ui.Column(u).FillWidth().MinWidth(0).Gap(3).Children(func() {
+						for _, sn := range favorites {
+							title := vault.RedactDisplay(sn.Title, c.PrivacyMask)
+							cmd := vault.RedactDisplay(strings.Join(strings.Fields(sn.Template), " "), c.PrivacyMask)
+							ui.Row(u.Key("ws-fav-"+sn.ID)).FillWidth().MinWidth(0).Padding(3, 4).Gap(4).AlignItems(ui.Center).Children(func() {
+								ui.Column(u).Grow(1).MinWidth(0).Gap(3).Children(func() {
+									ui.Text(u, title).FontSize(12).FontWeight(600).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
+									if title != cmd {
+										ui.Text(u, cmd).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.TextSecondary).
+											SingleLine().Ellipsis("…").Tooltip(cmd)
+									}
+								})
+								size := controlSize(u, 26)
+								run := "运行 "
+								if !sn.AutoEnter {
+									run = "填入终端 "
+								}
+								splitIconButton(u, p, "run", run+title, theme.IconPlay).Size(size, size).
+									Disabled(c.SnippetDrawer.Busy).OnClick(func() {
+									*open = false
+									c.runFavoriteCommand(owner, sn)
+								})
+								splitIconButton(u, p, "fill", "填入命令栏 "+title, theme.IconEdit).Size(size, size).
+									OnClick(func() {
+										*open = false
+										fill(sn.Template)
+									})
+								splitIconButton(u, p, "unstar", "取消收藏 "+title, theme.IconStar).Size(size, size).
+									Disabled(c.SnippetDrawer.Busy).OnClick(func() { c.ToggleSnippetFavoriteAsync(sn.ID, false) })
+							})
+						}
+					})
+				})
+			}
+			assetAction(u, p, "ws-fav-manage", "管理全部片段…", false, false, false).OnClick(func() {
+				*open = false
+				c.openSnippetsFor(owner)
+				c.SnippetDrawer.ActiveCategory, c.SnippetDrawer.Query, c.SnippetDrawer.OnlyFavorites = "", "", false
+			})
 		})
 	})
 }
 
 func (c *Controller) renderAnchoredTransferPopover(u *ui.Context, p theme.Palette, anchor ui.Element) {
-	ui.PopoverBase(u, anchor, &c.ShowTransfers, func(panel ui.Element) {
+	p = c.workspacePalette(p.Dark)
+	renderAnchoredPopover(u, "transfer-queue", anchor, &c.ShowTransfers, func(panel ui.Element) {
 		width, height := u.Size()
 		panel.AttachTo(anchor, ui.AnchorBottomRight, ui.AnchorTopRight).MarginTop(6).
 			Width(min(396, width-16)).Padding(12).Gap(8).Radius(12).

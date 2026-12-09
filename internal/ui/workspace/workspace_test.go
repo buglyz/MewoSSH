@@ -2,8 +2,12 @@ package workspace
 
 import (
 	"context"
+	"fmt"
+	"math"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,9 +17,411 @@ import (
 	mewossh "mewossh/internal/ssh"
 	"mewossh/internal/ui/theme"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
+
+func BenchmarkWorkspaceViewFrame(b *testing.B) {
+	ctx := b.Context()
+	c, err := NewController(ctx, b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(c.Close)
+	c.SkipWorkspaceSnapshots = true
+
+	for i := range 30 {
+		if _, err := c.Store.SaveConnection(ctx, core.Connection{
+			Name: fmt.Sprintf("EDGE-%02d · 巡检节点", i+1), Host: fmt.Sprintf("192.0.2.%d", i+1),
+			Username: "ops", Port: 22, AuthType: core.AuthAgent,
+			GroupName: "生产", Tags: []string{"巡检", "Linux"}, Favorite: i%3 == 0,
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for _, title := range []string{"uptime", "df -h", "systemctl status api"} {
+		if _, err := c.Store.SaveSnippet(ctx, core.Snippet{
+			Title: title, Template: title, Category: "巡检", Favorite: true,
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	c.ReloadAllFromDB(ctx)
+	for i, conn := range c.Connections[:3] {
+		pipe, peer := net.Pipe()
+		b.Cleanup(func() { _ = peer.Close() })
+		term, err := terminal.New(terminal.Options{Conn: pipe})
+		if err != nil {
+			_ = pipe.Close()
+			b.Fatal(err)
+		}
+		term.Feed([]byte("ops@edge:~$ uptime\r\n 16:20:00 up 12 days, load average: 0.32, 0.41, 0.38\r\nops@edge:~$ "))
+		id := fmt.Sprintf("benchmark-%d", i)
+		c.Sessions = append(c.Sessions, &SessionTab{
+			ID: id, Title: conn.Name, ConnCfg: conn, State: SessionConnected, Term: term,
+			StopBgCh: make(chan struct{}), RootPane: NewLeafPane(id, term, nil), ActivePaneID: id,
+		})
+	}
+
+	c.SearchQuery, c.CommandInput = "edge", "uptime"
+
+	// The directory and terminal are alternate stages of the same workbench.
+	for _, stage := range []struct {
+		name string
+		tab  int
+	}{{"HostDirectory", 0}, {"ActiveSession", 1}} {
+		b.Run(stage.name, func(b *testing.B) {
+			c.ActiveTabIdx = stage.tab
+			tt := ui.NewTester(c.View, 1360, 840)
+			tt.Advance(time.Second) // Measure settled frames, excluding startup and transitions.
+			tt.Frame()
+			b.ReportAllocs()
+			for b.Loop() {
+				tt.Frame()
+			}
+		})
+	}
+}
+
+func TestHostDirectoryCacheUsesCurrentFiltersAndCatalog(t *testing.T) {
+	c := Controller{HomeFilter: "全部主机", Connections: []core.Connection{
+		{Name: "Gateway", FolderID: "east", GroupName: "生产", Favorite: true, Tags: []string{"Linux"}},
+		{Name: "Gateway 2", FolderID: "west", GroupName: "预发", Tags: []string{"Linux"}},
+		{Name: "DB", FolderID: "east", GroupName: "生产", Favorite: true, Tags: []string{"Postgres"}},
+	}}
+	require := func(want ...int) []int {
+		t.Helper()
+		got := c.visibleHostIndexes()
+		if !slices.Equal(got, want) {
+			t.Fatalf("visible hosts: got %v, want %v", got, want)
+		}
+		return got
+	}
+	c.SearchQuery = " GaTeWaY "
+	first := require(0, 1)
+	if current := require(0, 1); &first[0] != &current[0] {
+		t.Fatal("unchanged input rebuilt the visible indexes")
+	}
+	c.HomeFilter = "生产"
+	require(0)
+	c.ActiveFolderID = "west"
+	require(1)
+	c.OnlyFavorites = true
+	require()
+	c.Connections[1].Favorite = true
+	require(1)
+	c.ActiveTagFilter = "Linux"
+	require(1)
+	c.Connections[1].Tags[0] = "Windows"
+	require()
+	c.ActiveTagFilter, c.SearchQuery = "", "windows"
+	require(1)
+	c.Connections[1] = core.Connection{Name: "New host", FolderID: "west", Favorite: true}
+	require()
+	c.SearchQuery, c.ActiveFolderID = "", ""
+	require(0, 1, 2) // Favorites ignore the group selector unless a folder is selected.
+	if !slices.Equal(first, []int{0, 1}) {
+		t.Fatal("changing filters mutated a previous result")
+	}
+}
+
+func TestWorkspaceAppearanceCachesBothPalettesAndRefreshesTerminal(t *testing.T) {
+	c := Controller{}
+	light, dark := c.buildTerminalThemes()
+	if nextLight, nextDark := c.buildTerminalThemes(); nextLight != light || nextDark != dark || light == dark {
+		t.Fatal("the two appearances did not keep their terminal themes")
+	}
+	originalDark := *dark
+	c.Prefs.ColorScheme = theme.SchemeIris
+	c.Prefs.AccentColor = ui.RGB(191, 124, 45)
+	for _, isDark := range []bool{true, false} {
+		want := theme.WorkspacePalette(isDark, c.Prefs.ColorScheme).WithCustomAccent(c.Prefs.AccentColor)
+		if got := c.workspacePalette(isDark); got != want {
+			t.Fatalf("stale palette after changing scheme/accent (dark=%t)", isDark)
+		}
+		if term := c.terminalTheme(isDark); term.Background != want.Island || term.Cursor != want.Accent {
+			t.Fatalf("stale terminal theme (dark=%t)", isDark)
+		}
+	}
+	if *dark != originalDark {
+		t.Fatal("the updated appearance mutated the theme held by an open terminal")
+	}
+}
+
+func TestWorkspaceStopsRequestingFramesWhenIdle(t *testing.T) {
+	c, _ := newPhase1TestController(t)
+	c.RefreshingHub = true
+	frames := 0
+	tt := ui.NewTester(func(u *ui.Context) {
+		frames++
+		c.View(u)
+	}, 1360, 840)
+	if !tt.HasText("正在刷新…") {
+		t.Fatal("the loading state did not render before the idle check")
+	}
+	c.RefreshingHub = false
+	tt.Frame()
+	tt.Advance(time.Second)
+	if tt.FramePending() {
+		t.Fatal("the settled workspace still requests a frame")
+	}
+	before := frames
+	tt.Advance(2 * time.Second)
+	if frames != before {
+		t.Fatalf("the idle workspace drew %d additional frames", frames-before)
+	}
+}
+
+func TestWorkbenchChromeCentersOnNativeCaption(t *testing.T) {
+	c, err := NewController(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.Sessions = []*SessionTab{{ID: "caption-sample", Title: "演示终端", State: SessionConnected, StopBgCh: make(chan struct{})}}
+	const captionWidth = 138
+	for _, tc := range []struct {
+		name  string
+		width int
+		zoom  float32
+		first string
+	}{
+		{"desktop", 1360, 1, "切换侧边栏"},
+		{"desktop-150%", 1360, 1.5, "切换侧边栏"},
+		{"compact", 390, 1, "导航"},
+		{"compact-150%", 390, 1.5, "导航"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c.Prefs.UIZoom, c.SettingsOpen = tc.zoom, false
+			tt := ui.NewTester(c.View, tc.width, 680)
+			tt.SetTitleBar(ui.TitleBar{Height: WorkspaceTitleBarHeight, Right: captionWidth, Bottom: WorkspaceTitleBarHeight})
+			tt.Frame()
+			tt.Advance(260 * time.Millisecond)
+			tt.Frame()
+			utilities := []string{"传输队列", "设置", "搜索", "登录"}
+			if tc.first == "切换侧边栏" {
+				utilities = []string{"传输队列", "隐私脱敏", "切换主题", "设置", "搜索", "登录"}
+			}
+			labels := append([]string{tc.first}, utilities...)
+			if tc.first == "切换侧边栏" {
+				labels = append(labels, "演示终端")
+			}
+			for _, label := range labels {
+				r, ok := tt.Find(label)
+				if !ok || math.Abs(float64(r.Y+r.H/2-WorkspaceTitleBarHeight/2)) > 1 || r.Y < 0 || r.X+r.W > float32(tc.width-captionWidth) {
+					t.Fatalf("%q must be aligned and clear of the system controls: %+v", label, r)
+				}
+			}
+			for i, label := range utilities {
+				r, _ := tt.Find(label)
+				if tc.first == "切换侧边栏" && math.Abs(float64(r.H-28*tc.zoom)) > 1 {
+					t.Fatalf("%q should be 28 DIPs high: %+v", label, r)
+				}
+				if i > 0 {
+					prev, _ := tt.Find(utilities[i-1])
+					gap := r.X - prev.X - prev.W
+					if gap < 0 || tc.first == "切换侧边栏" && math.Abs(float64(gap-6*tc.zoom)) > 1 {
+						t.Fatalf("wrong order or spacing before %q: %v", label, gap)
+					}
+				}
+			}
+			settingsLinks := 0
+			for _, text := range tt.Texts() {
+				if text == "设置" {
+					settingsLinks++
+				}
+			}
+			if settingsLinks != 1 {
+				t.Fatalf("expected one settings trigger in the title bar, found %d", settingsLinks)
+			}
+			if err := tt.Click("设置"); err != nil || !c.SettingsOpen {
+				t.Fatalf("top bar settings trigger failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkbenchSyncEntryPoints(t *testing.T) {
+	c, err := NewController(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SyncSettings = SyncSettingsState{Backend: SyncBackendMewoCloud, SignedIn: true,
+		EnvelopeInitialized: true, SyncUnlocked: true, LastSyncText: "12-06 18:29"}
+	tt := ui.NewTesterWith(c.View, 1200, 800, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+	if err := tt.Click("云端同步 · 已同步"); err != nil || !c.SettingsOpen || c.SettingsPage != settingsSync {
+		t.Fatalf("the desktop status icon did not open sync settings: %v", err)
+	}
+	c.SettingsOpen = false
+	c.CmdPaletteQuery = "同步"
+	for _, conflicts := range []int{0, 1} {
+		c.SyncSettings.ConflictCount = conflicts
+		items := c.buildPaletteList()
+		byTitle := make(map[string]func(), len(items))
+		for _, item := range items {
+			byTitle[item.title] = item.run
+		}
+		openConflicts := byTitle["处理同步冲突"]
+		if byTitle["账号与云端同步"] == nil || byTitle["立即云端同步"] == nil || (openConflicts != nil) != (conflicts > 0) {
+			t.Fatalf("unexpected palette actions with %d conflicts", conflicts)
+		}
+		if openConflicts != nil {
+			openConflicts()
+			if !c.SyncConflict.Open {
+				t.Fatal("the palette action did not open conflict review")
+			}
+		}
+	}
+}
+
+func TestHostDirectoryTracksAvailableWidth(t *testing.T) {
+	c, err := NewController(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	const name = "巡检入口"
+	c.Connections = []core.Connection{
+		{ID: "entry", Name: name, Username: "ops", Host: "192.0.2.12", Port: 22, GroupName: "演示分组", AuthType: core.AuthAgent},
+		{ID: "ipv6", Name: "亚太生产集群 · 容灾数据同步与巡检节点", Username: "deploy", Host: "2001:db8:7::26", Port: 2222},
+	}
+	for _, tc := range []struct {
+		name  string
+		width int
+		zoom  float32
+		tray  bool
+		cols  int
+	}{
+		{"wide", 1620, 1, true, 6},
+		{"ultrawide", 2560, 1, true, 6},
+		{"narrower-panel", 930, 1, true, 4},
+		{"sidebar-hidden", 930, 1, false, 6},
+		{"zoomed", 1100, 1.25, true, 4},
+		{"cards", 600, 1, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c.ShowWing, c.Prefs.UIZoom = tc.tray, tc.zoom
+			tt := ui.NewTesterWith(c.View, tc.width, 760, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+			tt.Frame()
+			find := func(text string) ui.Rect {
+				t.Helper()
+				r, ok := tt.Find(text)
+				if !ok || r.W <= 0 || r.X < 0 || r.X+r.W > float32(tc.width)+1 {
+					t.Fatalf("%q outside %d DIP: %+v; texts=%v", text, tc.width, r, tt.Texts())
+				}
+				return r
+			}
+			row := find("连接主机 " + name)
+			find("搜索主机或输入地址")
+			find("新建主机")
+			_, auth := tt.Find("认证")
+			_, route := tt.Find("链路")
+			if auth != (tc.cols == 6) || route != (tc.cols > 0) {
+				t.Fatalf("wrong columns for the content width: %v", tt.Texts())
+			}
+			if tc.cols == 0 {
+				find("主机操作 " + name)
+				return
+			}
+			newTab := find("新建同主机连接 " + name)
+			if newTab.X < row.X+row.W || newTab.Y < row.Y || newTab.Y+newTab.H > row.Y+row.H {
+				t.Fatalf("the new connection action must have a separate target: row=%+v action=%+v", row, newTab)
+			}
+			for _, pair := range [][2]string{{"名称", name}, {"地址", "ops@192.0.2.12"}, {"链路", "本机"}} {
+				if head, data := find(pair[0]), find(pair[1]); math.Abs(float64(head.X-data.X)) > 1 {
+					t.Fatalf("header %q and cell %q are misaligned: %v != %v", pair[0], pair[1], head.X, data.X)
+				}
+			}
+			if tc.name == "wide" {
+				if gap := float32(tc.width) - newTab.X - newTab.W; gap > 58 {
+					t.Fatalf("wide host list leaves a large blank right strip: %g DIP", gap)
+				}
+				address, link := find("地址"), find("链路")
+				if link.W >= address.W {
+					t.Fatal("link column still takes more room than the address")
+				}
+			}
+			if tc.name == "ultrawide" {
+				end := newTab.X + newTab.W
+				left, right := row.X-workspaceTrayWidth, float32(tc.width)-end
+				if end-row.X > 1440 || math.Abs(float64(left-right)) > 12 {
+					t.Fatalf("ultrawide table should stay centered and bounded: row=%+v action=%+v, gaps=%g/%g", row, newTab, left, right)
+				}
+			}
+		})
+	}
+}
+
+func TestHostDirectoryShowsFilteredAndConnectedCounts(t *testing.T) {
+	c, err := NewController(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	host := core.Connection{ID: "field", Name: "巡检入口", Host: "192.0.2.12", Port: 22}
+	c.Connections = []core.Connection{host, {ID: "backup", Name: "备用入口", Host: "192.0.2.20", Port: 22}}
+	for _, state := range []SessionState{SessionConnected, SessionConnected, SessionConnecting} {
+		c.Sessions = append(c.Sessions, &SessionTab{ConnCfg: host, ID: fmt.Sprintf("sample-%d", len(c.Sessions)), State: state, StopBgCh: make(chan struct{})})
+	}
+	tt := ui.NewTester(c.View, 1400, 760)
+	tt.Frame()
+	vaultState := "已解锁"
+	if c.Vault.IsLocked() {
+		vaultState = "已锁定"
+	}
+	if !tt.HasText("2 台") || !tt.HasText("已连接 · 2") || !tt.HasText(vaultState) {
+		t.Fatalf("missing host or status counts: %v", tt.Texts())
+	}
+	c.SearchQuery = "巡检"
+	tt.Frame()
+	if !tt.HasText("1 / 2 台") || tt.HasText("备用入口") {
+		t.Fatalf("directory count did not follow search: %v", tt.Texts())
+	}
+	if err := tt.Click("查看密钥与凭据"); err != nil || c.HubSection != 1 {
+		t.Fatalf("status tile did not open the key workspace: %v", err)
+	}
+}
+
+func TestHubAssetPagesShareTheHostPageEdge(t *testing.T) {
+	c, _ := newPhase1TestController(t)
+	c.SSHKeys = []core.SSHKeyRecord{{
+		ID: "sample", Name: "部署密钥", Algorithm: "Ed25519", Bits: 256, PublicKey: "ssh-ed25519 AAAA is'public",
+	}}
+	for _, width := range []int{420, 1620, 2560} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			c.HubSection, c.SelectedKey = 0, -1
+			tt := newDualWorkspaceTester(c, width, 820)
+			inPage := func(r ui.Rect) bool { return r.Y >= WorkspaceTitleBarHeight }
+			edge := func(label string) float32 {
+				r := dualControlAt(t, tt, label, inPage)
+				return r.X + r.W
+			}
+			want := edge("新建主机")
+			c.SwitchHubSection(1)
+			tt.Frame()
+			if r := edge("生成密钥"); math.Abs(float64(r-want)) > 1 {
+				t.Fatalf("key actions must share the hosts' right edge: got %g, want %g", r, want)
+			}
+			if row, ok := tt.Access("部署密钥"); !ok || row.Selected || c.SelectedKey != -1 {
+				t.Fatal("opening the vault selected its first key")
+			}
+			clickTaskDialogControl(t, tt, "部署密钥")
+			clickTaskDialogControl(t, tt, "复制部署命令")
+			if cmd := tt.Clipboard(); !strings.Contains(cmd, `'ssh-ed25519 AAAA is'\''public'`) || !strings.Contains(cmd, ">> ~/.ssh/authorized_keys") {
+				t.Fatalf("deployment command is missing a quoted public key or authorized_keys destination: %q", cmd)
+			}
+			c.Toasts = nil
+			c.SwitchHubSection(2)
+			tt.Frame()
+			if r := edge("新建规则"); math.Abs(float64(r-want)) > 1 {
+				t.Fatalf("tunnel actions must share the hosts' right edge: got %g, want %g", r, want)
+			}
+		})
+	}
+}
 
 func TestAcceptanceFontMotionSidebarCleanupAndKeyDragImport(t *testing.T) {
 	// 1. Verify global HarmonyOS Sans font stack configuration
@@ -34,6 +440,9 @@ func TestAcceptanceFontMotionSidebarCleanupAndKeyDragImport(t *testing.T) {
 		t.Fatalf("NewController failed: %v", err)
 	}
 	defer ctrl.Close()
+	if ctrl.Prefs.Font != theme.FontHarmony || ctrl.uiFontFamily() != theme.UIFont {
+		t.Fatalf("fresh profile changed the default interface font: %q", ctrl.uiFontFamily())
+	}
 
 	fld, _ := ctrl.Store.SaveFolder(ctx, core.Folder{Name: "香港集群"})
 	_, _ = ctrl.Store.SaveConnection(ctx, core.Connection{
@@ -84,11 +493,11 @@ func TestAcceptanceFontMotionSidebarCleanupAndKeyDragImport(t *testing.T) {
 		tester.Frame()
 	}
 	// Smooth Light/Dark theme switch transition check
-	ctrl.SetAppearance(false, false)
+	ctrl.SetDarkMode(false, false)
 	tester.Frame()
 	tester.Advance(150 * time.Millisecond)
 	tester.Frame()
-	ctrl.SetAppearance(true, false)
+	ctrl.SetDarkMode(false, true)
 	tester.Frame()
 
 	// Verify Hub Sidebar Status Card is pinned to the bottom-left (Y > 640 in 840px window)
@@ -161,7 +570,7 @@ func TestAcceptanceFontMotionSidebarCleanupAndKeyDragImport(t *testing.T) {
 	}
 
 	// 4. Privacy Mask zero-IP-leak check across views
-	ctrl.SetAppearance(true, true)
+	ctrl.SetPrivacyMask(true)
 	for _, sec := range []int{0, 1, 2} {
 		ctrl.SwitchHubSection(sec)
 		if sec == 1 {
@@ -182,7 +591,8 @@ func TestAcceptanceFontMotionSidebarCleanupAndKeyDragImport(t *testing.T) {
 		}
 	}
 
-	// 5. Verify Sidebar Cleanup: ZERO "体征", "片段", or "进程" entries in Session Sidebar or Command Palette
+	// 5. Keep the session sidebar free of unused entries. The snippet launcher
+	// belongs to the terminal command capsule, outside the editor stage below.
 	var localSample monitor.SampleState
 	liveSnap := monitor.CollectLocal(&localSample)
 	if liveSnap.CPUCores <= 0 || liveSnap.MemTotalBytes == 0 {
@@ -232,7 +642,6 @@ func TestAcceptanceFontMotionSidebarCleanupAndKeyDragImport(t *testing.T) {
 	if perfRect.Y < 560 || srvRect.Y <= perfRect.Y {
 		t.Fatalf("expected 性能占用 at bottom-left and 服务器信息 below it at very bottom, got perf=%+v srv=%+v", perfRect, srvRect)
 	}
-
 	// Switch across 核心 -> 存储 -> 网络 tabs
 	for tabIdx := 0; tabIdx <= 2; tabIdx++ {
 		ctrl.SwitchPerfPanelTab(tabIdx)
@@ -263,6 +672,13 @@ func TestAcceptanceFontMotionSidebarCleanupAndKeyDragImport(t *testing.T) {
 	if !ctrl.CmdPaletteOpen {
 		t.Fatalf("expected Ctrl+K to open Command Palette")
 	}
+	tester.Type("指令")
+	tester.Frame()
+	for _, action := range []string{"打开命令片段库", "多客户端主机导入", "切换专注模式"} {
+		if !tester.HasText(action) {
+			t.Fatalf("command palette is missing %q", action)
+		}
+	}
 	tester.Key(0, ui.KeyEscape)
 	tester.Frame()
 	if ctrl.CmdPaletteOpen {
@@ -273,5 +689,294 @@ func TestAcceptanceFontMotionSidebarCleanupAndKeyDragImport(t *testing.T) {
 	tester.Frame()
 	if ctrl.PendingCloseGuard == nil {
 		t.Fatalf("expected PendingCloseGuard modal when closing tab with modified editor buffer")
+	}
+}
+
+func TestCommandPaletteOpensMCPDestinations(t *testing.T) {
+	c, _ := newPhase1TestController(t)
+	tt := newDualWorkspaceTester(c, 1360, 840)
+	for _, tc := range []struct {
+		title string
+		tab   int
+	}{
+		{"打开 MCP 与审计", mcpPermTab},
+		{"一键导入 MCP 到 Agent", mcpClientTab},
+	} {
+		tt.Key(ui.Ctrl, ui.KeyK)
+		tt.Type("mcp")
+		clickTaskDialogControl(t, tt, tc.title)
+		if c.CmdPaletteOpen || !c.SettingsOpen || c.SettingsPage != settingsMCP || c.MCPSettings.Subtab != tc.tab {
+			t.Fatalf("%q did not open the intended MCP settings tab", tc.title)
+		}
+		clickTaskDialogControl(t, tt, "关闭设置")
+	}
+}
+
+func TestCommandCapsuleFavorites(t *testing.T) {
+	c, queue := newPhase1TestController(t)
+	term, peer := phase1PipeTerminal(t)
+	c.Sessions = []*SessionTab{{ID: "favorite-session", IsLocal: true, State: SessionConnected, Term: term}}
+	c.ActiveTabIdx, c.StageMode = 1, 0
+	tt := newDualWorkspaceTester(c, 1360, 840)
+	if b, ok := tt.Access("收藏当前命令"); !ok || !b.Disabled {
+		t.Fatal("an empty command should not be bookmarkable")
+	}
+
+	const command = "printf 'favorite'"
+	c.CommandInput = command
+	tt.Frame()
+	clickTaskDialogControl(t, tt, "收藏当前命令")
+	awaitPhase1UI(t, queue, func() bool { return !c.SnippetDrawer.Busy })
+	tt.Frame()
+	star, _ := tt.Access("收藏当前命令")
+	if c.CommandInput != command || len(c.FavoriteSnippets()) != 1 || !star.Checked {
+		t.Fatalf("bookmark did not preserve and mark the command: %+v", star)
+	}
+	if !tt.HasText(command) {
+		t.Fatal("favorited command is missing from the quick chips")
+	}
+	c.CommandInput = ""
+	tt.Frame()
+	clickTaskDialogControl(t, tt, "收藏命令")
+	clickTaskDialogControl(t, tt, "填入命令栏 "+command)
+	if c.CommandInput != command || c.favoritesOpen || len(c.CommandHistory) != 0 {
+		t.Fatal("fill should only place the command in the capsule")
+	}
+	clickTaskDialogControl(t, tt, "收藏命令")
+	clickTaskDialogControl(t, tt, "运行 "+command)
+	assertPhase1TerminalWrite(t, peer, command+"\r")
+
+	review, err := c.Store.SaveSnippet(t.Context(), core.Snippet{
+		Title: "带参数的巡检", Template: "printf '{{service=sshd}}'", Favorite: true, AutoEnter: true, RequireConfirm: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.ReloadAllFromDB(t.Context())
+	tt.Frame()
+	clickTaskDialogControl(t, tt, "收藏命令")
+	clickTaskDialogControl(t, tt, "运行 "+review.Title)
+	if !c.SnippetDrawer.RunModalOpen || !c.SnippetDrawer.NeedsDangerConfirmation() || c.SnippetDrawer.ParamValues["service"] != "sshd" {
+		t.Fatal("favorite run bypassed the interaction required by its saved snippet")
+	}
+	c.SnippetDrawer.dismiss()
+	tt.Frame()
+	clickTaskDialogControl(t, tt, "收藏命令")
+	clickTaskDialogControl(t, tt, "取消收藏 "+command)
+	awaitPhase1UI(t, queue, func() bool { return !c.SnippetDrawer.Busy })
+	tt.Frame()
+	if got := c.FavoriteSnippets(); len(got) != 1 || got[0].ID != review.ID {
+		t.Fatalf("unstar changed the wrong command: %+v", got)
+	}
+	clickTaskDialogControl(t, tt, "管理全部片段…")
+	if !c.SnippetDrawer.Open || c.favoritesOpen || c.SnippetDrawer.OnlyFavorites {
+		t.Fatal("manage should open the complete library and close the popover")
+	}
+}
+
+func TestNotificationsStayAboveSessionControls(t *testing.T) {
+	c, _ := newPhase1TestController(t)
+	c.Toasts = []ToastNotice{{ID: "offset", Kind: ToastInfo, Text: "已收到"}}
+	c.Sessions = []*SessionTab{{ID: "toast-session", IsLocal: true, State: SessionConnected}}
+	c.StageMode = 0
+	tt := newDualWorkspaceTester(c, 1360, 840)
+	toast := func() ui.Rect {
+		t.Helper()
+		r, ok := tt.Find("关闭通知")
+		if !ok || r.X+r.W > 1340 {
+			t.Fatalf("toast is not aligned to the right: %+v", r)
+		}
+		return r
+	}
+	hubToast := toast()
+	c.SwitchActiveTab(1)
+	tt.Frame()
+	if r := toast(); hubToast.Y-r.Y != 52 {
+		t.Fatalf("a regular session should lift notices by 52 DIPs: hub=%+v session=%+v", hubToast, r)
+	}
+	input, ok := tt.Find("命令")
+	if r := toast(); !ok || r.Y+r.H > input.Y {
+		t.Fatalf("toast overlaps the session command input: toast=%+v input=%+v", r, input)
+	}
+}
+
+func TestModalBackdropStopsListDrag(t *testing.T) {
+	c := &Controller{SettingsOpen: true}
+	var offset ui.Point
+	refreshes := 0
+	tt := ui.NewTesterWith(func(u *ui.Context) {
+		p := theme.DarkPalette()
+		renderPullRefreshBar(u, p, "drag-test", false, c.hasBlockingOverlay(nil), &offset, func() { refreshes++ })
+		renderModalShell(u, p, &c.SettingsOpen, 280, func() {
+			ui.Box(u).FillWidth().Height(120)
+		}, "测试弹窗")
+	}, 500, 500, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	drag := func() {
+		tt.Press(250, 3)
+		tt.Move(250, 65)
+		tt.Release(250, 65)
+		tt.Frame()
+	}
+	drag()
+	if offset != (ui.Point{}) || refreshes != 0 {
+		t.Fatalf("background drag reached the list: offset=%+v refreshes=%d", offset, refreshes)
+	}
+	c.SettingsOpen = false
+	tt.Frame()
+	drag()
+	if refreshes != 1 {
+		t.Fatalf("pull to refresh did not resume after dismissal: %d", refreshes)
+	}
+}
+
+func TestTopbarReservesDragSpaceWhenTabsOverflow(t *testing.T) {
+	c, _ := newPhase1TestController(t)
+	tt := newDualWorkspaceTester(c, 1220, 720)
+	titlebar := func(r ui.Rect) bool { return r.Y < WorkspaceTitleBarHeight }
+	plus := dualControlAt(t, tt, "新建主机", titlebar)
+	transfers := dualControlAt(t, tt, "传输队列", titlebar)
+	if gap := transfers.X - plus.X - plus.W; gap < 120 {
+		t.Fatalf("the short tab strip left only %g DIPs of drag space", gap)
+	}
+	const last = 24
+	for i := 1; i <= last; i++ {
+		c.Sessions = append(c.Sessions, &SessionTab{
+			ID: fmt.Sprintf("drag-test-%d", i), Title: fmt.Sprintf("测试长会话标签 %d", i), State: SessionConnected,
+		})
+	}
+	tt.Frame()
+	tt.Scroll(400, WorkspaceTitleBarHeight/2, 5000, 0)
+	tt.Frame()
+	plus = dualControlAt(t, tt, "新建主机", titlebar)
+	got := dualControlAt(t, tt, "传输队列", titlebar)
+	if gap := got.X - plus.X - plus.W; math.Abs(float64(got.X-transfers.X)) > 0.1 || gap < 27 {
+		t.Fatalf("overflow moved the utilities or consumed drag space: gap=%g, utilities=%+v (was %+v)", gap, got, transfers)
+	}
+}
+
+func TestSettingsBackdropPreviewSwitchesModeWithoutScrim(t *testing.T) {
+	c, _ := newPhase1TestController(t)
+	tt := newDualWorkspaceTester(c, 1220, 740)
+	corner := func() uint8 { return tt.Image().RGBAAt(2, 12).R }
+	untinted := corner()
+	c.OpenSettings()
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	wantScrim := ui.RGBA(8, 10, 14, 0.40).Over(c.workspacePalette(true).Chassis).R
+	for _, page := range []int{settingsAppearance, settingsTerminal, settingsGeneral, settingsDataSync, settingsMCP, settingsAbout} {
+		c.selectSettingsPage(page)
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+		if got := corner(); absPixelDelta(got, wantScrim) > 1 || !c.hasBlockingOverlay(nil) {
+			t.Fatalf("settings page %d scrim = %d, want %d, with input still blocked", page, got, wantScrim)
+		}
+	}
+	c.selectSettingsPage(settingsAppearance)
+	c.SettingsQuery = "壁纸"
+	tt.Frame()
+	if got := corner(); absPixelDelta(got, wantScrim) > 1 || !c.hasBlockingOverlay(nil) {
+		t.Fatalf("appearance settings scrim = %d, want %d, with input still blocked", got, wantScrim)
+	}
+	tt.Scroll(610, 495, 0, 100)
+	tt.Frame()
+	if err := tt.Click("透视预览"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+	if !c.backdropPreviewActive() || c.hasBlockingOverlay(nil) || !c.hasBlockingOverlay(&SessionTab{}) ||
+		tt.HasText("窗口材质与背景") || corner() != untinted {
+		t.Fatal("preview did not replace the dialog with a nonmodal, scrim-free view")
+	}
+	c.CmdPaletteOpen = true
+	if !c.hasBlockingOverlay(nil) {
+		t.Fatal("preview bypassed a different blocking overlay")
+	}
+	c.CmdPaletteOpen = false
+	if err := tt.Click("预览材质"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("壁纸"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := c.backdropConfig(); cfg.Mode != theme.BackdropWallpaper || cfg.WallpaperPath != theme.DefaultWallpaperPresetID {
+		t.Fatalf("preview did not apply the selected mode: %+v", cfg)
+	}
+	if err := tt.Click("返回设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !c.SettingsOpen || c.BackdropPreview || c.SettingsPage != settingsAppearance || !c.hasBlockingOverlay(nil) || !tt.HasText("窗口材质与背景") {
+		t.Fatal("returning from preview did not restore the appearance dialog")
+	}
+	c.BackdropPreview = true
+	c.selectSettingsPage(settingsGeneral)
+	if c.BackdropPreview {
+		t.Fatal("preview survived leaving the appearance page")
+	}
+	c.SettingsPage, c.BackdropPreview, c.SettingsOpen = settingsAppearance, true, false
+	tt.Frame()
+	if c.BackdropPreview || tt.HasText("返回设置") {
+		t.Fatal("preview survived closing Settings")
+	}
+}
+
+func TestWorkspaceThemeWipeTracksTheEffectiveTheme(t *testing.T) {
+	c, _ := newPhase1TestController(t)
+	tt := ui.NewTester(c.View, 960, 680)
+	c.SetDarkMode(false, false)
+	tt.Frame()
+	if !c.ThemeWipe.Active || c.ThemeWipe.toDark ||
+		c.ThemeWipe.fromChassis != c.workspacePalette(true).Chassis {
+		t.Fatal("a manual theme switch did not start the wipe from the outgoing palette")
+	}
+	tt.Advance(theme.DurThemeWipe + 35*time.Millisecond)
+	if c.ThemeWipe.Active {
+		t.Fatal("the workbench did not finish the theme wipe")
+	}
+	c.SetDarkMode(true, false)
+	c.SetSystemAppearance(true, false)
+	if !c.ThemeWipe.Active || !c.ThemeWipe.toDark {
+		t.Fatal("a system theme change did not start the same wipe")
+	}
+	c.SetSystemAppearance(false, true)
+	if c.ThemeWipe.Active || c.isDark() {
+		t.Fatal("reduced transparency should apply the new theme directly")
+	}
+}
+
+func TestDetachedChromePinAndDock(t *testing.T) {
+	c, _ := newPhase1TestController(t)
+	left, _, _ := dualTestTabs()
+	c.Sessions, c.ActiveTabIdx, c.StageMode = []*SessionTab{left}, 1, 0
+	tt := ui.NewTesterWith(func(u *ui.Context) { c.renderDetachedWindowView(u, left) }, 1120, 720,
+		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.SetTitleBar(ui.TitleBar{Height: WorkspaceTitleBarHeight, Right: 138, Bottom: WorkspaceTitleBarHeight})
+	tt.Frame()
+	pin := dualControlAt(t, tt, "窗口置顶", func(r ui.Rect) bool { return r.Y < WorkspaceTitleBarHeight })
+	clickDualRect(tt, pin)
+	if !left.DetachedPinned || !tt.HasText("已置顶") || !tt.HasText("已开启独立窗口置顶") {
+		t.Fatal("detached title bar did not display the pin state")
+	}
+	clickDualRect(tt, dualControlAt(t, tt, "取消置顶", func(r ui.Rect) bool { return r.Y < WorkspaceTitleBarHeight }))
+	if left.DetachedPinned || !tt.HasText("已取消独立窗口置顶") {
+		t.Fatal("the pin button did not clear the detached topmost state")
+	}
+	clickDualRect(tt, pin)
+	dock := dualControlAt(t, tt, "合并回主窗口", func(r ui.Rect) bool { return r.X+r.W < 1120-138 })
+	left.closeGuard = &PendingCloseGuardDialog{Title: "确认关闭", ConfirmLabel: "关闭"}
+	tt.Frame()
+	clickDualRect(tt, dock)
+	if !left.DetachedPinned {
+		t.Fatal("the backdrop permitted the dock action behind the close guard")
+	}
+	left.closeGuard = nil
+	tt.Frame()
+	clickDualRect(tt, dock)
+	if left.DetachedPinned || c.ActiveSession() != left {
+		t.Fatal("docking should clear the pin and select the same session in the main window")
 	}
 }
