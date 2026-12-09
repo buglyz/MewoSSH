@@ -188,6 +188,102 @@ func (s *Service) MkdirRemote(remotePath string) error {
 	return s.client.Mkdir(remotePath)
 }
 
+func (s *Service) MkdirAllRemote(remotePath string) error {
+	return s.client.MkdirAll(remotePath)
+}
+
+func (s *Service) LstatRemote(remotePath string) (os.FileInfo, error) {
+	return s.client.Lstat(remotePath)
+}
+
+func (s *Service) RealPathRemote(remotePath string) (string, error) {
+	return s.client.RealPath(remotePath)
+}
+
+func (s *Service) ReadRemoteDir(ctx context.Context, remotePath string) ([]os.FileInfo, error) {
+	return s.client.ReadDirContext(ctx, remotePath)
+}
+
+// ReadSmallRemoteText rechecks size and type even when the caller already
+// listed the file. It skips symlinks and limits the actual bytes read.
+func (s *Service) ReadSmallRemoteText(remotePath string, limit int64) (string, error) {
+	info, err := s.client.Lstat(remotePath)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", ErrNotRegular
+	}
+	if info.Size() > limit {
+		return "", ErrFileTooLarge
+	}
+	f, err := s.client.Open(remotePath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	raw, err := readText(f, limit)
+	return string(raw), err
+}
+
+// WriteRemoteBytes keeps exclusive creation even if the destination appears
+// between Lstat and OpenFile. Where supported, replace regular files atomically.
+func (s *Service) WriteRemoteBytes(remotePath string, data []byte, overwrite bool) (created bool, err error) {
+	info, err := s.client.Lstat(remotePath)
+	if errors.Is(err, os.ErrNotExist) {
+		f, err := s.client.OpenFile(remotePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+		if err != nil {
+			// SFTP v3 may report a generic failure for an exclusive-open conflict.
+			if !overwrite {
+				if _, statErr := s.client.Lstat(remotePath); statErr == nil {
+					return false, os.ErrExist
+				}
+			}
+			return false, err
+		}
+		err = writeAndClose(f, data)
+		return err == nil, err
+	}
+	if err != nil {
+		return false, err
+	}
+	if !overwrite {
+		return false, os.ErrExist
+	}
+	if !info.Mode().IsRegular() {
+		return false, ErrNotRegular
+	}
+	if _, ok := s.client.HasExtension("posix-rename@openssh.com"); !ok {
+		f, err := s.client.OpenFile(remotePath, os.O_WRONLY|os.O_TRUNC)
+		if err != nil {
+			return false, err
+		}
+		return false, writeAndClose(f, data)
+	}
+	tmp := path.Join(path.Dir(remotePath), ".mewossh-write-"+rand.Text())
+	f, err := s.client.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		if err != nil {
+			_ = s.client.Remove(tmp)
+		}
+	}()
+	if err = writeAndClose(f, data); err != nil {
+		return false, err
+	}
+	if err = s.client.Chmod(tmp, info.Mode().Perm()); err != nil {
+		return false, err
+	}
+	return false, s.client.PosixRename(tmp, remotePath)
+}
+
+func writeAndClose(f *pkgsftp.File, data []byte) error {
+	_, err := f.Write(data)
+	return errors.Join(err, f.Close())
+}
+
 func (s *Service) RenameRemote(oldPath, newPath string) error {
 	// SFTP v3 RENAME refuses an existing destination; the POSIX extension
 	// replaces it and is reserved for already authorized writeback.
@@ -235,6 +331,9 @@ func (s *Service) removeRemoteDepth(p string, depth int) error {
 	for _, ch := range children {
 		if ch.Name() == "." || ch.Name() == ".." {
 			continue
+		}
+		if ch.Name() == "" || strings.ContainsAny(ch.Name(), "/\x00") {
+			return errors.New("远端目录包含无效的子路径")
 		}
 		if err := s.removeRemoteDepth(path.Join(p, ch.Name()), depth+1); err != nil {
 			return err
@@ -515,11 +614,15 @@ func checkEditableFile(info os.FileInfo) error {
 }
 
 func readEditableText(r io.Reader) ([]byte, error) {
-	raw, err := io.ReadAll(io.LimitReader(r, maxEditableBytes+1))
+	return readText(r, maxEditableBytes)
+}
+
+func readText(r io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > maxEditableBytes {
+	if int64(len(raw)) > limit {
 		return nil, ErrFileTooLarge
 	}
 	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
