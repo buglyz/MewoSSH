@@ -18,6 +18,15 @@ const (
 	SecretKeyPassphrase SecretKind = "key_passphrase"
 	SecretTOTPSeed      SecretKind = "totp_seed"
 	SecretProxyPassword SecretKind = "proxy_password"
+	SecretAIAPIKey      SecretKind = "ai_api_key"
+)
+
+const (
+	SecretSyncAccessToken  SecretKind = "sync_access_token"
+	SecretSyncRefreshToken SecretKind = "sync_refresh_token"
+	SecretSyncKeyMaterial  SecretKind = "sync_key_material"
+	SecretSyncS3Secret     SecretKind = "sync_s3_secret"
+	SecretSyncWebDAVPass   SecretKind = "sync_webdav_pass"
 )
 
 type Folder struct {
@@ -115,6 +124,7 @@ type Snippet struct {
 	Template       string `json:"template"`
 	RequireConfirm bool   `json:"require_confirm"`
 	AutoEnter      bool   `json:"auto_enter"`
+	Favorite       bool   `json:"favorite,omitempty"`
 	SortOrder      int    `json:"sort_order"`
 	UpdatedAt      int64  `json:"updated_at"`
 }
@@ -182,13 +192,79 @@ type DiskMountSnapshot struct {
 	UsedPct    float64
 }
 
+// NetworkRouteInfo describes an SSH endpoint and the network registered for its IP.
+type NetworkRouteInfo struct {
+	PeerIP         string
+	IPVersion      string
+	ConnectionPath string
+	PublicIP       string // A known public endpoint or an independently measured server egress IP.
+	ASN            string
+	ISP            string
+	Location       string
+	LineSummary    string
+	LookupPending  bool
+	LookupNote     string
+	EgressIPv4     string          `json:"egress_ipv4,omitempty"`
+	EgressIPv6     string          `json:"egress_ipv6,omitempty"`
+	ReverseDNS     string          `json:"reverse_dns,omitempty"`
+	BGPPrefix      string          `json:"bgp_prefix,omitempty"`
+	Organization   string          `json:"organization,omitempty"`
+	Region         string          `json:"region,omitempty"`
+	Country        string          `json:"country,omitempty"`
+	CountryCode    string          `json:"country_code,omitempty"`
+	City           string          `json:"city,omitempty"`
+	Timezone       string          `json:"timezone,omitempty"`
+	RIR            string          `json:"rir,omitempty"`
+	Purity         *IPPurityReport `json:"purity,omitempty"`
+}
+
+type IPPurityReport struct {
+	TargetIP     string `json:"target_ip,omitempty"`
+	CheckedAt    int64  `json:"checked_at,omitempty"`
+	Pending      bool   `json:"pending,omitempty"`
+	Source       string `json:"source,omitempty"`
+	ErrorNote    string `json:"error_note,omitempty"`
+	Score        int    `json:"score,omitempty"`
+	Grade        string `json:"grade,omitempty"`
+	UsageType    string `json:"usage_type,omitempty"`
+	CompanyType  string `json:"company_type,omitempty"`
+	ASNType      string `json:"asn_type,omitempty"`
+	ASNCountry   string `json:"asn_country,omitempty"`
+	NativeIPHint string `json:"native_ip_hint,omitempty"`
+	AbuseScore   string `json:"abuse_score,omitempty"`
+	IsProxy      bool   `json:"is_proxy,omitempty"`
+	IsVPN        bool   `json:"is_vpn,omitempty"`
+	IsTor        bool   `json:"is_tor,omitempty"`
+	IsDatacenter bool   `json:"is_datacenter,omitempty"`
+	IsAbuser     bool   `json:"is_abuser,omitempty"`
+	IsCrawler    bool   `json:"is_crawler,omitempty"`
+	IsMobile     bool   `json:"is_mobile,omitempty"`
+	IsBogon      bool   `json:"is_bogon,omitempty"`
+	IsRelay      bool   `json:"is_relay,omitempty"`
+	// KnownRisks records which signals were actually supplied, including false results.
+	KnownRisks   []string      `json:"known_risks,omitempty"`
+	DNSBLChecked int           `json:"dnsbl_checked,omitempty"`
+	DNSBLListed  int           `json:"dnsbl_listed,omitempty"`
+	DNSBLResults []DNSBLResult `json:"dnsbl_results,omitempty"`
+}
+
+type DNSBLResult struct {
+	Zone    string `json:"zone,omitempty"`
+	Label   string `json:"label,omitempty"`
+	Listed  bool   `json:"listed,omitempty"`
+	Checked bool   `json:"checked,omitempty"`
+}
+
 type HostMetricsSnapshot struct {
 	Hostname       string
 	OSRelease      string
 	PrettyOS       string
 	Arch           string
 	CPUModel       string
+	CPUCoreModels  string
+	CPUIdentifiers string
 	CPUCores       int
+	SystemModel    string
 	UptimeSec      int64
 	Load1          float64
 	Load5          float64
@@ -215,4 +291,113 @@ type HostMetricsSnapshot struct {
 	LoadAvailable  bool
 	NetAvailable   bool
 	NetRateReady   bool
+	Route          NetworkRouteInfo
+	Detail         *ServerDetailSnapshot `json:"detail,omitempty"`
+}
+
+// ServerDetailSnapshot is collected on demand, independently of the live counters.
+type ServerDetailSnapshot struct {
+	CPUPhysicalCores  int                  `json:"cpu_physical_cores,omitempty"`
+	CPUMHz            string               `json:"cpu_mhz,omitempty"`
+	CPUCache          string               `json:"cpu_cache,omitempty"`
+	Virtualization    string               `json:"virtualization,omitempty"`
+	Timezone          string               `json:"timezone,omitempty"`
+	SystemTime        string               `json:"system_time,omitempty"`
+	SELinuxStatus     string               `json:"selinux_status,omitempty"`
+	TCPCongestion     string               `json:"tcp_congestion,omitempty"`
+	FileLimit         string               `json:"file_limit,omitempty"`
+	MemAvailableBytes uint64               `json:"mem_available_bytes,omitempty"`
+	MemCachedBytes    uint64               `json:"mem_cached_bytes,omitempty"`
+	MemBuffersBytes   uint64               `json:"mem_buffers_bytes,omitempty"`
+	HasMemAvailable   bool                 `json:"has_mem_available,omitempty"`
+	HasMemCached      bool                 `json:"has_mem_cached,omitempty"`
+	HasMemBuffers     bool                 `json:"has_mem_buffers,omitempty"`
+	Inodes            []DiskInodeMetric    `json:"inodes,omitempty"`
+	BlockDevices      []BlockDeviceInfo    `json:"block_devices,omitempty"`
+	Interfaces        []NetInterfaceInfo   `json:"interfaces,omitempty"`
+	ListeningPorts    []ListeningPortInfo  `json:"listening_ports,omitempty"`
+	TCPStates         map[string]int       `json:"tcp_states,omitempty"`
+	DNSServers        []string             `json:"dns_servers,omitempty"`
+	DefaultGateway    string               `json:"default_gateway,omitempty"`
+	EgressIPv4        string               `json:"egress_ipv4,omitempty"`
+	EgressIPv6        string               `json:"egress_ipv6,omitempty"`
+	TotalProcesses    int                  `json:"total_processes,omitempty"`
+	RunningProcesses  int                  `json:"running_processes,omitempty"`
+	ZombieProcesses   int                  `json:"zombie_processes,omitempty"`
+	HasProcessCounts  bool                 `json:"has_process_counts,omitempty"`
+	TopCPU            []ProcessMetric      `json:"top_cpu,omitempty"`
+	TopMemory         []ProcessMetric      `json:"top_memory,omitempty"`
+	ActiveServices    int                  `json:"active_services,omitempty"`
+	HasActiveServices bool                 `json:"has_active_services,omitempty"`
+	FailedServices    []string             `json:"failed_services,omitempty"`
+	LoggedInUsers     []LoggedInUser       `json:"logged_in_users,omitempty"`
+	Containers        []ContainerSummary   `json:"containers,omitempty"`
+	Runtimes          []RuntimeVersionInfo `json:"runtimes,omitempty"`
+	FirewallStatus    string               `json:"firewall_status,omitempty"`
+	RecentLogins      []string             `json:"recent_logins,omitempty"`
+	UpdatedAt         int64                `json:"updated_at,omitempty"`
+	ErrorNote         string               `json:"error_note,omitempty"`
+}
+
+type DiskInodeMetric struct {
+	Mount   string  `json:"mount,omitempty"`
+	Total   uint64  `json:"total,omitempty"`
+	Used    uint64  `json:"used,omitempty"`
+	UsedPct float64 `json:"used_pct,omitempty"`
+}
+
+type BlockDeviceInfo struct {
+	Name  string `json:"name,omitempty"`
+	Size  string `json:"size,omitempty"`
+	Type  string `json:"type,omitempty"`
+	Model string `json:"model,omitempty"`
+	Mount string `json:"mount,omitempty"`
+}
+
+type NetInterfaceInfo struct {
+	Name    string   `json:"name,omitempty"`
+	State   string   `json:"state,omitempty"`
+	MAC     string   `json:"mac,omitempty"`
+	MTU     int      `json:"mtu,omitempty"`
+	IPv4    []string `json:"ipv4,omitempty"`
+	IPv6    []string `json:"ipv6,omitempty"`
+	RxBytes uint64   `json:"rx_bytes,omitempty"`
+	TxBytes uint64   `json:"tx_bytes,omitempty"`
+}
+
+type ListeningPortInfo struct {
+	Proto     string `json:"proto,omitempty"`
+	LocalAddr string `json:"local_addr,omitempty"`
+	Port      int    `json:"port,omitempty"`
+	Process   string `json:"process,omitempty"`
+	PID       int    `json:"pid,omitempty"`
+}
+
+type ProcessMetric struct {
+	PID      int     `json:"pid,omitempty"`
+	User     string  `json:"user,omitempty"`
+	CPUPct   float64 `json:"cpu_pct,omitempty"`
+	MemPct   float64 `json:"mem_pct,omitempty"`
+	MemBytes uint64  `json:"mem_bytes,omitempty"`
+	Command  string  `json:"command,omitempty"`
+}
+
+type LoggedInUser struct {
+	User    string `json:"user,omitempty"`
+	TTY     string `json:"tty,omitempty"`
+	From    string `json:"from,omitempty"`
+	LoginAt string `json:"login_at,omitempty"`
+}
+
+type ContainerSummary struct {
+	Name    string `json:"name,omitempty"`
+	Image   string `json:"image,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Ports   string `json:"ports,omitempty"`
+	Runtime string `json:"runtime,omitempty"`
+}
+
+type RuntimeVersionInfo struct {
+	Name    string `json:"name,omitempty"`
+	Version string `json:"version,omitempty"`
 }

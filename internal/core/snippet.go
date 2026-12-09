@@ -80,6 +80,10 @@ func IsDangerousCommand(cmd string) bool {
 //   - "ubuntu@192.168.1.10:2222"
 //   - "ssh -p 2222 -J hk-bastion ops@10.24.0.18"
 func ParseQuickConnect(input string) (Connection, error) {
+	return parseQuickConnect(input, "root")
+}
+
+func parseQuickConnect(input, defaultUser string) (Connection, error) {
 	fields := strings.Fields(strings.TrimSpace(input))
 	if len(fields) == 0 {
 		return Connection{}, fmt.Errorf("连接串不能为空")
@@ -170,7 +174,7 @@ func ParseQuickConnect(input string) (Connection, error) {
 		return Connection{}, fmt.Errorf("主机地址无效")
 	}
 	if user == "" {
-		user = "root"
+		user = defaultUser
 	}
 
 	return Connection{
