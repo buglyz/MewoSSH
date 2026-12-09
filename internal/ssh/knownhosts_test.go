@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +14,73 @@ import (
 
 	gossh "golang.org/x/crypto/ssh"
 )
+
+type observedHostKeyWait struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func (c *observedHostKeyWait) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+func TestCanceledHostKeyPromptDoesNotCancelAnIndependentWaiter(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	first, cancelFirst := context.WithCancel(ctx)
+	defer cancelFirst()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := gossh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstPrompt := make(chan struct{})
+	var firstCall sync.Once
+	verifier := NewHostKeyVerifier(nil, func(promptCtx context.Context, _ HostKeyPrompt) (HostKeyDecision, error) {
+		leader := false
+		firstCall.Do(func() {
+			leader = true
+			close(firstPrompt)
+		})
+		if leader {
+			<-promptCtx.Done()
+			return HostKeyReject, promptCtx.Err()
+		}
+		return HostKeyTrustOnce, nil
+	})
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- verifier.Callback(first)("fixture:22", nil, key) }()
+	select {
+	case <-firstPrompt:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	other := &observedHostKeyWait{Context: ctx, waiting: make(chan struct{})}
+	otherDone := make(chan error, 1)
+	go func() { otherDone <- verifier.Callback(other)("fixture:22", nil, key) }()
+	select {
+	case <-other.waiting:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	cancelFirst()
+	if err := <-firstDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("original request should stop: %v", err)
+	}
+	select {
+	case err := <-otherDone:
+		if err != nil {
+			t.Fatalf("another connection should get its own verification after the canceled prompt: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
 
 func TestConcurrentHostKeyDecisionsStayBoundToPresentedKey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

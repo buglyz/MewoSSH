@@ -82,7 +82,15 @@ func (v *HostKeyVerifier) Callback(parentCtx context.Context) gossh.HostKeyCallb
 			v.mu.Unlock()
 			select {
 			case <-call.done:
+				if err := parentCtx.Err(); err != nil {
+					return err
+				}
 				if call.pub == b64 {
+					// A canceled prompt/handshake belongs only to the dial that
+					// led this check. A live waiter must still verify the key.
+					if errors.Is(call.err, context.Canceled) || errors.Is(call.err, context.DeadlineExceeded) {
+						continue
+					}
 					return call.err
 				}
 				// A different key must be checked against the committed decision.
