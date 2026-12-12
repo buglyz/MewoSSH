@@ -68,9 +68,14 @@
 
 ### 环境要求
 
-- 从源码启动：Go `1.27.4+` 和 PowerShell，首次启动需要下载 Go 模块和原生运行库。安装包已包含运行库。
+- 从源码启动：Go `1.27.4+`，Windows 启动脚本使用 PowerShell。首次启动需要下载 Go 模块和原生运行库。
 - Windows 10/11 x64、macOS 13+（Apple Silicon）或 Linux x86-64（GTK 3 桌面）。
-- Windows 运行 `mewossh-setup-<版本>-amd64.exe`。macOS 打开磁盘映像，将 `MewoSSH.app` 拖到「应用程序」。Debian / Ubuntu 安装 `.deb`，Fedora 等安装 `.rpm`。在 Linux 上也可使用应用菜单或 `mewossh` 启动。
+
+| 系统 | 安装方式 |
+| --- | --- |
+| Windows x64 | 运行 `mewossh-setup-<版本>-amd64.exe`。便携版请完整解压 ZIP 后启动 `MewoSSH.exe`。 |
+| macOS Apple Silicon | 打开 DMG，将 `MewoSSH.app` 拖到「应用程序」。 |
+| Linux x86-64 | Debian / Ubuntu 使用 `.deb`，Fedora 等使用 `.rpm`。仅安装到当前用户目录时，将 `install.sh` 和 `mewossh-<版本>-linux-amd64.tar.gz` 放在同一目录，运行 `sh install.sh`。 |
 
 ### 从源码启动（Windows PowerShell）
 
@@ -92,20 +97,30 @@ go vet ./...
 go test ./...
 ```
 
-使用项目锁定的 MyGo 版本打包三端应用，包含对应平台的本机运行库和字体许可：
+Windows x64 用 PowerShell 构建 NSIS 安装器：
 
 ```powershell
 $env:CGO_ENABLED="0"
 $previousGoFlags = $env:GOFLAGS
 try {
   $env:GOFLAGS="-tags=mygo_nowebview"
-  go run github.com/egoist/mygo/cmd/mygo@v0.11.1 build -platform "windows/amd64,linux/amd64,darwin/arm64" -o "bin\release"
+  go run github.com/egoist/mygo/cmd/mygo@v0.11.1 build -platform windows/amd64 -o "bin\release"
 } finally {
   $env:GOFLAGS = $previousGoFlags
 }
 ```
 
-输出位于 `bin/release/` 下各平台目录。Windows 使用 NSIS，Linux 生成 DEB、RPM 和带安装脚本的归档。Windows 上交叉构建 macOS 会生成 `.app`；在 Mac 上使用 `-platform darwin/arm64` 原生生成 DMG。对外分发前另行配置 Developer ID 签名和公证。
+Linux 和 macOS 分别在目标系统的终端中运行以下命令，产物位于 `bin/release/` 下各平台目录：
+
+```sh
+# Linux x86-64（包括 WSL2）：输出目录放在 Linux 文件系统中
+CGO_ENABLED=0 GOFLAGS=-tags=mygo_nowebview go run github.com/egoist/mygo/cmd/mygo@v0.11.1 build -platform linux/amd64 -o bin/release
+
+# macOS Apple Silicon
+CGO_ENABLED=0 GOFLAGS=-tags=mygo_nowebview go run github.com/egoist/mygo/cmd/mygo@v0.11.1 build -platform darwin/arm64 -o bin/release
+```
+
+MyGo v0.11.1 在 Windows 上生成 Linux 包时会丢失可执行位。请在 Linux 原生文件系统中完成打包，再复制 DEB、RPM 和归档。验收时检查包内 `/opt/mewossh/mewossh` 的执行权限并从解包目录启动。macOS 对外分发前另行配置 Developer ID 签名和公证。
 
 「设置 → 关于 → 检查更新」读取打包时配置的 MyGo 签名更新源。未配置更新源的本地预览版会明确显示在线更新未启用。
 
@@ -172,7 +187,7 @@ try {
 - 远端编辑限 UTF-8 文本、单文件最多 10 MiB。服务端缺少原子替换扩展时，仍能上传新文件；覆盖原文件会失败并保留原件，可另存或先下载备份。
 - `.mwb` 覆盖连接资料；界面偏好、快捷键、路径记录和工作区保存在本机数据库。
 - 隐私脱敏作用于工作台的连接信息；终端原样显示 Shell 输出。投屏前请检查终端内容。
-- Windows 安装包已做实机解包和原生启动检查；macOS 实机体验与安装流程需在对应平台验收。
+- Windows 及 Linux 包已通过解包启动检查，Linux 验证环境为 Ubuntu 24.04 / WSLg。macOS 待实机验证，详见[验收记录](docs/DELIVERY_CHECKLIST.md#desktop-207)。
 
 ---
 

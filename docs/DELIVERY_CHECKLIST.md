@@ -2,7 +2,7 @@
 
 本轮交付沿用 [产品规划](PRODUCT_AND_UI_PLAN.md) 的原生桌面范围。在桌面上验证 390–480 DIP 的触控窄窗和中间窗口尺寸；浏览器与移动端安装包未列入产品范围。浏览器控制台和 404 检查对应到原生窗口启动、运行库加载、图标和文字的实拍检查。
 
-当前 Windows 试用包和 P0–P2 七项功能入口见[本轮验收](#p0-p2-20261212)。
+[2.0.7 三端安装包及验证](#desktop-207) · [P0–P2 七项功能入口](#p0-p2-20261212)
 
 ## 缺口与验收
 
@@ -110,7 +110,7 @@ go test -run '^$' -bench 'Benchmark(LargeHostDirectory|WorkspaceViewFrame|SortLa
 <a id="p0-p2-20261212"></a>
 ## Windows 2.0.6 · P0–P2 七项功能 · 2026-12-12
 
-**当前试用版**：`bin/MewoSSH-2.0.6-P0-P2-20261212.zip`，包含上述性能、设置和远端搜索改动。解压到可写目录后打开 `MewoSSH-Preview.cmd`，本机可直接使用 `bin/MewoSSH-local-p2/MewoSSH-Preview.cmd`。该入口将资料放在同目录 `preview-data/`，直接运行 EXE 则按常规资料目录和单实例规则启动。版本保持 2.0.6 / SQLite v5。尚未发布或覆盖已安装版本。
+**2.0.6 试用版**：`bin/MewoSSH-2.0.6-P0-P2-20261212.zip`，包含上述性能、设置和远端搜索改动。解压到可写目录后打开 `MewoSSH-Preview.cmd`，本机可直接使用 `bin/MewoSSH-local-p2/MewoSSH-Preview.cmd`。该入口将资料放在同目录 `preview-data/`，直接运行 EXE 则按常规资料目录和单实例规则启动。版本保持 2.0.6 / SQLite v5。尚未发布或覆盖已安装版本。
 
 | 优先级 | 功能与入口 | 本轮验收 |
 | --- | --- | --- |
@@ -123,3 +123,17 @@ go test -run '^$' -bench 'Benchmark(LargeHostDirectory|WorkspaceViewFrame|SortLa
 | P2 | 设置 → 常规 → 界面语言 | 操作中英文切换、六个设置页、英文搜索和重启读回；中英文都验证隐私遮罩。加载 MyGo 简体中文内建控件词库。用户数据与终端输出保持原文。 |
 
 **验证与证据**：`bin/p0-p2-checks/`。`CGO_ENABLED=0` 下 `go vet -mod=readonly ./...` 和 `go test -mod=readonly -p 4 -count=1 ./...` 通过（`vet-final.log`、`test-final.log`）。补入框架控件语言包后复查入口包 vet 和测试（`native-locale.log`）。重新解压并从独立入口创建数据库、打开设置，另从解压版启动英文窄窗和本机 PowerShell；三份启动日志均无报错。原生截图为 `archive-final-settings.png`、`archive-final-en-settings-general-390x720.png`、`archive-final-terminal-1200x800.png`。`workspace.png`、`places.png`、`keyboard.png`、`highlight.png` 和 `history-local.png` 为 MyGo 测试器截图。此轮验证范围是 Windows、本机采样和回环服务，公网实机、macOS 和安装升级留待对应环境验收。
+
+<a id="desktop-207"></a>
+
+## 2.0.7 三端安装包 · 2026-12-12
+
+构建源：[`cb02286`](https://github.com/znc15/MewoSSH/commit/cb02286e58ce23942899db470ece346a0efc7543)。先推送到 `main`，再从该提交导出源码，以 Go 1.27.4、MyGo v0.11.1、`CGO_ENABLED=0`、`mygo_nowebview` 打包。交付目录 `bin/release-v2.0.7/dist/`，验证材料在同级 `evidence/`。本次为本地安装包，GitHub 仅更新源码与说明。
+
+| 平台 | 交付物 | 通过的检查 |
+| --- | --- | --- |
+| Windows x64 | `mewossh-setup-2.0.7-amd64.exe`、`MewoSSH-2.0.7-windows-amd64-portable.zip` | 从 NSIS 解包后启动：关于页显示 2.0.7，双终端各自打开 PowerShell 7.7。便携 ZIP 解压后运行 `cli sessions --json`，在其 `data/` 创建独立数据库。 |
+| macOS 13+ Apple Silicon | `mewossh-2.0.7-darwin-arm64.dmg` | 交叉构建 `.app`，用 rcodesign 0.29.0 做 ad hoc 签名，HFS+ 镜像包含应用与 `/Applications` 链接。独立解出分区后 `fsck.hfsplus -fn` 通过，主程序为 0755。对 DMG 中的应用核对版本、arm64 架构、主程序和两份动态库的 CodeDirectory 签名页、Info.plist 与 5 个资源封印。 |
+| Linux x86-64 | `mewossh_2.0.7_amd64.deb`、`mewossh-2.0.7-1.x86_64.rpm`、`install.sh` 和 `mewossh-2.0.7-linux-amd64.tar.gz` | Ubuntu 24.04 / WSL2 原生打包。DEB 和 RPM 分别解包，核对 0755、库、命令链接和桌面项，在 WSLg 下打开关于页和双 Bash 终端。另用独立临时 HOME 执行用户级安装，验证命令入口与数据库。 |
+
+**交付注意**：Windows 生成的初版 Linux 包主程序为 0644，已由 Linux 原生构建替换，后续保持这一打包流程。Windows EXE 未做 Authenticode 签名。macOS 使用临时签名，`rcodesign verify` 对空 CMS 报错；签名页与资源检查见 `macos-signature-check.txt`。Apple Developer ID 签名、公证、Gatekeeper 和 Mac 实机启动尚待对应环境验证。本轮未在用户系统执行覆盖安装。
