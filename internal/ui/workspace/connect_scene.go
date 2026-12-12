@@ -32,14 +32,13 @@ func renderConnectingStage(u *ui.Context, p theme.Palette, tab *SessionTab) {
 //go:embed connect_cat.webp
 var connectCatImage []byte
 
-// The embedded asset is decoded once, outside the connection paint loop.
-var connectCat = func() *ui.Bitmap {
+func decodeConnectCat() *ui.Bitmap {
 	bitmap, err := ui.DecodeBitmap(connectCatImage)
 	if err != nil {
 		panic("decode embedded connection illustration: " + err.Error())
 	}
 	return bitmap
-}()
+}
 
 const (
 	connectingSceneWidth  = 320
@@ -50,6 +49,8 @@ const (
 func renderConnectingScene(u *ui.Context, palette theme.Palette) {
 	reduceMotion := u.Preferences().ReduceMotion
 	art := ui.Box(u.Key("connect-scene")).FillWidth().MaxWidth(connectingSceneWidth).Height(connectingSceneHeight)
+	// Let the scene own the decoded pixels and mipmaps just while dialing.
+	connectCat := *ui.Local(art, "illustration", decodeConnectCat)
 	started := *ui.Local(art, "started", u.Now)
 	art.Draw(func(p *ui.Painter, r ui.Rect) {
 		w, h := connectCat.Size()

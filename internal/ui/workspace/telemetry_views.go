@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -382,23 +381,25 @@ type serverInfoProbes struct {
 }
 
 type serverInfoView struct {
-	started      bool
-	refreshing   bool
-	detail       *core.ServerDetailSnapshot
-	detailError  string
-	route        core.NetworkRouteInfo
-	selection    *core.NetworkRouteInfo
-	target       string
-	draft        string
-	inputError   string
-	processOrder int
-	ipScroll     ui.ScrollState
-	detailCancel context.CancelFunc
-	routeCancel  context.CancelFunc
-	queryCancel  context.CancelFunc
+	started               bool
+	refreshing            bool
+	detail                *core.ServerDetailSnapshot
+	detailError           string
+	route                 core.NetworkRouteInfo
+	selection             *core.NetworkRouteInfo
+	target                string
+	draft                 string
+	inputError            string
+	blocks, ports, online serverOrder
+	processes             processTable
+	ipScroll              ui.ScrollState
+	detailCancel          context.CancelFunc
+	routeCancel           context.CancelFunc
+	queryCancel           context.CancelFunc
 }
 
 func (v *serverInfoView) stop() {
+	v.processes.stop()
 	for _, cancel := range []context.CancelFunc{v.detailCancel, v.routeCancel, v.queryCancel} {
 		if cancel != nil {
 			cancel()
@@ -930,7 +931,7 @@ func (c *Controller) renderServerInfoModalWithProbes(u *ui.Context, p theme.Pale
 			}
 			scroll.Children(func() {
 				ui.Column(u).Padding(5, 16, 14, 16).Gap(12).FillWidth().Children(func() {
-					if c.ServerInfoPanel >= serverHardwareTab {
+					if c.ServerInfoPanel >= serverHardwareTab && c.ServerInfoPanel != serverProcessesTab {
 						renderDetailStatus(u, p, v)
 						if v.detail == nil && v.detailCancel != nil {
 							return
@@ -944,9 +945,9 @@ func (c *Controller) renderServerInfoModalWithProbes(u *ui.Context, p theme.Pale
 					case serverHardwareTab:
 						c.renderServerHardware(u, p, m)
 					case serverStorageTab:
-						c.renderServerStorage(u, p, m)
+						c.renderServerStorage(u, p, m, v)
 					case serverNetworkTab:
-						c.renderServerNetwork(u, p, tab)
+						c.renderServerNetwork(u, p, tab, v)
 					case serverProcessesTab:
 						c.renderServerProcesses(u, p, tab, v)
 					case serverEnvironmentTab:
@@ -961,10 +962,16 @@ func (c *Controller) renderServerInfoModalWithProbes(u *ui.Context, p theme.Pale
 				if v.refreshing && v.detailCancel == nil && v.routeCancel == nil && v.queryCancel == nil {
 					v.refreshing = false
 				}
-				busy := tab.RefreshingVitals || v.refreshing
+				busy := tab.RefreshingVitals || v.refreshing || v.processes.cancel != nil
 				refreshDisabled := busy || (!canRefreshMetrics(tab) && !key.canCollect() && v.selection == nil)
 				if renderServerAction(u, p, "srv-info-refresh", trUI("刷新"), refreshIcon, refreshDisabled, busy).Clicked() {
 					v.refreshing = true
+					if v.processes.requested && c.ServerInfoPanel == serverProcessesTab {
+						v.processes.message = ""
+						c.loadProcessTable(key, &v.processes)
+					} else if v.processes.requested {
+						v.processes.stop()
+					}
 					c.collectServerInfo(key, v, probes)
 					if v.selection != nil {
 						c.lookupSelectedIP(key, v, probes, v.target, true)
@@ -973,8 +980,12 @@ func (c *Controller) renderServerInfoModalWithProbes(u *ui.Context, p theme.Pale
 					}
 					c.RefreshSessionMetricsNow(tab)
 				}
-				if m.UpdatedAt > 0 && w >= 440 {
-					ui.Text(u, trUI("采样 ")+time.Unix(m.UpdatedAt, 0).Format("15:04:05")).FontSize(11).TextColor(p.TextSecondary).SingleLine()
+				sampledAt := m.UpdatedAt
+				if c.ServerInfoPanel == serverProcessesTab && v.processes.sampledAt > 0 {
+					sampledAt = v.processes.sampledAt
+				}
+				if sampledAt > 0 && w >= 440 {
+					ui.Text(u, trUI("采样 ")+time.Unix(sampledAt, 0).Format("15:04:05")).FontSize(11).TextColor(p.TextSecondary).SingleLine()
 				}
 				ui.Spacer(u)
 				if renderServerAction(u, p, "srv-info-copy", trUI("复制信息"), copyIcon, false, false).Clicked() {
@@ -987,6 +998,9 @@ func (c *Controller) renderServerInfoModalWithProbes(u *ui.Context, p theme.Pale
 			})
 		})
 	}, trUI("服务器信息"))
+	if c.ServerInfoModalOpen && view != nil && view.processes.confirm != nil {
+		c.renderEndProcess(u, p, key, &view.processes)
+	}
 	if !c.ServerInfoModalOpen && view != nil {
 		view.stop()
 		view.publish(tab)
@@ -1518,7 +1532,7 @@ func (c *Controller) renderServerHardware(u *ui.Context, p theme.Palette, m core
 	})
 }
 
-func (c *Controller) renderServerStorage(u *ui.Context, p theme.Palette, m core.HostMetricsSnapshot) {
+func (c *Controller) renderServerStorage(u *ui.Context, p theme.Palette, m core.HostMetricsSnapshot, v *serverInfoView) {
 	d := serverDetail(m)
 	mounts := m.Disks
 	if len(mounts) == 0 && m.DiskTotalBytes > 0 {
@@ -1550,18 +1564,20 @@ func (c *Controller) renderServerStorage(u *ui.Context, p theme.Palette, m core.
 			renderServerQuiet(u, p, trUI("暂无块设备数据"))
 			return
 		}
-		rows := make([][]string, 0, len(d.BlockDevices))
+		cols := []serverColumn{{trUI("设备"), 85, serverText}, {trUI("容量"), 88, serverUsage}, {trUI("类型"), 75, serverText}, {trUI("型号"), 165, serverText}, {trUI("挂载点"), 118, serverText}}
+		rows := make([]serverRow, 0, len(d.BlockDevices))
 		for _, b := range d.BlockDevices {
-			rows = append(rows, []string{b.Name, b.Size, b.Type, b.Model, displayMetricFilesystem(b.Mount, c.PrivacyMask)})
+			rows = append(rows, serverRow{cells: []serverCell{textValue(b.Name), {b.Size, diskSizeValue(b.Size)}, textValue(b.Type), textValue(b.Model), textValue(displayMetricFilesystem(b.Mount, c.PrivacyMask))}})
 		}
-		renderServerTable(u, p, "srv-blocks", []serverColumn{{trUI("设备"), 76}, {trUI("容量"), 66}, {trUI("类型"), 70}, {trUI("型号"), 164}, {trUI("挂载点"), 95}}, rows)
+		v.blocks.sort(rows, cols)
+		renderServerTable(u, p, "srv-blocks", cols, rows, &v.blocks, nil)
 	})
 	renderServerSection(u, p, trUI("交换空间"), func() {
 		renderMetricGauge(u, p, trUI("已用 / 总量"), usageValue(m.SwapUsedBytes, m.SwapTotalBytes), percent(m.SwapUsedBytes, m.SwapTotalBytes))
 	})
 }
 
-func (c *Controller) renderServerNetwork(u *ui.Context, p theme.Palette, tab *SessionTab) {
+func (c *Controller) renderServerNetwork(u *ui.Context, p theme.Palette, tab *SessionTab, v *serverInfoView) {
 	m, d := tab.Metrics, serverDetail(tab.Metrics)
 	ui.Row(u).FillWidth().Gap(8).Children(func() {
 		renderServerMetricCard(u, p, theme.IconActivity, trUI("↓ 实时下行"), sampledNetworkRate(m.NetRateReady, m.NetRxBps), -1)
@@ -1614,64 +1630,20 @@ func (c *Controller) renderServerNetwork(u *ui.Context, p theme.Palette, tab *Se
 			renderServerQuiet(u, p, trUI("暂无监听端口数据"))
 			return
 		}
-		rows := make([][]string, 0, len(d.ListeningPorts))
+		cols := []serverColumn{{trUI("协议"), 84, serverText}, {trUI("地址:端口"), 212, serverEndpoint}, {trUI("进程"), 136, serverText}, {"PID", 72, serverNumber}}
+		rows := make([]serverRow, 0, len(d.ListeningPorts))
 		for _, port := range d.ListeningPorts {
 			addr := net.JoinHostPort(serverIPDisplay(port.LocalAddr, c.PrivacyMask), strconv.Itoa(port.Port))
-			rows = append(rows, []string{port.Proto, addr, port.Process, serverCount(port.PID, port.PID > 0)})
+			rows = append(rows, serverRow{cells: []serverCell{textValue(port.Proto), {addr, float64(port.Port)}, textValue(vault.RedactDisplay(port.Process, c.PrivacyMask)), {serverCount(port.PID, port.PID > 0), float64(port.PID)}}})
 		}
-		renderServerTable(u, p, "srv-ports", []serverColumn{{trUI("协议"), 63}, {trUI("地址:端口"), 212}, {trUI("进程"), 110}, {"PID", 52}}, rows)
+		v.ports.sort(rows, cols)
+		renderServerTable(u, p, "srv-ports", cols, rows, &v.ports, nil)
 	})
 }
 
 func (c *Controller) renderServerProcesses(u *ui.Context, p theme.Palette, tab *SessionTab, v *serverInfoView) {
-	m, d := tab.Metrics, serverDetail(tab.Metrics)
-	renderServerSection(u, p, trUI("进程计数"), func() {
-		for _, row := range []serverInfoRow{{trUI("总进程"), serverCount(d.TotalProcesses, d.HasProcessCounts || d.TotalProcesses > 0)},
-			{trUI("运行中"), serverCount(d.RunningProcesses, d.HasProcessCounts)}, {trUI("僵尸进程"), serverCount(d.ZombieProcesses, d.HasProcessCounts)}} {
-			renderServerInfoRow(u, p, row)
-		}
-	})
-	renderServerSection(u, p, trUI("Top 进程"), func() {
-		windowsLocal := tab.IsLocal && runtime.GOOS == "windows"
-		order := v.processOrder
-		if windowsLocal {
-			order = 1
-		} else {
-			ui.Row(u).Children(func() {
-				renderSegmentedPills(u, p, "srv-proc-order", []string{trUI("按 CPU"), trUI("按内存")}, order, func(next int) { v.processOrder = next })
-			})
-		}
-		processes := d.TopCPU
-		if order == 1 {
-			processes = d.TopMemory
-		}
-		if len(processes) == 0 && len(m.Processes) > 0 && !windowsLocal {
-			processes = make([]core.ProcessMetric, 0, len(m.Processes))
-			for _, item := range m.Processes {
-				processes = append(processes, core.ProcessMetric{PID: item.PID, User: item.User, CPUPct: item.CPUPct, MemPct: item.MemPct, Command: item.Command})
-			}
-			slices.SortStableFunc(processes, func(a, b core.ProcessMetric) int {
-				if order == 1 {
-					return scoreOrder(a.MemPct, b.MemPct)
-				}
-				return scoreOrder(a.CPUPct, b.CPUPct)
-			})
-		}
-		if len(processes) == 0 {
-			renderServerQuiet(u, p, trUI("暂无进程数据"))
-			return
-		}
-		rows := make([][]string, 0, len(processes))
-		for _, process := range processes {
-			cpu := fmt.Sprintf("%.1f%%", process.CPUPct)
-			if windowsLocal {
-				cpu = "—"
-			}
-			rows = append(rows, []string{strconv.Itoa(process.PID), serverIPDisplay(process.User, c.PrivacyMask), cpu,
-				fmt.Sprintf("%.1f%%", process.MemPct), vault.RedactDisplay(process.Command, c.PrivacyMask)})
-		}
-		renderServerTable(u, p, "srv-procs", []serverColumn{{"PID", 65}, {trUI("用户"), 100}, {"CPU %", 77}, {trUI("内存 %"), 76}, {trUI("进程名"), 156}}, rows)
-	})
+	d := serverDetail(tab.Metrics)
+	c.renderProcessTable(u, p, tab, v)
 	renderServerSection(u, p, trUI("Systemd 服务"), func() {
 		renderServerInfoRow(u, p, serverInfoRow{trUI("运行服务"), serverCount(d.ActiveServices, d.HasActiveServices || d.ActiveServices > 0)})
 		renderServerInfoRow(u, p, serverInfoRow{trUI("失败服务"), firstServerValue(strings.Join(d.FailedServices, " / "), "—")})
@@ -1681,23 +1653,14 @@ func (c *Controller) renderServerProcesses(u *ui.Context, p theme.Palette, tab *
 			renderServerQuiet(u, p, trUI("暂无在线用户数据"))
 			return
 		}
-		rows := make([][]string, 0, len(d.LoggedInUsers))
+		cols := []serverColumn{{trUI("用户"), 100, serverText}, {"TTY", 75, serverText}, {trUI("来源"), 154, serverText}, {trUI("登录时间"), 158, serverDate}}
+		rows := make([]serverRow, 0, len(d.LoggedInUsers))
 		for _, user := range d.LoggedInUsers {
-			rows = append(rows, []string{serverIPDisplay(user.User, c.PrivacyMask), user.TTY, serverSensitiveValue(user.From, c.PrivacyMask), user.LoginAt})
+			rows = append(rows, serverRow{cells: []serverCell{textValue(serverIPDisplay(user.User, c.PrivacyMask)), textValue(user.TTY), textValue(serverSensitiveValue(user.From, c.PrivacyMask)), textValue(user.LoginAt)}})
 		}
-		renderServerTable(u, p, "srv-online", []serverColumn{{trUI("用户"), 88}, {"TTY", 75}, {trUI("来源"), 128}, {trUI("登录时间"), 150}}, rows)
+		v.online.sort(rows, cols)
+		renderServerTable(u, p, "srv-online", cols, rows, &v.online, nil)
 	})
-}
-
-func scoreOrder(a, b float64) int {
-	switch {
-	case a > b:
-		return -1
-	case a < b:
-		return 1
-	default:
-		return 0
-	}
 }
 
 func (c *Controller) renderServerEnvironment(u *ui.Context, p theme.Palette, d *core.ServerDetailSnapshot) {
@@ -1751,48 +1714,5 @@ func (c *Controller) renderServerEnvironment(u *ui.Context, p theme.Palette, d *
 				ui.Text(u, line).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextPrimary).MinWidth(0)
 			}
 		}
-	})
-}
-
-type serverColumn struct {
-	label string
-	width float32
-}
-
-func renderServerTable(u *ui.Context, p theme.Palette, key string, cols []serverColumn, values [][]string) {
-	const rowHeight = 28
-	var width float32
-	for _, col := range cols {
-		width += col.width
-	}
-	ui.ScrollHorizontal(u.Key(key)).FillWidth().MinWidth(0).Height(rowHeight*float32(len(values)+1) + 5).Children(func() {
-		ui.Column(u).MinWidth(width).Grow(1).Shrink(0).Children(func() {
-			row := func(contents []string, header bool) {
-				el := ui.Row(u).FillWidth().Height(rowHeight).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle)
-				ink := p.TextPrimary
-				if header {
-					el.Background(p.Dock).Radius(theme.RadiusGroup)
-					ink = p.TextSecondary
-				}
-				el.Children(func() {
-					for i, col := range cols {
-						text := col.label
-						if !header {
-							text = firstServerValue(contents[i], "—")
-						}
-						ui.Row(u).Width(col.width).Shrink(0).MinWidth(0).Padding(0, 7).Children(func() {
-							cell := ui.Text(u, text).FontSize(11.5).TextColor(ink).SingleLine().MinWidth(0).Ellipsis("…")
-							if !header {
-								cell.Tooltip(text)
-							}
-						})
-					}
-				})
-			}
-			row(nil, true)
-			for _, cells := range values {
-				row(cells, false)
-			}
-		})
 	})
 }

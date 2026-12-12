@@ -165,11 +165,32 @@ func CollectServerDetail(ctx context.Context, client *gossh.Client) (core.Server
 	}
 	ctx, cancel := context.WithTimeout(ctx, detailTimeout)
 	defer cancel()
+	var output detailOutput
+	err := runRemoteProbe(ctx, client, detailProbe+detailEgressProbe, nil, &output)
+	if ctx.Err() != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			d := ParseServerDetailOutput(output.String(), time.Now())
+			if d.ErrorNote == "" {
+				d.ErrorNote = "部分服务器详情采集超时"
+				return d, ctx.Err()
+			}
+		}
+		return core.ServerDetailSnapshot{}, ctx.Err()
+	}
+	d := ParseServerDetailOutput(output.String(), time.Now())
+	if err != nil && d.ErrorNote == "" {
+		d.ErrorNote = "部分服务器详情未采集完成"
+	}
+	return d, err
+}
+
+// Each request owns just its exec channel. Cancellation may race channel open,
+// so never dispatch a command after the caller has left the dialog.
+func runRemoteProbe(ctx context.Context, client *gossh.Client, command string, input io.Reader, output *detailOutput) error {
 	if err := ctx.Err(); err != nil {
-		return core.ServerDetailSnapshot{}, err
+		return err
 	}
 	done := make(chan error, 1)
-	var output detailOutput
 	go func() {
 		session, err := client.NewSession()
 		if err != nil {
@@ -182,39 +203,33 @@ func CollectServerDetail(ctx context.Context, client *gossh.Client) (core.Server
 		}
 		stop := context.AfterFunc(ctx, func() { _ = session.Close() })
 		defer stop()
-		session.Stdout, session.Stderr = &output, io.Discard
-		err = session.Run(detailProbe + detailEgressProbe)
+		session.Stdout, session.Stderr, session.Stdin = output, io.Discard, input
+		err = session.Run(command)
 		done <- err
 	}()
 	select {
 	case <-ctx.Done():
-		if ctx.Err() == context.DeadlineExceeded {
-			d := ParseServerDetailOutput(output.String(), time.Now())
-			if d.ErrorNote == "" {
-				d.ErrorNote = "部分服务器详情采集超时"
-				return d, ctx.Err()
-			}
-		}
-		return core.ServerDetailSnapshot{}, ctx.Err()
+		return ctx.Err()
 	case err := <-done:
-		d := ParseServerDetailOutput(output.String(), time.Now())
-		if err != nil && d.ErrorNote == "" {
-			d.ErrorNote = "部分服务器详情未采集完成"
-		}
-		return d, err
+		return err
 	}
 }
 
 type detailOutput struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	limit int
+	mu    sync.Mutex
+	buf   bytes.Buffer
 }
 
 func (w *detailOutput) Write(data []byte) (int, error) {
 	// Keep remote output bounded even if the server ignores the probe command.
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	n := min(len(data), max(0, (128<<10)-w.buf.Len()))
+	limit := w.limit
+	if limit == 0 {
+		limit = 128 << 10
+	}
+	n := min(len(data), max(0, limit-w.buf.Len()))
 	_, _ = w.buf.Write(data[:n])
 	return len(data), nil
 }

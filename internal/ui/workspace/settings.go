@@ -205,7 +205,9 @@ func (c *Controller) renderSettingsModal(u *ui.Context, p theme.Palette, openPro
 			if c.settingsOpenFromTopBar {
 				tx, ty = 28*inv, -16*inv
 			}
-			panel.Scale(scale, scale).Translate(tx, ty).Opacity(min(1, max(0, openProg*1.45)))
+			// Composite the moving panel as one layer. Scaling its nested clips
+			// separately would rasterize new masks on every animation frame.
+			panel.Cache().Scale(scale, scale).Translate(tx, ty).Opacity(min(1, max(0, openProg*1.45)))
 		}
 		panel.Size(width, height).Radius(12).Clip().Background(sp.ModalBg).Border(1, sp.BorderDefault).
 			Shadow(0, 14, 44, 0, shadow).Transition(theme.TransSurface()).Children(func() {

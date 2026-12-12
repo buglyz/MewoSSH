@@ -2,7 +2,7 @@
 
 本轮交付沿用 [产品规划](PRODUCT_AND_UI_PLAN.md) 的原生桌面范围。在桌面上验证 390–480 DIP 的触控窄窗和中间窗口尺寸；浏览器与移动端安装包未列入产品范围。浏览器控制台和 404 检查对应到原生窗口启动、运行库加载、图标和文字的实拍检查。
 
-[2.0.7 三端安装包及验证](#desktop-207) · [P0–P2 七项功能入口](#p0-p2-20261212)
+[设置悬浮窗卡顿](#settings-open) · [Windows 单连接内存](#windows-resident) · [本地进程管理预览](#process-preview) · [2.0.7 三端安装包及验证](#desktop-207) · [P0–P2 七项功能入口](#p0-p2-20261212)
 
 ## 缺口与验收
 
@@ -83,7 +83,7 @@ Windows amd64，Go 1.27.4，Ryzen 7 7800X3D，CGO 关闭。下表取三次中位
 | 4 MiB 内存 SFTP 下载，额外 40 ms 响应延迟 | 1.52 MiB/s | 24.61 MiB/s |
 | 同一 logger，约万条审计链，连续三次追加 | 41.98 ms | 5.02 ms |
 
-审计复测三次分别为 47.52 / 5.02 / 4.00 ms，首条包含冷校验。下载对照隔离了 SSH 加密和真实磁盘。原生检查覆盖桌面、窄窗、短窗、自动采样开关及本机 PowerShell；GPU 帧率、进程常驻内存、公网传输速度和 macOS 仍待各自环境验证。
+审计复测三次分别为 47.52 / 5.02 / 4.00 ms，首条包含冷校验。下载对照隔离了 SSH 加密和真实磁盘。原生检查覆盖桌面、窄窗、短窗、自动采样开关及本机 PowerShell；Windows 单连接驻留内存见[后续实测](#windows-resident)。GPU 帧率、公网传输速度和 macOS 仍待各自环境验证。
 
 ### 回归入口
 
@@ -137,3 +137,44 @@ go test -run '^$' -bench 'Benchmark(LargeHostDirectory|WorkspaceViewFrame|SortLa
 | Linux x86-64 | `mewossh_2.0.7_amd64.deb`、`mewossh-2.0.7-1.x86_64.rpm`、`install.sh` 和 `mewossh-2.0.7-linux-amd64.tar.gz` | Ubuntu 24.04 / WSL2 原生打包。DEB 和 RPM 分别解包，核对 0755、库、命令链接和桌面项，在 WSLg 下打开关于页和双 Bash 终端。另用独立临时 HOME 执行用户级安装，验证命令入口与数据库。 |
 
 **交付注意**：Windows 生成的初版 Linux 包主程序为 0644，已由 Linux 原生构建替换，后续保持这一打包流程。Windows EXE 未做 Authenticode 签名。macOS 使用临时签名，`rcodesign verify` 对空 CMS 报错；签名页与资源检查见 `macos-signature-check.txt`。Apple Developer ID 签名、公证、Gatekeeper 和 Mac 实机启动尚待对应环境验证。本轮未在用户系统执行覆盖安装。
+
+<a id="process-preview"></a>
+
+## 服务器信息表格与进程管理 · 2026-12-12
+
+**2.0.7 之后的本地预览**：`bin/MewoSSH-local-process/MewoSSH-Preview.cmd` 或 `bin/MewoSSH-2.0.7-process-preview.zip`。独立资料目录，启动即打开本机终端。进程管理、Windows 内存优化和设置浮窗修复随本次源码一并提交到 `main`。三端安装包仍对应 [2.0.7 的构建提交](#desktop-207)。
+
+- 按最终确认，进程、块设备、监听端口、在线用户四张表铺满可用宽度，所有列的标题与内容左对齐，排序箭头位于标题右侧。按数据列头切换排序，缺失值置后；窄窗整表横向滚动。
+- 进程列表按需采样，先筛选和排序，再按每页 8 条展示。Windows 用两次原生快照的差值计算 CPU；POSIX 主机使用 `ps`，最多取 4,096 条、1 MiB。仅有旧排行时只读。结束前确认主机、进程名和 PID；按启动标识复核，Windows 使用同一进程句柄，SSH / Unix 以当前用户向单个 PID 发送 TERM。刷新结果并区分已退出、身份变更、权限不足与仍在运行。
+- `bin/process-checks/`：`local-1140.png`、`local-390.png` 是 MyGo 测试器中的本机采样，`storage.png` 使用测试设备数据，`confirm.png` 为测试子进程的确认框。已实测 Windows 点击取消、确认结束及刷新；Ubuntu WSL 的真实回环 SSH 测试只对自建 sleep 子进程操作，先拒绝过期身份，再验证结束及 SSH 复用（`linux-ssh.log`）。监控、工作台、应用入口的 vet 和测试通过，Linux x64 和 macOS arm64 交叉编译通过。macOS 进程操作待实机验收。
+
+<a id="windows-resident"></a>
+
+## Windows 单连接内存 · 2026-12-12
+
+**目标 60–70 MiB，按 MewoSSH 整个进程的总工作集验收。** 本地预览 `bin/MewoSSH-2.0.7-memory-preview.zip` 包含前一版的表格和进程改动。解压后运行 `MewoSSH-Preview.cmd`，从空工作台开始，独立资料目录为 `preview-data`。已发布的 2.0.7 安装包保持原版。
+
+Windows 11 x64，窗口客户区 1344 × 831，可见且未最小化。前一版与 ZIP 解出的程序分别连本机回环 SSH，打开真实 PTY、SFTP 和监控，默认 GPU、字体及 10 MiB 回滚。每 250 ms 取一次进程计数器，各阶段取最后 12 次采样的中位数，单位 MiB。
+
+| 场景 | 总工作集：旧 → 新 | 私有工作集：旧 → 新 | 私有提交：旧 → 新 |
+| --- | ---: | ---: | ---: |
+| 单连接空闲 | 114.94 → 67.27 | 45.15 → 32.08 | 162.88 → 159.28 |
+| 输出 2,000 行 | 134.92 → 67.98 | 64.84 → 40.11 | 176.75 → 168.38 |
+| 累计 10,000 行 | 162.71 → 67.97 | 92.53 → 54.69 | 204.92 → 189.62 |
+| SSH 断开，保留标签 | 153.71 → 59.82 | 83.48 → 43.46 | 199.98 → 178.48 |
+
+- 新版启动至测试结束的总工作集峰值 113.64 MiB，启动 5 秒后至断开前实测 65.46–68.00 MiB。空工作台、双连接另测分别为 67.91、91.94 MiB。工作集统计物理驻留页，包含可共享的驱动和系统库；私有提交反映系统为进程承诺的私有存储。
+- 测试端向每版发送五批带 ANSI 颜色的中文日志，125 次光标位置查询均收到终端回复，最后一次回复均为启动后 36.15 秒。约 30 秒输出窗口内进程 CPU 时间从 2.454 增至 2.953 秒，缺页计数从 12,942 增至 14,039（含软缺页）。这是单次同机对照，输出节奏由测试端控制。
+- [Windows 桌面入口](../cmd/mewossh/memory_windows.go) 用系统工作集上限管理驻留，单终端 68 MiB，每增一个终端窗格增加 24 MiB 预算；启动动画、认证、文件编辑和密钥派生等阶段放宽限制，尊重系统已有硬上限。下调默认 Go 堆增长比例，终端减少后合并回收；连接插画随组件释放，关标签清除底层切片引用。诊断采样仍可见 MyGo 的字形缓存。
+- 本地证据 `bin/memory-checks/`：`run-rt.py`、`fixture-rt.txt`、`run-A-working-vl0yc7qn/samples.json`、`run-B-working-807cbph4/samples.json`、`archive-terminal.png`、`connecting.png`。全项目 vet、测试及 Windows 解包启动通过；Linux amd64、macOS arm64 交叉构建通过。驻留预算仅应用于 Windows 桌面进程。
+
+<a id="settings-open"></a>
+
+## 设置悬浮窗卡顿 · 2026-12-12
+
+**Windows 本地预览**：`bin/MewoSSH-2.0.7-settings-smooth.zip`，解压后运行 `MewoSSH-Preview.cmd`。保留单终端 68 MiB 工作集预算、原有弹出方向、回弹和关闭淡出。
+
+- 性能采样定位到缩放面板时重复生成多层圆角裁剪遮罩。只在缩放时缓存面板为一个 GPU 图层，静止后正常绘制；退出或进入背景预览时重置弹窗动画，停止为隐藏面板重建工作台。
+- Windows 11、1344 × 831 客户区、真实回环 SSH + SFTP + 监控。上一版和新版解包程序分别点击顶部设置按钮、关闭 5 次。按 MyGo 帧日志统计每次打开后 600 ms 内的渲染耗时，最慢帧从 109.5 ms 降至 5.9 ms，超过 16.7 ms 的帧从 18 帧降至 0 帧。新版五次最慢帧分别为 5.9、4.7、3.6、4.5、3.1 ms。
+- 另在终端输出 2,000 行带 ANSI 颜色的中文日志时开关 3 次，打开时最慢帧 6.8 ms；三次打开后总工作集分别为 68.00、67.97、67.96 MiB。原生界面实测外观、终端页切换及关闭重开。
+- 本地记录在 `bin/memory-checks/`：`run-stutter-old-xd2tw0a6`、`run-stutter-new-q82mxg3h`、`run-stutter-logs-cagrveck` 中的 `settings.json` 和 `frame.log`；`run-stutter-look-m7v9c1s_` 为交互截图。回归用例 `TestSettingsDismissStopsRedrawingAndReopens` 检查 Esc 关闭后停止刷新和再次打开的方向、内容。

@@ -210,7 +210,8 @@ func TestServerSnapshotOptionalJSON(t *testing.T) {
 	}
 }
 
-func TestCollectServerDetailUsesOneSSHExec(t *testing.T) {
+func loopbackProbeClient(t *testing.T, reply func(gossh.Channel, string)) *gossh.Client {
+	t.Helper()
 	pub, pkey, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +231,6 @@ func TestCollectServerDetailUsesOneSSHExec(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	work := make(chan string, 2)
 	go func() {
 		raw, err := l.Accept()
 		if err != nil {
@@ -254,9 +254,8 @@ func TestCollectServerDetailUsesOneSSHExec(t *testing.T) {
 					_ = req.Reply(false, nil)
 					continue
 				}
-				work <- payload.Command
 				_ = req.Reply(true, nil)
-				_, _ = ch.Write([]byte(detailFixture))
+				reply(ch, payload.Command)
 				_, _ = ch.SendRequest("exit-status", false, gossh.Marshal(struct{ Status uint32 }{0}))
 				_ = ch.Close()
 			}
@@ -268,7 +267,16 @@ func TestCollectServerDetailUsesOneSSHExec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+func TestCollectServerDetailUsesOneSSHExec(t *testing.T) {
+	work := make(chan string, 2)
+	client := loopbackProbeClient(t, func(ch gossh.Channel, command string) {
+		work <- command
+		_, _ = ch.Write([]byte(detailFixture))
+	})
 	got, err := CollectServerDetail(t.Context(), client)
 	if err != nil || got.CPUPhysicalCores != 8 || len(got.ListeningPorts) != 5 || len(work) != 1 {
 		t.Fatalf("SSH detail: %+v; %v; exec count %d", got, err, len(work))

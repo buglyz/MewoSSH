@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -923,6 +924,41 @@ func TestTopbarReservesDragSpaceWhenTabsOverflow(t *testing.T) {
 	}
 }
 
+func TestSettingsDismissStopsRedrawingAndReopens(t *testing.T) {
+	c, _ := newPhase1TestController(t)
+	// Isolate the dialog from unrelated terminal and telemetry redraws.
+	tt := ui.NewTesterWith(func(u *ui.Context) {
+		c.renderAllModals(u, theme.DarkPalette())
+	}, 1200, 800, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: false}})
+	tt.Frame()
+	c.OpenSettingsFromTopBar()
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+	if !tt.HasText("主题与色彩") {
+		t.Fatal("settings did not open")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(200 * time.Millisecond)
+	if c.SettingsOpen || tt.FramePending() {
+		t.Fatal("settings kept scheduling frames after the backdrop faded")
+	}
+	c.OpenSettings()
+	tt.Frame()
+	tt.Advance(35 * time.Millisecond)
+	dialog, ok := tt.AccessByRole(ui.RoleDialog, "设置")
+	if !ok || dialog.Bounds.W >= 980 || dialog.Bounds.Y+dialog.Bounds.H/2 <= 400 {
+		t.Fatalf("reopen should start a fresh upward entrance: %+v", dialog.Bounds)
+	}
+	tt.Advance(400 * time.Millisecond)
+	if err := tt.Click("终端"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	if c.SettingsPage != settingsTerminal || !tt.HasText("实时终端预览") {
+		t.Fatal("reopened panel did not show the selected page")
+	}
+}
+
 func TestSettingsBackdropPreviewSwitchesModeWithoutScrim(t *testing.T) {
 	c, _ := newPhase1TestController(t)
 	tt := newDualWorkspaceTester(c, 1220, 740)
@@ -1185,4 +1221,199 @@ func TestDesktopLanguageRoundTrip(t *testing.T) {
 	if !tt.HasText("界面语言") || again.DesktopLanguage() != "zh-Hans" {
 		t.Fatal("could not return to Chinese")
 	}
+}
+
+func TestServerTablesSortAndFill(t *testing.T) {
+	tab := richTelemetrySession()
+	d := tab.Metrics.Detail
+	d.TopCPU = []core.ProcessMetric{
+		{PID: 1101, User: "root", CPUPct: 9.1, MemPct: 28, Command: "Zulu"},
+		{PID: 201, User: "alice", CPUPct: 100, MemPct: 2.5, Command: "alpha"},
+		{PID: 3500, User: "ben", CPUPct: 12.5, MemPct: 15, Command: "baker"},
+	}
+	d.TopMemory = slices.Clone(d.TopCPU)
+	d.BlockDevices = []core.BlockDeviceInfo{
+		{Name: "nvme1n1", Size: "128G", Type: "disk", Model: "Flash", Mount: "/var"},
+		{Name: "sda", Size: "1.5T", Type: "part", Model: "Archive", Mount: "/data"},
+		{Name: "sdb", Size: "950M", Type: "rom", Model: "Unknown"},
+	}
+	c := &Controller{Sessions: []*SessionTab{tab}, ActiveTabIdx: 1, ServerInfoModalOpen: true, ServerInfoPanel: serverProcessesTab}
+	tt := newTaskDialogTester(1140, 830, c.renderServerInfoModal)
+	tt.Frame()
+	check := func(first, second string) {
+		t.Helper()
+		a, okA := tt.Find(first)
+		b, okB := tt.Find(second)
+		if !okA || !okB || a.Y >= b.Y {
+			t.Fatalf("expected %s above %s: %+v %+v", first, second, a, b)
+		}
+	}
+	check("alpha", "Zulu")
+	clickTaskDialogControl(t, tt, "按 CPU")
+	check("Zulu", "alpha")
+	clickTaskDialogControl(t, tt, "按内存")
+	check("Zulu", "alpha")
+	clickTaskDialogControl(t, tt, "按内存")
+	check("alpha", "Zulu")
+	clickTaskDialogControl(t, tt, "PID")
+	check("201", "1101")
+	clickTaskDialogControl(t, tt, "PID")
+	check("3500", "201")
+	clickTaskDialogControl(t, tt, "进程名")
+	check("alpha", "Zulu")
+	clickTaskDialogControl(t, tt, "进程名")
+	check("Zulu", "alpha")
+	leftAligned := func(title, value string) {
+		t.Helper()
+		header, ok := tt.Find(title)
+		cell, found := tt.Find(value)
+		if !ok || !found || header.W == 0 || cell.W == 0 || math.Abs(float64(header.X-cell.X)) > 0.6 {
+			t.Fatalf("%s and %s should share the left edge: %+v / %+v", title, value, header, cell)
+		}
+	}
+	for _, pair := range [][2]string{{"PID", "1101"}, {"用户", "alice"}, {"CPU %", "9.1%"}, {"内存 %", "28.0%"}, {"进程名", "alpha"}, {"操作", "结束"}} {
+		leftAligned(pair[0], pair[1])
+	}
+	if r, ok := tt.Find("操作"); !ok || r.X < 850 || r.X+r.W > 922 {
+		t.Fatalf("process table did not fill the section: %+v", r)
+	}
+	clickTaskDialogControl(t, tt, "按用户排序")
+	check("alice", "root")
+	clickTaskDialogControl(t, tt, "按用户排序")
+	check("root", "alice")
+	clickTaskDialogControl(t, tt, "存储挂载")
+	clickTaskDialogControl(t, tt, "容量")
+	check("1.5T", "128G")
+	check("128G", "950M")
+	for _, pair := range [][2]string{{"设备", "nvme1n1"}, {"容量", "1.5T"}, {"类型", "disk"}, {"型号", "Flash"}} {
+		leftAligned(pair[0], pair[1])
+	}
+	mount, ok := tt.Find("/data")
+	head, found := tt.Find("按挂载点排序")
+	if !ok || !found || math.Abs(float64(head.X+8-mount.X)) > 0.6 || head.X+head.W < 911 || head.X+head.W > 922 {
+		t.Fatalf("mount column alignment: %+v / %+v", head, mount)
+	}
+	clickTaskDialogControl(t, tt, "容量")
+	check("950M", "1.5T")
+	clickTaskDialogControl(t, tt, "进程与服务")
+	check("root", "alice")
+}
+
+func TestProcessTableEndsOnlyConfirmedChild(t *testing.T) {
+	if os.Getenv("MEWOSSH_TEST_SLEEPER") == "1" {
+		time.Sleep(30 * time.Second)
+		return
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestProcessTableEndsOnlyConfirmedChild$")
+	child.Env = append(os.Environ(), "MEWOSSH_TEST_SLEEPER=1")
+	if err := child.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = child.Wait(); close(done) }()
+	defer func() { cancel(); <-done }()
+	pid := fmt.Sprint(child.Process.Pid)
+	c, queue := p3Controller(t)
+	tab := &SessionTab{ID: "local-process", IsLocal: true, State: SessionConnected}
+	c.Sessions = []*SessionTab{tab}
+	c.ActiveTabIdx, c.ServerInfoModalOpen, c.ServerInfoPanel = 1, true, serverProcessesTab
+	tt := newTaskDialogTester(1140, 830, func(u *ui.Context, p theme.Palette) {
+		c.renderServerInfoModalWithProbes(u, p, serverInfoProbes{})
+	})
+	defer func() { c.ServerInfoModalOpen = false; tt.Frame() }()
+	clickTaskDialogControl(t, tt, "筛选进程")
+	tt.Type(pid)
+	tt.Frame()
+	p3Apply(t, queue)
+	tt.Frame()
+	clickTaskDialogControl(t, tt, "结束进程 "+pid)
+	requireTaskDialogTexts(t, tt, "结束进程？", "PID "+pid, "本机", "确认结束")
+	clickTaskDialogControl(t, tt, "取消")
+	select {
+	case <-done:
+		t.Fatal("child exited before confirmation")
+	default:
+	}
+	clickTaskDialogControl(t, tt, "结束进程 "+pid)
+	clickTaskDialogControl(t, tt, "确认结束")
+	p3Apply(t, queue)
+	tt.Frame()
+	requireTaskDialogTexts(t, tt, "已结束进程 "+pid)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("child still alive")
+	}
+	p3Apply(t, queue)
+	tt.Frame()
+	if slices.Contains(tt.Texts(), "结束进程 "+pid) {
+		t.Fatal("stale row after refresh")
+	}
+}
+
+func TestServerProcessSortBeforePagination(t *testing.T) {
+	tab := richTelemetrySession()
+	list := &monitor.ProcessList{}
+	for i := 1; i <= 18; i++ {
+		list.Items = append(list.Items, monitor.Process{ProcessMetric: core.ProcessMetric{
+			PID: 1000 + i, User: "operator", Command: fmt.Sprintf("job-%02d", i), CPUPct: float64(i), MemPct: float64(19 - i),
+		}})
+	}
+	list.Items[17].CPUUnknown = true
+	v := &serverInfoView{processes: processTable{requested: true, list: list}}
+	c := &Controller{}
+	tt := newTaskDialogTester(760, 590, func(u *ui.Context, p theme.Palette) {
+		ui.Column(u).Fill().Children(func() { c.renderProcessTable(u, p, tab, v) })
+	})
+	requireTaskDialogTexts(t, tt, "1–8 / 18", "job-17")
+	clickTaskDialogControl(t, tt, "下一页")
+	requireTaskDialogTexts(t, tt, "9–16 / 18", "job-09")
+	clickTaskDialogControl(t, tt, "CPU %")
+	requireTaskDialogTexts(t, tt, "1–8 / 18", "job-01")
+	if tt.HasText("job-18") {
+		t.Fatal("missing CPU sorted as zero")
+	}
+	clickTaskDialogControl(t, tt, "筛选进程")
+	tt.Type("JOB-18")
+	tt.Frame()
+	requireTaskDialogTexts(t, tt, "job-18")
+	if tt.HasText("下一页") || tt.HasText("job-01") {
+		t.Fatal("filter applied to the current page only")
+	}
+}
+
+func TestServerTableSortEndpointAndLogin(t *testing.T) {
+	tab := richTelemetrySession()
+	d := tab.Metrics.Detail
+	d.ListeningPorts = []core.ListeningPortInfo{
+		{Proto: "TCP", LocalAddr: "127.0.0.1", Port: 9090, Process: "proxy", PID: 121},
+		{Proto: "UDP", LocalAddr: "127.0.0.1", Port: 53, Process: "dns", PID: 9},
+	}
+	d.LoggedInUsers = []core.LoggedInUser{
+		{User: "alex", TTY: "tty1", LoginAt: "2026-01-05 12:20"},
+		{User: "xena", TTY: "tty2", LoginAt: "2026-02-05 12:10"},
+	}
+	c := &Controller{}
+	v := &serverInfoView{}
+	tt := newTaskDialogTester(760, 1800, func(u *ui.Context, p theme.Palette) {
+		ui.Column(u).Fill().Children(func() {
+			c.renderServerNetwork(u, p, tab, v)
+			c.renderServerProcesses(u, p, tab, v)
+		})
+	})
+	order := func(title, a, b string) {
+		t.Helper()
+		clickTaskDialogControl(t, tt, title)
+		r1, ok1 := tt.Find(a)
+		r2, ok2 := tt.Find(b)
+		if !ok1 || !ok2 || r1.Y >= r2.Y || r1.X != r2.X {
+			t.Fatalf("%s: bad order or alignment: %+v %+v", title, r1, r2)
+		}
+	}
+	order("按地址:端口排序", "127.0.0.1:53", "127.0.0.1:9090")
+	order("按进程排序", "dns", "proxy")
+	order("按登录时间排序", "xena", "alex")
+	order("按登录时间排序", "alex", "xena")
 }

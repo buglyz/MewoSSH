@@ -2266,7 +2266,7 @@ func (c *Controller) CloseTabForce(tabIdx int) {
 		}
 	}
 	c.closeSessionResources(s)
-	c.Sessions = append(c.Sessions[:tabIdx-1], c.Sessions[tabIdx:]...)
+	c.Sessions = slices.Delete(c.Sessions, tabIdx-1, tabIdx)
 	if c.ActiveTabIdx > tabIdx {
 		c.ActiveTabIdx--
 	} else if c.ActiveTabIdx > len(c.Sessions) {

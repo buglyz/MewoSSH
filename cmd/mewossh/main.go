@@ -26,7 +26,6 @@ import (
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
 	updateui "github.com/egoist/mygo/plugins/updater/native"
-	"github.com/egoist/mygo/ui"
 )
 
 const (
@@ -492,7 +491,7 @@ func main() {
 			Transparent:     true,
 			Vibrancy:        ctrl.ResolvedVibrancy(),
 			BackgroundColor: ctrl.BackgroundColor(),
-			Content:         ui.View(ctrl.View),
+			Content:         desktopContent(ctrl),
 		})
 		_ = win.SetIcon(assets.AppIconPNG())
 		ctrl.Win = win

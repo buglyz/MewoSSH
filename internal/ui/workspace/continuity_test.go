@@ -11,6 +11,24 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestCloseLastTabReleasesSessionSlot(t *testing.T) {
+	f := newIndependentSSHFixture(t)
+	c := f.controller
+	c.ConnectSSH(f.conn)
+	tab := c.ActiveSession()
+	f.await(t, func() bool { return tab.SFTPSvc != nil })
+	slots := c.Sessions
+	c.CloseTabForce(1)
+	if len(c.Sessions) != 0 || slots[0] != nil {
+		t.Fatal("the backing array still holds the closed terminal and its glyph cache")
+	}
+	select {
+	case <-tab.Term.Done():
+	case <-time.After(4 * time.Second):
+		t.Fatal("closing the last tab left its terminal running")
+	}
+}
+
 func TestTransportDropRestoresSplit(t *testing.T) {
 	f := newIndependentSSHFixture(t)
 	c := f.controller

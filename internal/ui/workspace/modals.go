@@ -24,15 +24,17 @@ import (
 
 func (c *Controller) renderAllModals(u *ui.Context, p theme.Palette) {
 	settingsMounted := c.SettingsOpen
-	settingsTarget := float32(0)
+	// The backdrop owns the exit fade. Reset the root spring as soon as the
+	// panel unmounts so closing it doesn't keep rebuilding the workspace.
+	const settingsMotion = "settings-modal-open"
+	var settingsOpenProg float32
 	if settingsMounted && !c.backdropPreviewActive() {
-		settingsTarget = 1
+		spring := theme.AnimSettingsSpring.Spring
+		spring.Duration = 270 * time.Millisecond
+		settingsOpenProg = u.Root().Spring(settingsMotion, 1, spring)
+	} else {
+		u.Root().Jump(settingsMotion, 0)
 	}
-	// DialogBase mounts the panel and its parent together. Keep the spring
-	// on the window root so it has a previous frame even before Settings opens.
-	settingsSpring := theme.AnimSettingsSpring.Spring
-	settingsSpring.Duration = 270 * time.Millisecond
-	settingsOpenProg := u.Root().Spring("settings-modal-open", settingsTarget, settingsSpring)
 	if settingsMounted {
 		c.renderSettingsModal(u, p, settingsOpenProg)
 		if c.shortcutEdit.open {
