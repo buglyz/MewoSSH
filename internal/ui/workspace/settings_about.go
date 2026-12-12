@@ -36,7 +36,7 @@ func (c *Controller) checkForUpdates(check func(context.Context) (*mygo.Update, 
 	if c.settingsUpdate.phase == updateChecking {
 		return
 	}
-	c.settingsUpdate = updateCheckResult{phase: updateChecking, message: "正在检查更新…"}
+	c.settingsUpdate = updateCheckResult{phase: updateChecking, message: trUI("正在检查更新…")}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -44,15 +44,15 @@ func (c *Controller) checkForUpdates(check func(context.Context) (*mygo.Update, 
 		var result updateCheckResult
 		switch {
 		case errors.Is(err, mygo.ErrUpdatesDisabled):
-			result = updateCheckResult{phase: updateUnavailable, message: "此版本未启用在线更新"}
+			result = updateCheckResult{phase: updateUnavailable, message: trUI("此版本未启用在线更新")}
 		case errors.Is(err, context.DeadlineExceeded):
-			result = updateCheckResult{phase: updateFailed, message: "连接更新服务超时，请重试"}
+			result = updateCheckResult{phase: updateFailed, message: trUI("连接更新服务超时，请重试")}
 		case err != nil:
-			result = updateCheckResult{phase: updateFailed, message: "检查失败，请稍后重试"}
+			result = updateCheckResult{phase: updateFailed, message: trUI("检查失败，请稍后重试")}
 		case update != nil:
-			result = updateCheckResult{phase: updateAvailable, message: "发现新版本 " + update.Version}
+			result = updateCheckResult{phase: updateAvailable, message: trUI("发现新版本 ") + update.Version}
 		default:
-			result = updateCheckResult{phase: updateCurrent, message: "已是最新版本"}
+			result = updateCheckResult{phase: updateCurrent, message: trUI("已是最新版本")}
 		}
 		select {
 		case <-c.closed:
@@ -71,12 +71,20 @@ func (c *Controller) renderSettingsAbout(u *ui.Context, sp settingsPalette, matc
 		c.renderSettingsUpdate(u, sp)
 	}
 	if matches.has(2) {
-		renderSettingsSection(u, sp, "02", "快捷键", nil, func() {
+		renderSettingsSection(u, sp, theme.IconCommand, trUI("快捷键"), func() {
+			if settingsButton(u, sp, "custom-keys", trUI("自定义快捷键"), settingsGhost, theme.IconEdit, false, false).Clicked() {
+				c.shortcutEdit = shortcutEditor{open: true}
+			}
+		}, func() {
 			for i, shortcut := range settingsShortcuts {
 				row := ui.Row(u.Key(i)).FillWidth().Padding(14, 16).Gap(16).AlignItems(ui.Center)
 				settingsRowRule(row, sp, i == 0).Children(func() {
-					ui.Text(u, shortcut.label).Grow(1).MinWidth(0).FontSize(13).FontWeight(500).TextColor(sp.TextPrimary)
-					renderSettingsKbd(u, sp, shortcut.keys, 11.5).TextColor(sp.TextSecondary)
+					ui.Text(u, trUI(shortcut.label)).Grow(1).MinWidth(0).FontSize(13).FontWeight(500).TextColor(sp.TextPrimary)
+					key := c.shortcut(shortcut.keys)
+					if shortcut.keys == "Ctrl+Shift+D / E" && (c.shortcut("Ctrl+Shift+D") != "Ctrl+Shift+D" || c.shortcut("Ctrl+Shift+E") != "Ctrl+Shift+E") {
+						key = c.shortcut("Ctrl+Shift+D") + " / " + c.shortcut("Ctrl+Shift+E")
+					}
+					renderSettingsKbd(u, sp, key, 11.5).TextColor(sp.TextSecondary)
 				})
 			}
 		})
@@ -98,7 +106,7 @@ func renderSettingsAboutHero(u *ui.Context, sp settingsPalette) {
 							Font(theme.ContextMono(u)).Shrink(0)
 					}
 				})
-				ui.Text(u, "SSH 与 SFTP 远程工作台").FontSize(12.5).TextColor(sp.TextSecondary)
+				ui.Text(u, trUI("SSH 与 SFTP 远程工作台")).FontSize(12.5).TextColor(sp.TextSecondary)
 			})
 		})
 		compact := compactWorkspace(u)
@@ -110,9 +118,9 @@ func renderSettingsAboutHero(u *ui.Context, sp settingsPalette) {
 		}
 		specs.FillWidth().BorderWidth(1, 0, 0, 0).BorderColor(sp.BorderSubtle).Children(func() {
 			for i, spec := range [][2]string{
-				{"终端引擎", "libghostty-vt"},
-				{"运行时架构", "Pure Go · CGO=0"},
-				{"设计语言", "Flat Obsidian"},
+				{trUI("终端引擎"), "libghostty-vt"},
+				{trUI("运行时架构"), "Pure Go · CGO=0"},
+				{trUI("设计语言"), "Flat Obsidian"},
 			} {
 				cell := ui.Column(u.Key(i)).Padding(14, 18).Gap(3).MinWidth(0)
 				if compact {
@@ -135,6 +143,7 @@ func renderSettingsAboutHero(u *ui.Context, sp settingsPalette) {
 
 var settingsShortcuts = [...]struct{ label, keys string }{
 	{"全局搜索", "Ctrl+K"},
+	{"搜索远端文件", "Ctrl+Shift+F"},
 	{"新建主机", "Ctrl+N"},
 	{"本机终端", "Ctrl+T"},
 	{"命令片段与收藏", "Ctrl+J"},
@@ -145,7 +154,7 @@ var settingsShortcuts = [...]struct{ label, keys string }{
 }
 
 func (c *Controller) renderSettingsUpdate(u *ui.Context, sp settingsPalette) {
-	renderSettingsSection(u, sp, "01", "软件更新", nil, func() {
+	renderSettingsSection(u, sp, theme.IconDownload, trUI("软件更新"), nil, func() {
 		update := c.settingsUpdate
 		var status func()
 		if update.message != "" {
@@ -158,12 +167,12 @@ func (c *Controller) renderSettingsUpdate(u *ui.Context, sp settingsPalette) {
 			}
 			status = func() { renderSettingsPill(u, sp, update.message, ink) }
 		}
-		renderSettingsRow(u, sp, "版本状态", "", status, true, func() {
+		renderSettingsRow(u, sp, trUI("版本状态"), "", status, true, func() {
 			if update.phase == updateAvailable {
-				if settingsButton(u, sp, "pref-open-upd", "查看更新", settingsPrimary, nil, false, false).Clicked() {
+				if settingsButton(u, sp, "pref-open-upd", trUI("查看更新"), settingsPrimary, nil, false, false).Clicked() {
 					updater.CheckForUpdates()
 				}
-			} else if settingsButton(u, sp, "pref-chk-upd", "检查更新", settingsNeutral, nil, update.phase == updateChecking, false).Clicked() {
+			} else if settingsButton(u, sp, "pref-chk-upd", trUI("检查更新"), settingsNeutral, nil, update.phase == updateChecking, false).Clicked() {
 				c.checkForUpdates(mygo.Updater.Check)
 			}
 		})

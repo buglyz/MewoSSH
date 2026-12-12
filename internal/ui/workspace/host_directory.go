@@ -38,7 +38,10 @@ type hostFilterEntry struct {
 	searchable string
 }
 
+const hostVirtualThreshold = 12
+
 type hostDirectoryCache struct {
+	list    ui.ListState
 	filter  hostDirectoryFilter
 	entries []hostFilterEntry
 	indexes []int
@@ -54,6 +57,9 @@ func (c *Controller) visibleHostIndexes() []int {
 	})
 	if sameCatalog && filter == cache.filter {
 		return cache.indexes
+	}
+	if filter != cache.filter || !sameCatalog && len(c.Connections) <= hostVirtualThreshold {
+		cache.list = ui.ListState{}
 	}
 	if !sameCatalog {
 		cache.entries = make([]hostFilterEntry, len(c.Connections))
@@ -101,22 +107,28 @@ func (c *Controller) renderHostDirectoryList(u *ui.Context, p theme.Palette, bac
 		ui.Row(u).FillWidth().Padding(24).Radius(9).Background(p.SubSheet).Border(1, p.BorderSubtle).Gap(8).
 			Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 			ui.Icon(u, theme.IconSearch).FontSize(14).TextColor(p.TextMuted)
-			ui.Text(u, "没有匹配的主机").FontSize(12.5).TextColor(p.TextSecondary)
+			ui.Text(u, trUI("没有匹配的主机")).FontSize(12.5).TextColor(p.TextSecondary)
 		})
 		return
 	}
 	focusIndex := -1
 	if !blocked {
 		up, down := u.Shortcut(0, ui.KeyUp), u.Shortcut(0, ui.KeyDown)
-		if up || down {
+		home, end := u.Shortcut(0, ui.KeyHome), u.Shortcut(0, ui.KeyEnd)
+		if up || down || home || end {
 			at := slices.Index(indexes, c.SelectedConn)
 			switch {
-			case up && at < 0:
+			case home:
+				at = 0
+			case end, up && at < 0:
 				at = len(indexes) - 1
 			case up:
 				at = max(0, at-1)
 			default:
 				at = min(len(indexes)-1, at+1)
+			}
+			if len(indexes) > hostVirtualThreshold {
+				c.hostDirectory.list.ScrollIntoView(at)
 			}
 			focusIndex = indexes[at]
 			c.SelectedConn = focusIndex
@@ -131,9 +143,12 @@ func (c *Controller) renderHostDirectoryList(u *ui.Context, p theme.Palette, bac
 	}
 	// Calculate the display count once, regardless of how many filtered rows we render.
 	online := map[string]int{}
+	dialingIDs := map[string]bool{}
 	for _, session := range c.Sessions {
 		if !session.IsLocal && session.State == SessionConnected {
 			online[session.ConnCfg.ID]++
+		} else if !session.IsLocal && session.State == SessionConnecting && session.ConnCfg.ID != "" {
+			dialingIDs[session.ConnCfg.ID] = true
 		}
 	}
 	list := ui.Column(u.Key("host-directory-list")).FillWidth()
@@ -143,14 +158,25 @@ func (c *Controller) renderHostDirectoryList(u *ui.Context, p theme.Palette, bac
 	} else {
 		list.Radius(theme.RadiusGroup).Clip().Background(surface).Border(1, p.BorderIsland).Transition(theme.TransSurface())
 	}
+	virtual := len(indexes) > hostVirtualThreshold
+	if virtual {
+		// The outer short-window scroll view has unbounded content height.
+		// Give the inner list a viewport even when the toolbar must scroll.
+		if _, h := u.Size(); h < 540 {
+			list.Height(max(172, h-238)).Shrink(0)
+		} else {
+			list.Grow(1).MinHeight(172)
+		}
+	}
 	list.Children(func() {
 		if len(columns) != 0 {
 			renderHostDirectoryHeader(u, p, columns)
 		}
-		for position, idx := range indexes {
+		row := func(position int) {
+			idx := indexes[position]
 			cn := c.Connections[idx]
 			selected, count := c.SelectedConn == idx, online[cn.ID]
-			dialing := c.IsConnectionDialing(cn.ID)
+			dialing := dialingIDs[cn.ID]
 			if len(columns) == 0 {
 				cardBg := p.SubSheet
 				if backdrop.active() {
@@ -161,6 +187,22 @@ func (c *Controller) renderHostDirectoryList(u *ui.Context, p theme.Palette, bac
 				c.renderHostDirectoryRow(u, p, surface, columns, cn, idx, position, selected, idx == focusIndex, count, dialing)
 			}
 		}
+		if !virtual {
+			for i := range indexes {
+				row(i)
+			}
+			return
+		}
+		state := &c.hostDirectory.list
+		connections := c.Connections
+		state.Key = func(i int) any { return connections[indexes[i]].ID }
+		ui.List(u.Key("hosts-virtual"), state, len(indexes), func(i int) {
+			if len(columns) == 0 {
+				ui.Column(u).FillWidth().PaddingBottom(6).Children(func() { row(i) })
+			} else {
+				row(i)
+			}
+		}).Grow(1).FillWidth()
 	})
 }
 
@@ -169,16 +211,16 @@ func renderHostDirectoryHeader(u *ui.Context, p theme.Palette, columns []ui.Trac
 		Background(p.SubSheet).Children(func() {
 		ui.Grid(u).Grow(1).MinWidth(0).ColumnTracks(columns...).Gap(12).AlignItems(ui.Center).Children(func() {
 			heading := func(label string) { ui.Text(u, label).FontSize(11).FontWeight(600).TextColor(p.TextSecondary) }
-			ui.Row(u).PaddingLeft(workspaceHostGlyph + 8).Children(func() { heading("名称") })
-			heading("地址")
-			heading("链路")
+			ui.Row(u).PaddingLeft(workspaceHostGlyph + 8).Children(func() { heading(trUI("名称")) })
+			heading(trUI("地址"))
+			heading(trUI("链路"))
 			if len(columns) == 6 {
-				heading("分组")
-				heading("认证")
+				heading(trUI("分组"))
+				heading(trUI("认证"))
 			}
-			heading("状态")
+			heading(trUI("状态"))
 		})
-		ui.Text(u, "新连接").Width(hostNewConnectionWidth).Shrink(0).TextAlign(ui.Center).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
+		ui.Text(u, trUI("新连接")).Width(hostNewConnectionWidth).Shrink(0).TextAlign(ui.Center).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
 	})
 }
 
@@ -189,7 +231,7 @@ func (c *Controller) renderHostDirectoryRow(u *ui.Context, p theme.Palette, surf
 		Background(surface).Transition(theme.TransListItem(position))
 	row.Children(func() {
 		connect := ui.ButtonBase(u.Key("conn-row-" + cn.ID)).Grow(1).MinWidth(0).MinHeight(48).
-			Label("连接主机 " + name).AccessSelected(selected).Background(ui.Transparent).FocusRingColor(p.Accent).
+			Label(trUI("连接主机 ") + name).AccessSelected(selected).Background(ui.Transparent).FocusRingColor(p.Accent).
 			Grid().ColumnTracks(columns...).Gap(12).AlignItems(ui.Center)
 		switch {
 		case connect.Pressed() || row.Pressed():
@@ -218,7 +260,7 @@ func (c *Controller) renderHostDirectoryRow(u *ui.Context, p theme.Palette, surf
 				SingleLine().Ellipsis("…").Tooltip(endpoint)
 			c.renderHostRoute(u, p, cn, online > 0)
 			if len(columns) == 6 {
-				group := cn.GroupName
+				group := displayGroup(cn.GroupName)
 				if len(cn.Tags) != 0 {
 					group += " · #" + cn.Tags[0]
 				}
@@ -226,9 +268,9 @@ func (c *Controller) renderHostDirectoryRow(u *ui.Context, p theme.Palette, surf
 				auth := string(cn.AuthType)
 				switch cn.AuthType {
 				case core.AuthPassword:
-					auth = "密码"
+					auth = trUI("密码")
 				case core.AuthKey:
-					auth = "密钥"
+					auth = trUI("密钥")
 				case core.AuthAgent:
 					auth = "SSH Agent"
 				}
@@ -267,7 +309,7 @@ func (c *Controller) handleHostRowInput(u *ui.Context, row ui.Element, cn core.C
 
 func (c *Controller) renderHostNewConnectionButton(u *ui.Context, p theme.Palette, cn core.Connection, idx int, name string, width, height float32) {
 	newTab := applyPressMicro(ui.ButtonBase(u.Key("conn-new-tab-"+cn.ID)).Size(width, height).Shrink(0).Center().
-		Radius(6).Label("新建同主机连接 " + name).Tooltip("在当前窗口新建同主机连接").FocusRingColor(p.Accent))
+		Radius(6).Label(trUI("新建同主机连接 ") + name).Tooltip(trUI("在当前窗口新建同主机连接")).FocusRingColor(p.Accent))
 	ink := p.TextSecondary
 	if newTab.Pressed() || newTab.Hovered() || newTab.FocusVisible() {
 		ink = p.Accent
@@ -283,14 +325,14 @@ func (c *Controller) renderHostNewConnectionButton(u *ui.Context, p theme.Palett
 }
 
 func renderHostState(u *ui.Context, p theme.Palette, online int, dialing bool) {
-	label, ink, bg := "待连接", p.TextSecondary, p.SubSheet
+	label, ink, bg := trUI("待连接"), p.TextSecondary, p.SubSheet
 	if online > 0 {
-		label, ink, bg = "已连接", p.Live, p.LiveSoft
+		label, ink, bg = trUI("已连接"), p.Live, p.LiveSoft
 		if online > 1 {
-			label = fmt.Sprintf("已连接 · %d", online)
+			label = fmt.Sprintf(trUI("已连接 · %d"), online)
 		}
 	} else if dialing {
-		label, ink, bg = "连接中", p.Accent, p.AccentSoft
+		label, ink, bg = trUI("连接中"), p.Accent, p.AccentSoft
 	}
 	ui.Row(u).MinHeight(23).Shrink(0).Padding(0, 6).Gap(4).Radius(5).Background(bg).AlignItems(ui.Center).Children(func() {
 		if dialing && online == 0 {

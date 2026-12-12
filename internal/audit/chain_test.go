@@ -206,3 +206,30 @@ func TestLargeAuditLine(t *testing.T) {
 		t.Fatalf("large line query: %d entries, %v", len(got), err)
 	}
 }
+
+func TestCachedAppendDetectsTamperingAndValidatesOtherWriters(t *testing.T) {
+	file := filepath.Join(t.TempDir(), FileName)
+	l := NewLogger(file)
+	appendEntry(t, l, Entry{Summary: "first"})
+	appendEntry(t, NewLogger(file), Entry{Summary: "other"})
+	if got := appendEntry(t, l, Entry{Summary: "third"}); got.Seq != 3 {
+		t.Fatal(got.Seq)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := bytes.Replace(data, []byte("first"), []byte("First"), 1)
+	if err = os.WriteFile(file, bad, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = l.Append(Entry{Summary: "rejected"}); err == nil {
+		t.Fatal("trusted altered prefix")
+	}
+	if err = os.WriteFile(file, append(data, []byte("{bad}\\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = l.Append(Entry{}); err == nil || !strings.Contains(err.Error(), "entry 4") {
+		t.Fatalf("invalid tail: %v", err)
+	}
+}

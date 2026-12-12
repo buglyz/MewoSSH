@@ -12,7 +12,7 @@ import (
 func renderVaultPasswordInput(u *ui.Context, p theme.Palette, key, label string, value *string) {
 	ui.Column(u).Gap(5).FillWidth().Children(func() {
 		ui.Text(u, label).FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
-		ui.TextInputBase(u.Key(key), value).Label(label).Password().Placeholder("输入主密码").
+		ui.TextInputBase(u.Key(key), value).Label(label).Password().Placeholder(trUI("输入主密码")).
 			PlaceholderColor(p.TextMuted).Height(36).FillWidth().Padding(0, 11).
 			Radius(8).Background(p.SubSheet).Border(1, p.BorderStrong)
 	})
@@ -50,7 +50,7 @@ func (c *Controller) runVaultAction(loading, success string, worker func() (vaul
 
 func (c *Controller) unlockVault() {
 	meta, pass := c.VaultCfg, c.VaultPassInput
-	c.runVaultAction("正在解锁保险箱…", "保险箱已解锁", func() (vault.Meta, error) {
+	c.runVaultAction(trUI("正在解锁保险箱…"), trUI("保险箱已解锁"), func() (vault.Meta, error) {
 		if meta.Mode == vault.ModeDeviceSilent {
 			return vault.Meta{}, c.Vault.UnlockWithDevice(meta, c.DataDir)
 		}
@@ -60,7 +60,7 @@ func (c *Controller) unlockVault() {
 
 func (c *Controller) switchVaultMode(mode vault.Mode) {
 	pass, idleSec := c.VaultNewPassInput, c.VaultCfg.LockTimeoutSec
-	c.runVaultAction("正在更新保险箱保护…", "已更新保险箱保护", func() (vault.Meta, error) {
+	c.runVaultAction(trUI("正在更新保险箱保护…"), trUI("已更新保险箱保护"), func() (vault.Meta, error) {
 		persist := func(meta vault.Meta) error { return c.Store.SaveVaultMeta(context.Background(), meta) }
 		if mode == vault.ModeMasterPassword {
 			return c.Vault.SwitchToMasterPassword(pass, c.DataDir, idleSec, persist)
@@ -75,7 +75,7 @@ func (c *Controller) saveVaultIdleTimeout(seconds int) {
 		return
 	}
 	meta.LockTimeoutSec = seconds
-	c.runVaultAction("正在保存闲置锁定…", "已保存闲置锁定", func() (vault.Meta, error) {
+	c.runVaultAction(trUI("正在保存闲置锁定…"), trUI("已保存闲置锁定"), func() (vault.Meta, error) {
 		err := c.Store.SaveVaultMeta(context.Background(), meta)
 		if err != nil {
 			return vault.Meta{}, err

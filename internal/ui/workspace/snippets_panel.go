@@ -53,6 +53,7 @@ type SnippetTargetSession struct {
 // FormError and leaving the editor when persistence succeeds.
 // OnExecute receives the reviewed command after the run view returns to the library.
 type SnippetPanelCallbacks struct {
+	ToggleShortcut   string
 	Palette          theme.Palette
 	Snippets         []core.Snippet
 	Targets          []SnippetTargetSession
@@ -188,7 +189,11 @@ func RenderSnippetsModal(u *ui.Context, st *SnippetDrawerState, cb SnippetPanelC
 			return
 		}
 		// The window shortcut behind the dialog is suspended while it is open.
-		u.OnWindowShortcut(ui.Ctrl, ui.KeyJ, func() {
+		binding, ok := chords[cb.ToggleShortcut]
+		if !ok {
+			binding = chords["Ctrl+J"]
+		}
+		u.OnWindowShortcut(binding.mods, binding.key, func() {
 			if !st.Busy && !u.ShortcutRepeated() {
 				dismiss()
 			}
@@ -203,7 +208,7 @@ func RenderSnippetsModal(u *ui.Context, st *SnippetDrawerState, cb SnippetPanelC
 				renderSnippetLibrary(u, st, cb)
 			}
 		})
-	}, "命令片段")
+	}, trUI("命令片段"))
 	if !st.Open {
 		dismiss()
 	}
@@ -214,14 +219,14 @@ func renderSnippetLibrary(u *ui.Context, st *SnippetDrawerState, cb SnippetPanel
 	headerHeight := controlSize(u, 36) + 16
 	ui.Row(u).Height(headerHeight).Padding(0, 16).Gap(8).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
-		ui.Text(u, "命令片段").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
+		ui.Text(u, trUI("命令片段")).FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
 		if !compact {
 			ui.Row(u).Width(260).Children(func() { renderSnippetSearch(u, p, &st.Query) })
 		}
-		if taskAction(u, p, "snippets-new", "+ 新建片段", true, false, false, st.Busy || cb.OnSave == nil).Clicked() {
+		if taskAction(u, p, "snippets-new", trUI("+ 新建片段"), true, false, false, st.Busy || cb.OnSave == nil).Clicked() {
 			st.OpenNewEditor()
 		}
-		if closeButton(u, p, "snippets-close", "关闭命令片段", 28).Disabled(st.Busy).Clicked() {
+		if closeButton(u, p, "snippets-close", trUI("关闭命令片段"), 28).Disabled(st.Busy).Clicked() {
 			st.Open = false
 		}
 	})
@@ -240,7 +245,7 @@ func renderSnippetLibrary(u *ui.Context, st *SnippetDrawerState, cb SnippetPanel
 			if st.Busy {
 				ui.Row(u).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Spinner(u.Key("snippets-library-busy")).FontSize(12).TextColor(p.Live)
-					ui.Text(u, "正在更新片段…").FontSize(12).TextColor(p.TextSecondary)
+					ui.Text(u, trUI("正在更新片段…")).FontSize(12).TextColor(p.TextSecondary)
 				})
 			}
 			if st.FormError != "" {
@@ -248,11 +253,11 @@ func renderSnippetLibrary(u *ui.Context, st *SnippetDrawerState, cb SnippetPanel
 			}
 			snippets := st.FilterSnippets(cb.Snippets)
 			if len(snippets) == 0 {
-				empty := "没有匹配的片段"
+				empty := trUI("没有匹配的片段")
 				if st.OnlyFavorites && strings.TrimSpace(st.Query) == "" {
-					empty = "还没有收藏的命令"
+					empty = trUI("还没有收藏的命令")
 				} else if len(cb.Snippets) == 0 {
-					empty = "还没有命令片段"
+					empty = trUI("还没有命令片段")
 				}
 				ui.Text(u, empty).Padding(14, 0).FontSize(12).TextColor(p.TextSecondary)
 				return
@@ -277,8 +282,8 @@ func renderSnippetSearch(u *ui.Context, p theme.Palette, query *string) {
 	ui.Row(u).Height(controlSize(u, 34)).Padding(0, 10).Gap(7).AlignItems(ui.Center).FillWidth().
 		Radius(8).Background(p.SubSheet).Border(1, p.BorderStrong).Children(func() {
 		ui.Icon(u, theme.IconSearch).FontSize(13).TextColor(p.TextMuted)
-		ui.TextInputBase(u.Key("snippets-search"), query).Label("搜索片段").
-			Placeholder("搜索片段").PlaceholderColor(p.TextMuted).Grow(1).MinWidth(0)
+		ui.TextInputBase(u.Key("snippets-search"), query).Label(trUI("搜索片段")).
+			Placeholder(trUI("搜索片段")).PlaceholderColor(p.TextMuted).Grow(1).MinWidth(0)
 	})
 }
 
@@ -296,10 +301,10 @@ func renderSnippetCategories(u *ui.Context, st *SnippetDrawerState, cb SnippetPa
 	slices.Sort(categories)
 	ui.ScrollHorizontal(u.Key("snippets-categories")).Height(height).FillWidth().Children(func() {
 		ui.Row(u).Padding(5, 16, 0, 16).Gap(5).Children(func() {
-			if renderSnippetCategory(u, p, "category:", "全部", !st.OnlyFavorites && st.ActiveCategory == "") {
+			if renderSnippetCategory(u, p, "category:", trUI("全部"), !st.OnlyFavorites && st.ActiveCategory == "") {
 				st.ActiveCategory, st.OnlyFavorites = "", false
 			}
-			if renderSnippetCategory(u, p, "category-favorites", "★ 收藏", st.OnlyFavorites) {
+			if renderSnippetCategory(u, p, "category-favorites", trUI("★ 收藏"), st.OnlyFavorites) {
 				st.ActiveCategory, st.OnlyFavorites = "", true
 			}
 			for _, category := range categories {
@@ -335,17 +340,17 @@ func renderSnippetRow(u *ui.Context, st *SnippetDrawerState, cb SnippetPanelCall
 		ui.Row(u).FillWidth().Gap(4).Wrap().Children(func() {
 			category := strings.TrimSpace(sn.Category)
 			if category == "" {
-				category = "未分类"
+				category = trUI("未分类")
 			}
 			renderTaskBadge(u, category, p.Dock, p.TextSecondary)
 			if sn.RequireConfirm {
-				renderTaskBadge(u, "需确认", p.VermilionSoft, p.Vermilion)
+				renderTaskBadge(u, trUI("需确认"), p.VermilionSoft, p.Vermilion)
 			}
 			if sn.AutoEnter {
-				renderTaskBadge(u, "自动回车", p.LiveSoft, p.Live)
+				renderTaskBadge(u, trUI("自动回车"), p.LiveSoft, p.Live)
 			}
 			if n := len(core.ExtractSnippetVars(sn.Template)); n > 0 {
-				renderTaskBadge(u, fmt.Sprintf("%d 个参数", n), p.AccentSoft, p.Accent)
+				renderTaskBadge(u, fmt.Sprintf(trUI("%d 个参数"), n), p.AccentSoft, p.Accent)
 			}
 		})
 		ui.Text(u, sn.Template).Font(theme.ContextMono(u)).FontSize(12).TextColor(p.TextSecondary).
@@ -354,13 +359,13 @@ func renderSnippetRow(u *ui.Context, st *SnippetDrawerState, cb SnippetPanelCall
 	actions := func() {
 		ui.Row(u).Gap(5).Shrink(0).Children(func() {
 			renderSnippetFavoriteButton(u, p, sn, st.Busy, cb.OnToggleFavorite)
-			if taskAction(u, p, "run", "运行", true, false, false, st.Busy || cb.OnExecute == nil).Clicked() {
+			if taskAction(u, p, "run", trUI("运行"), true, false, false, st.Busy || cb.OnExecute == nil).Clicked() {
 				st.PrepareRun(sn, cb.Targets)
 			}
-			if taskAction(u, p, "edit", "编辑", false, false, false, st.Busy || cb.OnSave == nil).Clicked() {
+			if taskAction(u, p, "edit", trUI("编辑"), false, false, false, st.Busy || cb.OnSave == nil).Clicked() {
 				st.OpenEditEditor(sn)
 			}
-			if taskAction(u, p, "delete", "删除", false, true, false, st.Busy || cb.OnDelete == nil || sn.ID == "").Clicked() {
+			if taskAction(u, p, "delete", trUI("删除"), false, true, false, st.Busy || cb.OnDelete == nil || sn.ID == "").Clicked() {
 				cb.OnDelete(sn.ID)
 			}
 		})
@@ -377,9 +382,9 @@ func renderSnippetRow(u *ui.Context, st *SnippetDrawerState, cb SnippetPanelCall
 }
 
 func renderSnippetFavoriteButton(u *ui.Context, p theme.Palette, sn core.Snippet, busy bool, toggle func(string, bool)) {
-	label, star, ink := "收藏命令", "☆", p.TextSecondary
+	label, star, ink := trUI("收藏命令"), "☆", p.TextSecondary
 	if sn.Favorite {
-		label, star, ink = "取消收藏", "★", p.Accent
+		label, star, ink = trUI("取消收藏"), "★", p.Accent
 	}
 	size := controlSize(u, 30)
 	button := applyPressMicro(ui.ButtonBase(u.Key("snippet-fav-"+sn.ID)).Label(label).Tooltip(label).Selected(sn.Favorite).
@@ -398,19 +403,19 @@ func renderSnippetFavoriteButton(u *ui.Context, p theme.Palette, sn core.Snippet
 
 func renderSnippetEditor(u *ui.Context, st *SnippetDrawerState, cb SnippetPanelCallbacks) {
 	p := cb.Palette
-	title := "新建片段"
+	title := trUI("新建片段")
 	if st.EditingID != "" {
-		title = "编辑片段"
+		title = trUI("编辑片段")
 	}
 	renderAssetDialogHeader(u, p, "snippet-editor-close", title, st.Busy, func() { st.Open = false })
 	renderDialogBody(u, "snippet-editor-body", 48+taskFooterHeight(u), func() {
 		ui.Column(u.Key("snippet-form:"+st.EditingID)).Padding(14, 16).Gap(12).FillWidth().Disabled(st.Busy).
 			Children(func() {
-				renderFormInputRow(u, p, "snippet-category", "分类", "", &st.FormCategory, false)
-				renderFormInputRow(u, p, "snippet-title", "标题", "", &st.FormTitle, false)
+				renderFormInputRow(u, p, "snippet-category", trUI("分类"), "", &st.FormCategory, false)
+				renderFormInputRow(u, p, "snippet-title", trUI("标题"), "", &st.FormTitle, false)
 				ui.Column(u).Gap(5).FillWidth().Children(func() {
-					ui.Text(u, "命令模板").FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
-					ui.TextAreaBase(u.Key("snippet-template"), &st.FormTemplate).Label("编辑命令模板").
+					ui.Text(u, trUI("命令模板")).FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
+					ui.TextAreaBase(u.Key("snippet-template"), &st.FormTemplate).Label(trUI("编辑命令模板")).
 						Placeholder("journalctl -n {{lines=100}}").PlaceholderColor(p.TextMuted).
 						Height(112).FillWidth().Padding(8, 10).Radius(8).Background(p.SubSheet).
 						Border(1, p.BorderStrong).Font(theme.ContextMono(u)).FontSize(12)
@@ -422,13 +427,13 @@ func renderSnippetEditor(u *ui.Context, st *SnippetDrawerState, cb SnippetPanelC
 						}
 					})
 				}
-				renderPrefSwitchCompact(u, p, "snippet-confirm", "执行前确认", st.FormRequireConfirm, func() {
+				renderPrefSwitchCompact(u, p, "snippet-confirm", trUI("执行前确认"), st.FormRequireConfirm, func() {
 					st.FormRequireConfirm = !st.FormRequireConfirm
 				})
-				renderPrefSwitchCompact(u, p, "snippet-auto-enter", "发送后自动回车", st.FormAutoEnter, func() {
+				renderPrefSwitchCompact(u, p, "snippet-auto-enter", trUI("发送后自动回车"), st.FormAutoEnter, func() {
 					st.FormAutoEnter = !st.FormAutoEnter
 				})
-				renderPrefSwitchCompact(u, p, "snippet-favorite", "收藏为常用命令", st.FormFavorite, func() {
+				renderPrefSwitchCompact(u, p, "snippet-favorite", trUI("收藏为常用命令"), st.FormFavorite, func() {
 					st.FormFavorite = !st.FormFavorite
 				})
 				if st.FormError != "" {
@@ -438,19 +443,19 @@ func renderSnippetEditor(u *ui.Context, st *SnippetDrawerState, cb SnippetPanelC
 	})
 	renderTaskFooter(u, p, func() {
 		ui.Box(u).Grow(1)
-		if taskAction(u, p, "snippet-edit-back", "取消", false, false, false, st.Busy).Clicked() {
+		if taskAction(u, p, "snippet-edit-back", trUI("取消"), false, false, false, st.Busy).Clicked() {
 			st.EditorOpen, st.FormError = false, ""
 		}
-		if taskAction(u, p, "snippet-save", "保存", true, false, st.Busy, cb.OnSave == nil).Clicked() {
+		if taskAction(u, p, "snippet-save", trUI("保存"), true, false, st.Busy, cb.OnSave == nil).Clicked() {
 			sn := st.editBase
 			sn.ID = st.EditingID
 			sn.Category, sn.Title = strings.TrimSpace(st.FormCategory), strings.TrimSpace(st.FormTitle)
 			sn.Template = st.FormTemplate
 			switch {
 			case sn.Title == "":
-				st.FormError = "请填写标题"
+				st.FormError = trUI("请填写标题")
 			case strings.TrimSpace(sn.Template) == "":
-				st.FormError = "请填写命令模板"
+				st.FormError = trUI("请填写命令模板")
 			default:
 				st.FormError = ""
 				sn.RequireConfirm, sn.AutoEnter, sn.Favorite = st.FormRequireConfirm, st.FormAutoEnter, st.FormFavorite
@@ -470,7 +475,7 @@ func renderSnippetRun(u *ui.Context, st *SnippetDrawerState, cb SnippetPanelCall
 			st.DangerAck = false
 		}
 	}
-	renderAssetDialogHeader(u, p, "snippet-run-close", "运行 · "+sn.Title, st.Busy, func() { st.Open = false })
+	renderAssetDialogHeader(u, p, "snippet-run-close", trUI("运行 · ")+sn.Title, st.Busy, func() { st.Open = false })
 	height := 48 + taskFooterHeight(u)
 	if st.NeedsDangerConfirmation() {
 		height += snippetDangerHeight + 8
@@ -481,7 +486,7 @@ func renderSnippetRun(u *ui.Context, st *SnippetDrawerState, cb SnippetPanelCall
 				renderSnippetParamField(u, p, st, v)
 			}
 			ui.Column(u).Gap(6).FillWidth().Children(func() {
-				ui.Text(u, "命令预览").FontSize(12).FontWeight(600).TextColor(p.TextPrimary)
+				ui.Text(u, trUI("命令预览")).FontSize(12).FontWeight(600).TextColor(p.TextPrimary)
 				ui.Text(u, st.RenderedCommand()).FillWidth().MinWidth(0).MinHeight(36).Padding(9, 10).
 					Radius(8).Border(1, p.BorderSubtle).Background(p.SubSheet).
 					Font(theme.ContextMono(u)).FontSize(12).TextColor(p.TextPrimary)
@@ -496,14 +501,14 @@ func renderSnippetRun(u *ui.Context, st *SnippetDrawerState, cb SnippetPanelCall
 	}
 	renderTaskFooter(u, p, func() {
 		ids, cmd := st.SelectedTargetIDs(cb.Targets), st.RenderedCommand()
-		ui.Text(u, fmt.Sprintf("已选 %d 个会话", len(ids))).FontSize(12).TextColor(p.TextSecondary).Grow(1)
-		if taskAction(u, p, "snippet-run-back", "取消", false, false, false, st.Busy).Clicked() {
+		ui.Text(u, fmt.Sprintf(trUI("已选 %d 个会话"), len(ids))).FontSize(12).TextColor(p.TextSecondary).Grow(1)
+		if taskAction(u, p, "snippet-run-back", trUI("取消"), false, false, false, st.Busy).Clicked() {
 			st.leaveRun()
 			return
 		}
-		action := "填入终端"
+		action := trUI("填入终端")
 		if sn.AutoEnter {
-			action = "执行"
+			action = trUI("执行")
 		}
 		blocked := len(ids) == 0 || strings.TrimSpace(cmd) == "" || confirm && !st.DangerAck || cb.OnExecute == nil
 		if taskAction(u, p, "snippet-execute", action, true, false, st.Busy, blocked).Clicked() && !blocked && !st.Busy {
@@ -520,7 +525,7 @@ func renderSnippetParamField(u *ui.Context, p theme.Palette, st *SnippetDrawerSt
 	}
 	ui.Column(u).Gap(5).FillWidth().Children(func() {
 		ui.Text(u, v.Name).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextSecondary)
-		ui.TextInputBase(u.Key("arg:"+v.Name), &value).Label("参数 "+v.Name).
+		ui.TextInputBase(u.Key("arg:"+v.Name), &value).Label(trUI("参数 ")+v.Name).
 			Placeholder(v.Default).PlaceholderColor(p.TextMuted).Height(controlSize(u, 36)).
 			FillWidth().Padding(0, 11).Radius(8).Background(p.SubSheet).Border(1, p.BorderStrong).
 			Font(theme.ContextMono(u)).FontSize(12).OnChange(func() {
@@ -539,19 +544,19 @@ func renderSnippetParamField(u *ui.Context, p theme.Palette, st *SnippetDrawerSt
 func renderSnippetTargets(u *ui.Context, st *SnippetDrawerState, cb SnippetPanelCallbacks) {
 	p := cb.Palette
 	ui.Column(u).Gap(6).FillWidth().Children(func() {
-		ui.Text(u, "目标会话").FontSize(12).FontWeight(600).TextColor(p.TextPrimary)
+		ui.Text(u, trUI("目标会话")).FontSize(12).FontWeight(600).TextColor(p.TextPrimary)
 		if len(cb.Targets) == 0 {
-			ui.Text(u, "暂无可选会话").FontSize(12).TextColor(p.TextSecondary)
+			ui.Text(u, trUI("暂无可选会话")).FontSize(12).TextColor(p.TextSecondary)
 			return
 		}
 		ui.Row(u).Gap(6).Wrap().Children(func() {
-			if taskAction(u, p, "snippet-target-active", "仅当前会话", false, false, false,
+			if taskAction(u, p, "snippet-target-active", trUI("仅当前会话"), false, false, false,
 				!slices.ContainsFunc(cb.Targets, func(target SnippetTargetSession) bool {
 					return target.Connected && target.IsActive && target.ID != ""
 				})).Clicked() {
 				st.selectRunTargets(cb.Targets, false)
 			}
-			if taskAction(u, p, "snippet-target-all", "全部已连会话", false, false, false,
+			if taskAction(u, p, "snippet-target-all", trUI("全部已连会话"), false, false, false,
 				!slices.ContainsFunc(cb.Targets, func(target SnippetTargetSession) bool {
 					return target.Connected && target.ID != ""
 				})).Clicked() {
@@ -585,9 +590,9 @@ func renderSnippetTargets(u *ui.Context, st *SnippetDrawerState, cb SnippetPanel
 					}
 				})
 				if target.Connected {
-					renderTaskBadge(u, "已连接", p.LiveSoft, p.Live)
+					renderTaskBadge(u, trUI("已连接"), p.LiveSoft, p.Live)
 				} else {
-					renderTaskBadge(u, "未连接", p.Dock, p.TextMuted)
+					renderTaskBadge(u, trUI("未连接"), p.Dock, p.TextMuted)
 				}
 			})
 			if row.Clicked() && target.Connected && target.ID != "" && !st.Busy {
@@ -608,7 +613,7 @@ func renderSnippetTargets(u *ui.Context, st *SnippetDrawerState, cb SnippetPanel
 const snippetDangerHeight float32 = 48
 
 func renderSnippetDangerAck(u *ui.Context, p theme.Palette, st *SnippetDrawerState, dangerous bool) {
-	const label = "我已核对命令和目标会话"
+	label := trUI("我已核对命令和目标会话")
 	ui.Column(u).Padding(0, 16, 8, 16).FillWidth().Children(func() {
 		ack := applyPressMicro(ui.ButtonBase(u.Key("snippet-danger-ack")).Role(ui.RoleCheckBox).
 			Checked(st.DangerAck).Label(label).Disabled(st.Busy).Height(snippetDangerHeight).
@@ -617,9 +622,9 @@ func renderSnippetDangerAck(u *ui.Context, p theme.Palette, st *SnippetDrawerSta
 		ack.Children(func() {
 			renderCheckSquare(u, p, st.DangerAck, p.Vermilion)
 			ui.Column(u).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				title := "执行前确认"
+				title := trUI("执行前确认")
 				if dangerous {
-					title = "高危命令"
+					title = trUI("高危命令")
 				}
 				ui.Text(u, title).FontSize(11.5).FontWeight(600).TextColor(p.Vermilion)
 				ui.Text(u, label).FontSize(12).TextColor(p.TextPrimary)

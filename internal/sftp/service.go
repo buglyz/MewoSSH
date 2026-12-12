@@ -10,9 +10,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -74,25 +73,41 @@ type LocalTextSnapshot struct {
 }
 
 type Service struct {
-	client *pkgsftp.Client
+	client   *pkgsftp.Client
+	ssh      *gossh.Client
+	lifetime context.Context
+	cancel   context.CancelFunc
+	slots    chan struct{}
+	watch    *time.Timer // non-nil only on a private transfer channel
 }
 
 func NewService(sshClient *gossh.Client) (*Service, error) {
-	cli, err := pkgsftp.NewClient(
-		sshClient,
-		pkgsftp.UseConcurrentReads(true),
-		pkgsftp.UseConcurrentWrites(true),
-		pkgsftp.MaxPacket(32768),
-	)
+	cli, err := pkgsftp.NewClient(sshClient, clientOptions()...)
 	if err != nil {
 		return nil, err
 	}
-	return &Service{client: cli}, nil
+	life, cancel := context.WithCancel(context.Background())
+	return &Service{client: cli, ssh: sshClient, lifetime: life, cancel: cancel, slots: make(chan struct{}, 3)}, nil
+}
+
+// NewSessionService ties the primary file browser to the current SSH dial.
+// Canceling an old dial also interrupts a pending subsystem handshake.
+func NewSessionService(ctx context.Context, sshClient *gossh.Client) (*Service, error) {
+	life, cancel := context.WithCancel(ctx)
+	cli, err := openChannelClient(life, sshClient, nil)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	return &Service{client: cli, ssh: sshClient, lifetime: life, cancel: cancel, slots: make(chan struct{}, 3)}, nil
 }
 
 func (s *Service) Close() error {
 	if s == nil || s.client == nil {
 		return nil
+	}
+	if s.cancel != nil {
+		s.cancel()
 	}
 	return s.client.Close()
 }
@@ -102,10 +117,13 @@ func (s *Service) Getwd() (string, error) {
 }
 
 func (s *Service) ListRemoteDir(dir string) ([]FileEntry, error) {
+	return s.ListRemoteDirContext(context.Background(), dir)
+}
+func (s *Service) ListRemoteDirContext(ctx context.Context, dir string) ([]FileEntry, error) {
 	if dir == "" {
 		dir = "."
 	}
-	infos, err := s.client.ReadDir(dir)
+	infos, err := s.client.ReadDirContext(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -123,6 +141,9 @@ func (s *Service) ListRemoteDir(dir string) ([]FileEntry, error) {
 		})
 	}
 	for _, fi := range infos {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		entries = append(entries, toFileEntry(path.Join(dir, fi.Name()), fi))
 	}
 	sortEntries(entries)
@@ -399,158 +420,6 @@ func (s *Service) UploadFileWithTmpFallback(ctx context.Context, localPath, targ
 	return "", false, err
 }
 
-func (s *Service) uploadReader(ctx context.Context, r io.Reader, total int64, remotePath string, onProgress func(done, total int64)) error {
-	_ = s.client.MkdirAll(path.Dir(remotePath))
-	tmpRemote := remotePath + ".mewopart"
-	out, err := s.client.OpenFile(tmpRemote, os.O_CREATE|os.O_WRONLY|os.O_TRUNC)
-	if err != nil {
-		return err
-	}
-	err = copyWithStallWatchdog(ctx, out, r, 0, total, func() { _ = out.Close() }, onProgress)
-	if closeErr := out.Close(); err == nil {
-		err = closeErr
-	}
-	if ctx.Err() != nil {
-		err = ctx.Err()
-	}
-	if err != nil {
-		_ = s.client.Remove(tmpRemote)
-		return err
-	}
-	return s.replaceRemote(tmpRemote, remotePath)
-}
-
-// UploadFile streams a local file to remotePath via a temporary .mewopart file with a 20s stall watchdog.
-func (s *Service) UploadFile(ctx context.Context, localPath, remotePath string, onProgress func(done, total int64)) error {
-	_, err := s.UploadFileOpts(ctx, localPath, remotePath, TransferOptions{}, onProgress)
-	return err
-}
-
-func (s *Service) UploadFileOpts(ctx context.Context, localPath, remotePath string, opts TransferOptions, onProgress func(done, total int64)) (resumed bool, err error) {
-	in, err := os.Open(localPath)
-	if err != nil {
-		return false, err
-	}
-	defer in.Close()
-
-	st, err := in.Stat()
-	if err != nil {
-		return false, err
-	}
-	if !st.Mode().IsRegular() {
-		return false, ErrNotRegular
-	}
-	total := st.Size()
-
-	_ = s.client.MkdirAll(path.Dir(remotePath))
-	tmpRemote := remotePath + ".mewopart"
-	var offset int64
-	if opts.Resume {
-		if pst, sErr := s.client.Stat(tmpRemote); sErr == nil && pst.Size() > 0 && pst.Size() < total {
-			if _, seekErr := in.Seek(pst.Size(), io.SeekStart); seekErr == nil {
-				offset = pst.Size()
-				resumed = true
-			}
-		}
-	}
-
-	flag := os.O_CREATE | os.O_WRONLY
-	if resumed {
-		flag |= os.O_APPEND
-	} else {
-		flag |= os.O_TRUNC
-	}
-	out, err := s.client.OpenFile(tmpRemote, flag)
-	if err != nil {
-		return false, err
-	}
-
-	err = copyWithStallWatchdog(ctx, out, in, offset, total, func() { _ = out.Close() }, onProgress)
-	if closeErr := out.Close(); err == nil {
-		err = closeErr
-	}
-	if ctx.Err() != nil {
-		err = ctx.Err()
-	}
-	if err != nil {
-		if !opts.KeepPartOnCancel {
-			_ = s.client.Remove(tmpRemote)
-		}
-		return resumed, err
-	}
-
-	return resumed, s.replaceRemote(tmpRemote, remotePath)
-}
-
-// DownloadFile downloads remotePath to localPath using a .mewopart file, supporting automatic breakpoint resume.
-func (s *Service) DownloadFile(ctx context.Context, remotePath, localPath string, onProgress func(done, total int64)) (resumed bool, err error) {
-	return s.DownloadFileOpts(ctx, remotePath, localPath, TransferOptions{Resume: true, KeepPartOnCancel: true}, onProgress)
-}
-
-func (s *Service) DownloadFileOpts(ctx context.Context, remotePath, localPath string, opts TransferOptions, onProgress func(done, total int64)) (resumed bool, err error) {
-	rst, err := s.client.Stat(remotePath)
-	if err != nil {
-		return false, err
-	}
-	if !rst.Mode().IsRegular() {
-		return false, ErrNotRegular
-	}
-	total := rst.Size()
-
-	in, err := s.client.Open(remotePath)
-	if err != nil {
-		return false, err
-	}
-	defer in.Close()
-
-	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
-		return false, err
-	}
-
-	partPath := localPath + ".mewopart"
-	var offset int64
-	if opts.Resume {
-		if pst, err := os.Stat(partPath); err == nil && pst.Size() > 0 && pst.Size() < total {
-			offset = pst.Size()
-			if _, err := in.Seek(offset, io.SeekStart); err == nil {
-				resumed = true
-			} else {
-				offset = 0
-			}
-		}
-	}
-
-	flag := os.O_CREATE | os.O_WRONLY
-	if resumed {
-		flag |= os.O_APPEND
-	} else {
-		flag |= os.O_TRUNC
-	}
-	out, err := os.OpenFile(partPath, flag, 0o644)
-	if err != nil {
-		return false, err
-	}
-
-	err = copyWithStallWatchdog(ctx, out, in, offset, total, func() { _ = in.Close() }, onProgress)
-	if closeErr := out.Close(); err == nil {
-		err = closeErr
-	}
-	if ctx.Err() != nil {
-		err = ctx.Err()
-	}
-	if err != nil {
-		if !opts.KeepPartOnCancel {
-			_ = os.Remove(partPath)
-		}
-		return resumed, err
-	}
-
-	if err := os.Rename(partPath, localPath); err != nil {
-		return resumed, err
-	}
-	return resumed, nil
-}
-
 // LoadRemoteTextFile safely loads a UTF-8/ASCII config or script file for mygo/ui/editor.
 func (s *Service) LoadRemoteTextFile(remotePath string) (RemoteTextSnapshot, error) {
 	st, err := s.client.Lstat(remotePath)
@@ -737,79 +606,6 @@ func SaveLocalTextFile(snap LocalTextSnapshot, newContent string) (LocalTextSnap
 	return snap, nil
 }
 
-func copyWithStallWatchdog(ctx context.Context, dst io.Writer, src io.Reader, initialOffset, total int64, abortIO func(), onProgress func(done, total int64)) error {
-	var lastBeat atomic.Int64
-	lastBeat.Store(time.Now().UnixNano())
-	var stalled atomic.Bool
-
-	doneCh := make(chan struct{})
-	defer close(doneCh)
-
-	go func() {
-		ticker := time.NewTicker(1 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-doneCh:
-				return
-			case <-ctx.Done():
-				abortIO()
-				return
-			case <-ticker.C:
-				elapsed := time.Duration(time.Now().UnixNano() - lastBeat.Load())
-				if elapsed > stallTimeout {
-					stalled.Store(true)
-					abortIO()
-					return
-				}
-			}
-		}
-	}()
-
-	buf := make([]byte, 64*1024)
-	done := initialOffset
-	if onProgress != nil {
-		onProgress(done, total)
-	}
-
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		nr, rErr := src.Read(buf)
-		if nr > 0 {
-			lastBeat.Store(time.Now().UnixNano())
-			nw, wErr := dst.Write(buf[:nr])
-			done += int64(nw)
-			lastBeat.Store(time.Now().UnixNano())
-			if onProgress != nil {
-				onProgress(done, total)
-			}
-			if wErr != nil {
-				if stalled.Load() {
-					return ErrStalledStream
-				}
-				return wErr
-			}
-			if nw != nr {
-				return io.ErrShortWrite
-			}
-		}
-		if rErr != nil {
-			if rErr == io.EOF {
-				if done != total {
-					return errors.New("传输期间源文件大小发生变化")
-				}
-				return nil
-			}
-			if stalled.Load() {
-				return ErrStalledStream
-			}
-			return rErr
-		}
-	}
-}
-
 func toFileEntry(fullPath string, fi os.FileInfo) FileEntry {
 	name := fi.Name()
 	isDir := fi.IsDir()
@@ -845,15 +641,47 @@ func toFileEntry(fullPath string, fi os.FileInfo) FileEntry {
 }
 
 func sortEntries(entries []FileEntry) {
-	sort.SliceStable(entries, func(i, j int) bool {
-		if entries[i].IsParent != entries[j].IsParent {
-			return entries[i].IsParent
+	if len(entries) < 2 {
+		return
+	}
+	type sortKey struct {
+		index int
+		group uint8
+		name  string
+	}
+	keys := make([]sortKey, len(entries))
+	for i := range entries {
+		group := uint8(2)
+		if entries[i].IsParent {
+			group = 0
+		} else if entries[i].IsDir {
+			group = 1
 		}
-		if entries[i].IsDir != entries[j].IsDir {
-			return entries[i].IsDir
+		keys[i] = sortKey{i, group, strings.ToLower(entries[i].Name)}
+	}
+	slices.SortFunc(keys, func(a, b sortKey) int {
+		if a.group != b.group {
+			return int(a.group) - int(b.group)
 		}
-		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+		if byName := strings.Compare(a.name, b.name); byName != 0 {
+			return byName
+		}
+		return a.index - b.index // retain source order for equal folded names
 	})
+	// Apply cycles in place rather than allocating a second directory.
+	for i := range keys {
+		if keys[i].index == i {
+			continue
+		}
+		tmp := entries[i]
+		j := i
+		for keys[j].index != i {
+			k := keys[j].index
+			entries[j], keys[j].index = entries[k], j
+			j = k
+		}
+		entries[j], keys[j].index = tmp, j
+	}
 }
 
 func FormatIECBytes(b int64) string {

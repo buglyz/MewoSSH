@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -40,15 +41,15 @@ func (catalog dialCatalog) route(target core.Connection) ([]core.Connection, err
 			id = strings.ToLower(conn.Username + "@" + conn.Host + ":" + strconv.Itoa(conn.Port))
 		}
 		if stack[id] {
-			return errors.New("检测到循环 ProxyJump 跳板配置")
+			return errors.New(trUI("检测到循环 ProxyJump 跳板配置"))
 		}
 		if len(stack)+len(route) >= maxRouteSize {
-			return errors.New("SSH 连接链最多支持 8 个节点")
+			return errors.New(trUI("SSH 连接链最多支持 8 个节点"))
 		}
 		stack[id] = true
 		defer delete(stack, id)
 		if conn.ProxyID != "" && !slices.ContainsFunc(catalog.proxies, func(p core.ProxyConfig) bool { return p.ID == conn.ProxyID }) {
-			return errors.New("连接使用的出站代理已移除，请重新选择")
+			return errors.New(trUI("连接使用的出站代理已移除，请重新选择"))
 		}
 		for i, ref := range conn.JumpChain {
 			ref = strings.TrimSpace(ref)
@@ -70,7 +71,7 @@ func (catalog dialCatalog) route(target core.Connection) ([]core.Connection, err
 			}
 			hop, err := parseJumpTarget(ref)
 			if err != nil {
-				return fmt.Errorf("第 %d 个跳板配置无效", i+1)
+				return fmt.Errorf(trUI("第 %d 个跳板配置无效"), i+1)
 			}
 			if err := expand(hop); err != nil {
 				return err
@@ -92,7 +93,7 @@ func parseJumpTarget(ref string) (core.Connection, error) {
 	}
 	// Saved IDs whose referenced host disappeared are not DNS aliases.
 	if _, ok := forwardHost(hop.Host); !ok || strings.HasPrefix(hop.Host, "conn_") || len(hop.JumpChain) != 0 {
-		return core.Connection{}, errors.New("跳板地址无效")
+		return core.Connection{}, errors.New(trUI("跳板地址无效"))
 	}
 	return hop, nil
 }
@@ -112,7 +113,7 @@ func (c *Controller) resolveRoute(ctx context.Context, target core.Connection, c
 		}
 		data, err := c.Store.GetSecret(ctx, c.Vault, id, kind)
 		if err != nil {
-			return nil, fmt.Errorf("读取已保存的%s失败：%w", label, err)
+			return nil, fmt.Errorf(trUI("读取已保存的%s失败：%w"), label, err)
 		}
 		return data, nil
 	}
@@ -125,7 +126,7 @@ func (c *Controller) resolveRoute(ctx context.Context, target core.Connection, c
 		if isTarget && draft.password != "" {
 			current.Password = draft.password
 		} else if h.CredentialSecretID != "" {
-			pw, e := get(h.CredentialSecretID, core.SecretPassword, "登录密码")
+			pw, e := get(h.CredentialSecretID, core.SecretPassword, trUI("登录密码"))
 			if e != nil {
 				clearRouteSecrets(resolved)
 				return nil, e
@@ -137,12 +138,12 @@ func (c *Controller) resolveRoute(ctx context.Context, target core.Connection, c
 			at := slices.IndexFunc(catalog.keys, func(k core.SSHKeyRecord) bool { return k.ID == h.KeyID })
 			if at < 0 {
 				clearRouteSecrets(resolved)
-				return nil, errors.New("连接使用的 SSH 密钥已移除，请重新选择")
+				return nil, errors.New(trUI("连接使用的 SSH 密钥已移除，请重新选择"))
 			}
 			key := catalog.keys[at]
-			current.PrivateKey, err = get(key.PrivateKeySecretID, core.SecretPrivateKey, "SSH 私钥")
+			current.PrivateKey, err = get(key.PrivateKeySecretID, core.SecretPrivateKey, trUI("SSH 私钥"))
 			if err == nil {
-				current.Passphrase, err = get(key.PassphraseSecretID, core.SecretKeyPassphrase, "私钥口令")
+				current.Passphrase, err = get(key.PassphraseSecretID, core.SecretKeyPassphrase, trUI("私钥口令"))
 			}
 			if err != nil {
 				clearRouteSecrets(resolved)
@@ -152,7 +153,7 @@ func (c *Controller) resolveRoute(ctx context.Context, target core.Connection, c
 		if isTarget && draft.totp != "" {
 			current.TOTPSeed = draft.totp
 		} else if h.TOTPSecretID != "" {
-			seed, e := get(h.TOTPSecretID, core.SecretTOTPSeed, "TOTP 密钥")
+			seed, e := get(h.TOTPSecretID, core.SecretTOTPSeed, trUI("TOTP 密钥"))
 			if e != nil {
 				clearRouteSecrets(resolved)
 				return nil, e
@@ -163,7 +164,7 @@ func (c *Controller) resolveRoute(ctx context.Context, target core.Connection, c
 		if h.ProxyID != "" {
 			at := slices.IndexFunc(catalog.proxies, func(p core.ProxyConfig) bool { return p.ID == h.ProxyID })
 			current.Proxy = &catalog.proxies[at] // Validated by route.
-			pw, e := get(current.Proxy.PasswordSecretID, core.SecretProxyPassword, "代理密码")
+			pw, e := get(current.Proxy.PasswordSecretID, core.SecretProxyPassword, trUI("代理密码"))
 			if e != nil {
 				clearRouteSecrets(resolved)
 				return nil, e
@@ -202,7 +203,7 @@ func authConnectionID(route []mewossh.ResolvedHop, label string) string {
 func inputPort(value string) (int, error) {
 	port, err := strconv.Atoi(strings.TrimSpace(value))
 	if err != nil || port < 1 || port > 65535 {
-		return 0, errors.New("端口应为 1–65535")
+		return 0, errors.New(trUI("端口应为 1–65535"))
 	}
 	return port, nil
 }
@@ -235,7 +236,7 @@ func parseHostDraft(form HostFormState, catalog dialCatalog) (core.Connection, h
 	var creds hostDraftSecrets
 	host, ok := forwardHost(form.Host)
 	if !ok {
-		return result, creds, errors.New("请输入有效的主机名或 IP 地址")
+		return result, creds, errors.New(trUI("请输入有效的主机名或 IP 地址"))
 	}
 	port, err := inputPort(form.Port)
 	if err != nil {
@@ -244,7 +245,7 @@ func parseHostDraft(form HostFormState, catalog dialCatalog) (core.Connection, h
 	if form.EditingID != "" {
 		i := slices.IndexFunc(catalog.connections, func(it core.Connection) bool { return it.ID == form.EditingID })
 		if i < 0 {
-			return result, creds, errors.New("该主机已移除")
+			return result, creds, errors.New(trUI("该主机已移除"))
 		}
 		result = catalog.connections[i]
 	}
@@ -261,7 +262,7 @@ func parseHostDraft(form HostFormState, catalog dialCatalog) (core.Connection, h
 	switch form.AuthTypeIdx {
 	case 0:
 		if form.SelectedKeyID == "" || !slices.ContainsFunc(catalog.keys, func(k core.SSHKeyRecord) bool { return k.ID == form.SelectedKeyID }) {
-			return result, creds, errors.New("请选择可用的 SSH 密钥")
+			return result, creds, errors.New(trUI("请选择可用的 SSH 密钥"))
 		}
 		result.AuthType, result.KeyID = core.AuthKey, form.SelectedKeyID
 	case 1:
@@ -270,12 +271,12 @@ func parseHostDraft(form HostFormState, catalog dialCatalog) (core.Connection, h
 	case 2:
 		result.AuthType, result.KeyID = core.AuthAgent, ""
 	default:
-		return result, creds, errors.New("请选择认证方式")
+		return result, creds, errors.New(trUI("请选择认证方式"))
 	}
 	creds.totp = strings.TrimSpace(form.TOTPSeedInput)
 	if creds.totp != "" {
 		if _, err := mewossh.GenerateTOTP(creds.totp, time.Now()); err != nil {
-			return result, creds, errors.New("TOTP 密钥格式无效")
+			return result, creds, errors.New(trUI("TOTP 密钥格式无效"))
 		}
 	}
 	result.ProxyID = form.ProxyID
@@ -292,6 +293,7 @@ func parseHostDraft(form HostFormState, catalog dialCatalog) (core.Connection, h
 	}
 	result.InitialDir, result.AllowLegacyCrypto = strings.TrimSpace(form.InitialDir), form.LegacyCrypto
 	result.AllowMCP = form.AllowMCP
+	result.MonitorEnabled = !form.MonitorOff
 	if !form.KeepAlive {
 		result.KeepAliveSec = 0
 	} else if result.KeepAliveSec == 0 {
@@ -338,7 +340,7 @@ func (c *Controller) runHostFormAction(test, connect bool) {
 				c.HostForm.Testing = false
 				c.HostForm.TestOK = err == nil
 				if err == nil {
-					c.HostForm.TestMsg = fmt.Sprintf("连接成功 · %d ms", rtt)
+					c.HostForm.TestMsg = fmt.Sprintf(trUI("连接成功 · %d ms"), rtt)
 				} else {
 					c.HostForm.TestMsg = vault.RedactDisplay(vault.SanitizeLogText(err.Error()), c.PrivacyMask, conn.Username)
 				}
@@ -353,19 +355,45 @@ func (c *Controller) runHostFormAction(test, connect bool) {
 		c.PostUI(func() {
 			c.HostForm.Saving = false
 			if err != nil {
-				c.HostForm.TestMsg = "保存主机失败：" + vault.SanitizeLogText(err.Error())
+				c.HostForm.TestMsg = trUI("保存主机失败：") + vault.SanitizeLogText(err.Error())
 				return
 			}
-			c.ReloadAllFromDB(context.Background())
+			c.upsertSavedHost(saved)
 			c.HostForm = HostFormState{}
 			c.HostModalOpen = false
 			if connect {
 				c.ConnectSSH(saved)
 			} else {
-				c.PushToast(ToastSuccess, "已保存主机："+c.displayConnectionName(saved))
+				c.PushToast(ToastSuccess, trUI("已保存主机：")+c.displayConnectionName(saved))
 			}
 		})
 	}()
+}
+
+func (c *Controller) upsertSavedHost(saved core.Connection) {
+	rows := slices.Clone(c.Connections)
+	if i := slices.IndexFunc(rows, func(v core.Connection) bool { return v.ID == saved.ID }); i >= 0 {
+		rows[i] = saved
+	} else {
+		rows = append(rows, saved)
+	}
+	slices.SortStableFunc(rows, func(a, b core.Connection) int {
+		if a.Favorite != b.Favorite {
+			if a.Favorite {
+				return -1
+			}
+			return 1
+		}
+		if a.SortOrder != b.SortOrder {
+			return cmp.Compare(a.SortOrder, b.SortOrder)
+		}
+		if a.LastConnectedAt != b.LastConnectedAt {
+			return cmp.Compare(b.LastConnectedAt, a.LastConnectedAt)
+		}
+		return cmp.Compare(b.UpdatedAt, a.UpdatedAt)
+	})
+	c.applyHostCatalog(rows, c.SSHKeys)
+	c.RefreshTrayMenu()
 }
 
 func renderCredentialInput(u *ui.Context, p theme.Palette, key, label, placeholder string, value *string) {
@@ -384,7 +412,7 @@ func (c *Controller) saveProxyDraft() {
 	}
 	host, ok := forwardHost(draft.Host)
 	if !ok {
-		c.ProxyModal.Error = "请输入有效的代理主机名或 IP 地址"
+		c.ProxyModal.Error = trUI("请输入有效的代理主机名或 IP 地址")
 		return
 	}
 	port, err := inputPort(draft.Port)
@@ -404,7 +432,7 @@ func (c *Controller) saveProxyDraft() {
 	if proxy.ID != "" {
 		i := slices.IndexFunc(c.Proxies, func(p core.ProxyConfig) bool { return p.ID == proxy.ID })
 		if i < 0 {
-			c.ProxyModal.Error = "该代理已移除"
+			c.ProxyModal.Error = trUI("该代理已移除")
 			return
 		}
 		proxy.PasswordSecretID = c.Proxies[i].PasswordSecretID
@@ -419,15 +447,16 @@ func (c *Controller) saveProxyDraft() {
 		c.PostUI(func() {
 			c.ProxyModal.Busy = false
 			if err != nil {
-				c.ProxyModal.Error = "保存代理失败：" + vault.SanitizeLogText(err.Error())
+				c.ProxyModal.Error = trUI("保存代理失败：") + vault.SanitizeLogText(err.Error())
 				return
 			}
-			c.ReloadAllFromDB(context.Background())
+			c.Proxies = slices.DeleteFunc(c.Proxies, func(p core.ProxyConfig) bool { return p.ID == saved.ID })
+			c.Proxies = slices.Insert(c.Proxies, 0, saved)
 			c.ProxyModal = ProxyDraft{}
 			if c.HostModalOpen {
 				c.HostForm.ProxyID = saved.ID
 			}
-			c.PushToast(ToastSuccess, "已保存代理："+saved.Name)
+			c.PushToast(ToastSuccess, trUI("已保存代理：")+saved.Name)
 		})
 	}()
 }
@@ -443,14 +472,29 @@ func (c *Controller) rememberInteractivePassword(connID, answer string) {
 		defer cancel()
 		login := []byte(answer)
 		defer clear(login)
-		_, err := c.Store.SaveConnectionWithCredentials(ctx, c.Vault, conn, login, nil)
+		saved, err := c.Store.SaveConnectionWithCredentials(ctx, c.Vault, conn, login, nil)
 		c.PostUI(func() {
 			if err != nil {
-				c.PushToast(ToastError, "保存登录密码失败："+vault.SanitizeLogText(err.Error()))
+				c.PushToast(ToastError, trUI("保存登录密码失败：")+vault.SanitizeLogText(err.Error()))
 				return
 			}
-			c.ReloadAllFromDB(context.Background())
-			c.PushToast(ToastSuccess, "已将登录密码存入保险箱")
+			c.upsertSavedHost(saved)
+			c.PushToast(ToastSuccess, trUI("已将登录密码存入保险箱"))
+		})
+	}()
+}
+
+func (c *Controller) removeAsset(remove func(context.Context, string) error, id, notice string, apply func()) {
+	tid := c.PushToast(ToastLoading, trUI("正在移除…"))
+	go func() {
+		err := remove(context.Background(), id)
+		c.PostUI(func() {
+			if err != nil {
+				c.FinishToast(tid, ToastError, trUI("移除失败：")+vault.SanitizeLogText(err.Error()))
+				return
+			}
+			apply()
+			c.FinishToast(tid, ToastSuccess, vault.RedactDisplay(notice, c.PrivacyMask))
 		})
 	}()
 }

@@ -23,7 +23,7 @@ func (c *Controller) loadMCPSettings(ctx context.Context) {
 	st.Settings, err = mcp.LoadSettings(ctx, c.Store)
 	if err != nil {
 		st.Settings = mcp.DefaultSettings()
-		c.PushToast(ToastError, "读取 MCP 设置失败")
+		c.PushToast(ToastError, trUI("读取 MCP 设置失败"))
 	}
 	st.ExecutablePath, _ = os.Executable()
 	st.DataDir = c.DataDir
@@ -74,12 +74,12 @@ func (c *Controller) UpdateMCPSettingsAsync(next mcp.Settings) {
 		c.postMCPUI(func() {
 			st.BusySave = false
 			if err != nil {
-				c.PushToast(ToastError, "保存 MCP 设置失败")
+				c.PushToast(ToastError, trUI("保存 MCP 设置失败"))
 				return
 			}
 			st.Settings = next
 			c.invalidateMCPSelfTest()
-			c.PushToast(ToastSuccess, "MCP 设置已保存")
+			c.PushToast(ToastSuccess, trUI("MCP 设置已保存"))
 		})
 	}()
 }
@@ -89,7 +89,7 @@ func (c *Controller) ToggleHostMCPAccessAsync(connID string, allow bool) {
 		return
 	}
 	if !slices.ContainsFunc(c.Connections, func(conn core.Connection) bool { return conn.ID == connID }) {
-		c.PushToast(ToastError, "未找到要授权的主机")
+		c.PushToast(ToastError, trUI("未找到要授权的主机"))
 		return
 	}
 	c.saveMCPHostPermissionsAsync(connID, allow)
@@ -156,15 +156,15 @@ func (c *Controller) saveMCPHostPermissionsAsync(connID string, allow bool) {
 			}
 			switch {
 			case err != nil && changed != 0:
-				c.PushToast(ToastError, fmt.Sprintf("保存 MCP 主机授权失败，已更新 %d 台主机", changed))
+				c.PushToast(ToastError, fmt.Sprintf(trUI("保存 MCP 主机授权失败，已更新 %d 台主机"), changed))
 			case err != nil:
-				c.PushToast(ToastError, "保存 MCP 主机授权失败")
+				c.PushToast(ToastError, trUI("保存 MCP 主机授权失败"))
 			case connID != "" && single.ID == "":
-				c.PushToast(ToastError, "该主机已移除，未更改 MCP 授权")
+				c.PushToast(ToastError, trUI("该主机已移除，未更改 MCP 授权"))
 			case connID != "":
-				label := "已关闭 MCP 访问："
+				label := trUI("已关闭 MCP 访问：")
 				if allow {
-					label = "已授权 MCP 访问："
+					label = trUI("已授权 MCP 访问：")
 				}
 				name := mcpHostName(single, c.PrivacyMask)
 				if name == "" {
@@ -172,9 +172,9 @@ func (c *Controller) saveMCPHostPermissionsAsync(connID string, allow bool) {
 				}
 				c.PushToast(ToastSuccess, label+name)
 			case allow:
-				c.PushToast(ToastSuccess, fmt.Sprintf("已授权 %d 台主机的 MCP 访问", len(applied)))
+				c.PushToast(ToastSuccess, fmt.Sprintf(trUI("已授权 %d 台主机的 MCP 访问"), len(applied)))
 			default:
-				c.PushToast(ToastSuccess, fmt.Sprintf("已关闭 %d 台主机的 MCP 访问", len(applied)))
+				c.PushToast(ToastSuccess, fmt.Sprintf(trUI("已关闭 %d 台主机的 MCP 访问"), len(applied)))
 			}
 		})
 	}()
@@ -255,18 +255,18 @@ func (c *Controller) changeMCPClientAsync(id mcp.ClientID, install bool) {
 			case err != nil:
 				kind, st.clientDetail = ToastError, err.Error()
 				if install {
-					st.ClientStatusMsg = "导入失败：" + name
+					st.ClientStatusMsg = trUI("导入失败：") + name
 				} else {
-					st.ClientStatusMsg = "移除失败：" + name
+					st.ClientStatusMsg = trUI("移除失败：") + name
 				}
 			case install && result.Changed:
-				st.ClientStatusMsg = "已导入到 " + name + "（重启生效）"
+				st.ClientStatusMsg = trUI("已导入到 ") + name + trUI("（重启生效）")
 			case install:
-				st.ClientStatusMsg = name + " 已接入，配置已是最新"
+				st.ClientStatusMsg = name + trUI(" 已接入，配置已是最新")
 			case result.Changed:
-				st.ClientStatusMsg = "已从 " + name + " 移除 MewoSSH MCP"
+				st.ClientStatusMsg = trUI("已从 ") + name + trUI(" 移除 MewoSSH MCP")
 			default:
-				st.ClientStatusMsg = name + " 未配置 MewoSSH MCP"
+				st.ClientStatusMsg = name + trUI(" 未配置 MewoSSH MCP")
 			}
 			c.PushToast(kind, st.ClientStatusMsg)
 		})
@@ -294,7 +294,7 @@ func (c *Controller) SelfTestMCPAsync() {
 			}
 			st.SelfTestBusy, st.SelfTestDone, st.SelfTestResult = false, true, result
 			if !result.OK {
-				c.PushToast(ToastError, "MCP 自检异常")
+				c.PushToast(ToastError, trUI("MCP 自检异常"))
 			}
 		})
 	}()
@@ -326,7 +326,7 @@ func (c *Controller) RefreshAuditLogAsync(hostFilter string) {
 			st.AuditLoading, st.AuditVerify, st.AuditEntries = false, verified, entries
 			st.auditQueryHost = hostFilter
 			if err != nil {
-				st.AuditError = "读取审计日志失败"
+				st.AuditError = trUI("读取审计日志失败")
 			}
 		})
 	}()
@@ -336,7 +336,7 @@ func (c *Controller) mcpSettingsCallbacks() MCPSettingsCallbacks {
 	copyText := func(text, label string, copied *bool) {
 		if err := mygo.Clipboard.Write(transfer.TextData(text), mygo.ClipboardOptions{Concealed: c.PrivacyMask}); err != nil {
 			*copied = false
-			c.PushToast(ToastError, "复制"+label+"失败")
+			c.PushToast(ToastError, trUI("复制")+label+trUI("失败"))
 		}
 	}
 	return MCPSettingsCallbacks{
@@ -349,7 +349,7 @@ func (c *Controller) mcpSettingsCallbacks() MCPSettingsCallbacks {
 		OnInstallClient:   c.InstallMCPClientAsync,
 		OnUninstallClient: c.UninstallMCPClientAsync,
 		OnRefreshAudit:    c.RefreshAuditLogAsync,
-		OnCopyMCPConfig:   func(snippet string) { copyText(snippet, "配置", &c.MCPSettings.CopiedSnippet) },
-		OnCopyAudit:       func(text string) { copyText(text, "日志", &c.MCPSettings.CopiedAudit) },
+		OnCopyMCPConfig:   func(snippet string) { copyText(snippet, trUI("配置"), &c.MCPSettings.CopiedSnippet) },
+		OnCopyAudit:       func(text string) { copyText(text, trUI("日志"), &c.MCPSettings.CopiedAudit) },
 	}
 }

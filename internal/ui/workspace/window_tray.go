@@ -47,7 +47,7 @@ func (c *Controller) RefreshTrayMenu() {
 	}
 	tunCnt := c.ActiveTunnelCount()
 	sessCnt := len(c.Sessions)
-	tip := fmt.Sprintf("MewoSSH · %d 会话 · %d 活跃隧道", sessCnt, tunCnt)
+	tip := fmt.Sprintf(trUI("MewoSSH · %d 会话 · %d 活跃隧道"), sessCnt, tunCnt)
 	c.Tray.SetToolTip(tip)
 	c.Tray.SetMenu(c.buildTrayMenu())
 }
@@ -73,36 +73,36 @@ func (c *Controller) buildTrayMenu() *mygo.Menu {
 	}
 	if len(hostItems) == 0 {
 		hostItems = append(hostItems, &mygo.MenuItem{
-			Label:    "暂无已保存主机",
+			Label:    trUI("暂无已保存主机"),
 			Disabled: true,
 		})
 	}
 
 	items := []*mygo.MenuItem{
 		{
-			Label: "打开 MewoSSH",
+			Label: trUI("打开 MewoSSH"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				c.ShowMainWindow()
 			},
 		},
 		{
-			Label: "新建本机终端",
+			Label: trUI("新建本机终端"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				c.ShowMainWindow()
 				c.OpenLocalShellTab()
 			},
 		},
 		{
-			Label:   "连接主机",
+			Label:   trUI("连接主机"),
 			Submenu: hostItems,
 		},
 		mygo.Separator(),
 		{
-			Label:    fmt.Sprintf("后台活跃隧道：%d 条", tunCnt),
+			Label:    fmt.Sprintf(trUI("后台活跃隧道：%d 条"), tunCnt),
 			Disabled: true,
 		},
 		{
-			Label:    "锁定保险箱",
+			Label:    trUI("锁定保险箱"),
 			Disabled: c.Vault.IsLocked(),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				c.Vault.Lock()
@@ -112,7 +112,7 @@ func (c *Controller) buildTrayMenu() *mygo.Menu {
 		},
 		mygo.Separator(),
 		{
-			Label: "断开全部连接并退出",
+			Label: trUI("断开全部连接并退出"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				c.RequestQuitApplication()
 			},
@@ -141,14 +141,14 @@ func (c *Controller) RequestQuitApplication() {
 	}
 
 	c.ShowMainWindow()
-	msg := fmt.Sprintf("当前仍有 %d 项进行中的 SFTP 传输任务", runningXfer)
+	msg := fmt.Sprintf(trUI("当前仍有 %d 项进行中的 SFTP 传输任务"), runningXfer)
 	if unsaved {
-		msg = fmt.Sprintf("文件 %s 存在尚未写回保存的修改", fileName)
+		msg = fmt.Sprintf(trUI("文件 %s 存在尚未写回保存的修改"), fileName)
 	}
 	c.PendingCloseGuard = &PendingCloseGuardDialog{
-		Title:        "确认退出 MewoSSH",
-		Message:      msg + "。立即退出将中断活跃传输并丢弃未保存内容，是否确认退出？",
-		ConfirmLabel: "强制断开并退出",
+		Title:        trUI("确认退出 MewoSSH"),
+		Message:      msg + trUI("。立即退出将中断活跃传输并丢弃未保存内容，是否确认退出？"),
+		ConfirmLabel: trUI("强制断开并退出"),
 		OnConfirm: func() {
 			c.Quitting = true
 			c.Close()
@@ -171,7 +171,7 @@ func (c *Controller) AttachMainWindowGuards(win *mygo.Window) {
 		if c.Prefs.MinimizeToTray && c.Tray != nil && c.ActiveTunnelCount() > 0 {
 			e.PreventDefault()
 			win.Hide()
-			c.Tray.SetToolTip(fmt.Sprintf("MewoSSH · 后台保活 %d 条端口转发隧道", c.ActiveTunnelCount()))
+			c.Tray.SetToolTip(fmt.Sprintf(trUI("MewoSSH · 后台保活 %d 条端口转发隧道"), c.ActiveTunnelCount()))
 			return
 		}
 
@@ -181,14 +181,14 @@ func (c *Controller) AttachMainWindowGuards(win *mygo.Window) {
 			e.PreventDefault()
 			win.Show()
 			win.Focus()
-			msg := fmt.Sprintf("当前仍有 %d 项进行中的 SFTP 传输", runningXfer)
+			msg := fmt.Sprintf(trUI("当前仍有 %d 项进行中的 SFTP 传输"), runningXfer)
 			if unsaved {
-				msg = fmt.Sprintf("在线编辑器中的 %s 尚未保存", fileName)
+				msg = fmt.Sprintf(trUI("在线编辑器中的 %s 尚未保存"), fileName)
 			}
 			c.PendingCloseGuard = &PendingCloseGuardDialog{
-				Title:        "关闭窗口前请确认",
-				Message:      msg + "。关闭将中断连接并丢失未保存更改，确定要退出吗？",
-				ConfirmLabel: "仍然退出",
+				Title:        trUI("关闭窗口前请确认"),
+				Message:      msg + trUI("。关闭将中断连接并丢失未保存更改，确定要退出吗？"),
+				ConfirmLabel: trUI("仍然退出"),
 				OnConfirm: func() {
 					c.Quitting = true
 					c.Close()
@@ -266,7 +266,7 @@ func (c *Controller) PopOutSessionWindow(tab *SessionTab) {
 		if tab.closeWithWindow {
 			c.CloseTabForce(c.sessionTabIndex(tab))
 		} else {
-			c.ActionBanner = "独立窗口已合并回主工作台：" + tab.Title
+			c.ActionBanner = trUI("独立窗口已合并回主工作台：") + tab.Title
 		}
 		c.Win.Invalidate()
 	})
@@ -277,17 +277,17 @@ func (c *Controller) SetDetachedWindowPinned(tab *SessionTab, pinned bool) {
 		return
 	}
 	tab.DetachedPinned = pinned
-	message := "已取消独立窗口置顶"
+	message := trUI("已取消独立窗口置顶")
 	if pinned {
-		message = "已开启独立窗口置顶"
+		message = trUI("已开启独立窗口置顶")
 	}
 	if dw := tab.DetachedWin; dw != nil && !dw.IsDestroyed() {
 		if !applyNativeWindowTopmost(dw, pinned) {
 			tab.DetachedPinned = !pinned
 			if pinned {
-				c.PushToast(ToastError, "独立窗口置顶未生效")
+				c.PushToast(ToastError, trUI("独立窗口置顶未生效"))
 			} else {
-				c.PushToast(ToastError, "未能取消独立窗口置顶")
+				c.PushToast(ToastError, trUI("未能取消独立窗口置顶"))
 			}
 			dw.Invalidate()
 			return
@@ -334,25 +334,31 @@ func (c *Controller) renderDetachedWindowView(u *ui.Context, tab *SessionTab) {
 	if c.Prefs.UIZoom >= 0.8 && c.Prefs.UIZoom <= 1.5 {
 		u.SetZoom(c.Prefs.UIZoom)
 	}
-	u.OnShortcut(ui.Ctrl, ui.KeyJ, func() {
+	c.bind(u, "Ctrl+J", func() {
 		if !u.ShortcutRepeated() {
 			c.toggleSnippetsModal(tab)
 		}
 	})
-	u.OnShortcut(ui.Ctrl, ui.KeyComma, func() {
+	c.bind(u, "Ctrl+,", func() {
 		c.ShowMainWindow()
 		c.OpenSettings()
 		if c.Win != nil {
 			c.Win.Invalidate()
 		}
 	})
-	u.OnShortcut(ui.Ctrl, ui.KeyF, func() {
+	c.bind(u, "Ctrl+Shift+F", func() { c.openRemoteSearch(tab) })
+	c.bind(u, "Ctrl+S", func() {
+		if c.StageMode == 2 && tab.Editor != nil {
+			c.SaveActiveEditor(tab, false)
+		}
+	})
+	c.bind(u, "Ctrl+F", func() {
 		if c.StageMode == 0 || !narrowWorkspace(u) && c.StageMode == 1 {
 			c.toggleTerminalFind(tab)
 		}
 	})
-	u.OnShortcut(ui.Ctrl|ui.Shift, ui.KeyD, func() { c.SplitSessionPane(tab, SplitHorizontal) })
-	u.OnShortcut(ui.Ctrl|ui.Shift, ui.KeyE, func() { c.SplitSessionPane(tab, SplitVertical) })
+	c.bind(u, "Ctrl+Shift+D", func() { c.SplitSessionPane(tab, SplitHorizontal) })
+	c.bind(u, "Ctrl+Shift+E", func() { c.SplitSessionPane(tab, SplitVertical) })
 	bar := u.TitleBar()
 	backdrop := c.applyWindowBackdrop(u, tab, true)
 	p := base.WithSurfaceOpacity(backdrop.cfg.ChassisOpacity, backdrop.cfg.IslandOpacity, backdrop.active())
@@ -385,9 +391,9 @@ func (c *Controller) renderDetachedWindowView(u *ui.Context, tab *SessionTab) {
 				dragFill.DragWindow()
 			}
 
-			label, ink, border := "窗口置顶", p.TextSecondary, p.BorderSubtle
+			label, ink, border := trUI("窗口置顶"), p.TextSecondary, p.BorderSubtle
 			if tab.DetachedPinned {
-				label, ink, border = "取消置顶", p.Accent, p.Accent
+				label, ink, border = trUI("取消置顶"), p.Accent, p.Accent
 			}
 			pin := applyPressMicro(ui.ButtonBase(u.Key("det-pin-"+tab.ID)).Height(28).MinWidth(28).Padding(0, 7).
 				Gap(5).Shrink(0).Radius(7).Border(1, border).Center().
@@ -400,18 +406,18 @@ func (c *Controller) renderDetachedWindowView(u *ui.Context, tab *SessionTab) {
 			pin.Children(func() {
 				ui.Icon(u, detachedPinIcon).FontSize(13).TextColor(ink)
 				if tab.DetachedPinned {
-					ui.Text(u, "已置顶").FontSize(11).TextColor(ink).SingleLine()
+					ui.Text(u, trUI("已置顶")).FontSize(11).TextColor(ink).SingleLine()
 				}
 			})
 			if pin.Clicked() {
 				c.SetDetachedWindowPinned(tab, !tab.DetachedPinned)
 			}
 			dock := applyPressMicro(ui.ButtonBase(u.Key("det-dock-back-"+tab.ID)).Height(28).Padding(0, 9).
-				Shrink(0).Radius(7).Border(1, p.BorderSubtle).Center().Label("合并回主窗口"))
+				Shrink(0).Radius(7).Border(1, p.BorderSubtle).Center().Label(trUI("合并回主窗口")))
 			if dock.Hovered() || dock.FocusVisible() {
 				dock.Background(p.Hover)
 			}
-			dock.Children(func() { ui.Text(u, "合并回主窗口").FontSize(11.5).TextColor(p.TextSecondary).SingleLine() })
+			dock.Children(func() { ui.Text(u, trUI("合并回主窗口")).FontSize(11.5).TextColor(p.TextSecondary).SingleLine() })
 			if dock.Clicked() {
 				c.DockBackSession(tab)
 			}
@@ -441,6 +447,15 @@ func (c *Controller) renderDetachedWindowView(u *ui.Context, tab *SessionTab) {
 		}
 		if dlg := c.PendingPaste; dlg != nil && dlg.Tab == tab {
 			c.renderMultilinePasteModal(u, base)
+		}
+		if c.libraryDialog.open && c.libraryDialog.tab == tab {
+			c.renderLibrary(u, base)
+		}
+		if c.tail != nil && c.tail.tab == tab {
+			c.renderTail(u, base)
+		}
+		if st := c.remoteSearch; st != nil && st.open && st.tab == tab {
+			c.renderRemoteSearch(u, base)
 		}
 		if dlg := c.SFTPPromptModal; dlg != nil && dlg.Open && dlg.Tab == tab {
 			c.renderSFTPPromptModal(u, base)

@@ -19,7 +19,7 @@ func renderConnectingStage(u *ui.Context, p theme.Palette, tab *SessionTab) {
 			ui.Text(u, tab.StepText).FillWidth().FontSize(13.5).FontWeight(600).TextAlign(ui.Center).
 				TextColor(p.TextPrimary).ContentTransition(ui.ContentTransition{})
 			renderThinTrack(u, p.BorderSubtle, p.Live, tab.ConnectProgress, 4)
-			abort := assetAction(u, p, "abort-dial-"+tab.ID, "取消连接", false, false, false)
+			abort := assetAction(u, p, "abort-dial-"+tab.ID, trUI("取消连接"), false, false, false)
 			if tab.CancelDial == nil {
 				abort.Disabled(true).Opacity(0.58)
 			} else if abort.Clicked() {

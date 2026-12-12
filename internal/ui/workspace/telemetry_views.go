@@ -23,6 +23,19 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 )
 
+func displayUptime(sec int64) string {
+	if !desktopEnglish.Load() {
+		return monitor.FormatUptime(sec)
+	}
+	switch {
+	case sec >= 86400:
+		return fmt.Sprintf("%dd %dh", sec/86400, sec/3600%24)
+	case sec >= 3600:
+		return fmt.Sprintf("%dh %dm", sec/3600, sec/60%60)
+	default:
+		return fmt.Sprintf("%d min", max(1, sec/60))
+	}
+}
 func metricBarColor(p theme.Palette, pct float64) ui.Color {
 	if pct >= 88 {
 		return p.Vermilion
@@ -77,13 +90,15 @@ func sampledNetworkRate(ready bool, bps uint64) string {
 func metricStatus(tab *SessionTab) string {
 	switch {
 	case tab.State == SessionConnecting:
-		return "正在连接"
+		return trUI("正在连接")
 	case tab.State == SessionDisconnected:
-		return "连接已断开"
+		return trUI("连接已断开")
 	case tab.Metrics.Unsupported:
-		return "当前环境未提供性能数据"
+		return trUI("当前环境未提供性能数据")
+	case !tab.IsLocal && !tab.ConnCfg.MonitorEnabled && tab.Metrics.UpdatedAt == 0 && !tab.RefreshingVitals:
+		return trUI("自动采集已关闭")
 	case tab.Metrics.UpdatedAt == 0:
-		return "正在等待采样"
+		return trUI("正在等待采样")
 	default:
 		return ""
 	}
@@ -138,9 +153,9 @@ func (c *Controller) renderSessionBottomLeftDock(u *ui.Context, p theme.Palette,
 			Background(p.Island).Border(1, p.BorderSubtle).
 			Children(func() {
 				ui.Row(u).AlignItems(ui.Center).Gap(4).Children(func() {
-					ui.Text(u, "性能占用").FontSize(11).FontWeight(600).TextColor(p.TextPrimary).Grow(1).SingleLine()
+					ui.Text(u, trUI("性能占用")).FontSize(11).FontWeight(600).TextColor(p.TextPrimary).Grow(1).SingleLine()
 					ui.Row(u).Padding(2).Gap(1).Radius(theme.RadiusGroup).Background(p.SubSheet).Children(func() {
-						for idx, label := range []string{"核心", "存储", "网络"} {
+						for idx, label := range []string{trUI("核心"), trUI("存储"), trUI("网络")} {
 							active := c.PerfPanelTab == idx
 							seg := applyPressMicro(ui.ButtonBase(u.Key(fmt.Sprintf("perf-seg-%d", idx))).
 								Label(label).Selected(active).MinWidth(controlSize(u, 0)).Height(controlSize(u, 21)).Padding(0, 5).Radius(5).AlignItems(ui.Center))
@@ -176,13 +191,13 @@ func (c *Controller) renderSessionBottomLeftDock(u *ui.Context, p theme.Palette,
 						}
 						switch c.PerfPanelTab {
 						case 1:
-							mount := "磁盘"
+							mount := trUI("磁盘")
 							if m.DiskMount != "" {
 								mount = vault.RedactDisplay(m.DiskMount, c.PrivacyMask)
 							}
 							renderMetricGauge(u, p, mount, usageValue(m.DiskUsedBytes, m.DiskTotalBytes), m.DiskUsedPct)
 							if m.SwapTotalBytes > 0 {
-								renderMetricGauge(u, p, "交换空间", usageValue(m.SwapUsedBytes, m.SwapTotalBytes), percent(m.SwapUsedBytes, m.SwapTotalBytes))
+								renderMetricGauge(u, p, trUI("交换空间"), usageValue(m.SwapUsedBytes, m.SwapTotalBytes), percent(m.SwapUsedBytes, m.SwapTotalBytes))
 							} else {
 								for _, disk := range m.Disks {
 									if disk.Mount != m.DiskMount {
@@ -193,34 +208,34 @@ func (c *Controller) renderSessionBottomLeftDock(u *ui.Context, p theme.Palette,
 							}
 							if m.DiskTotalBytes > 0 {
 								free := m.DiskTotalBytes - min(m.DiskTotalBytes, m.DiskUsedBytes)
-								renderMetricLine(u, p, "剩余容量", compactBytes(free), false)
+								renderMetricLine(u, p, trUI("剩余容量"), compactBytes(free), false)
 							}
 						case 2:
-							renderMetricLine(u, p, "↓ 下行", sampledNetworkRate(m.NetRateReady, m.NetRxBps), true)
-							renderMetricLine(u, p, "↑ 上行", sampledNetworkRate(m.NetRateReady, m.NetTxBps), false)
+							renderMetricLine(u, p, trUI("↓ 下行"), sampledNetworkRate(m.NetRateReady, m.NetRxBps), true)
+							renderMetricLine(u, p, trUI("↑ 上行"), sampledNetworkRate(m.NetRateReady, m.NetTxBps), false)
 							if !tab.IsLocal && tab.RTTText != "" {
-								renderMetricLine(u, p, "握手延迟", tab.RTTText, false)
+								renderMetricLine(u, p, trUI("握手延迟"), tab.RTTText, false)
 							} else if m.NetAvailable {
-								renderMetricLine(u, p, "累计接收", compactBytes(m.NetRxTotal), false)
+								renderMetricLine(u, p, trUI("累计接收"), compactBytes(m.NetRxTotal), false)
 							}
 						default:
 							cpu := "CPU"
 							if m.CPUCores > 0 {
-								cpu = fmt.Sprintf("CPU · %d 核", m.CPUCores)
+								cpu = fmt.Sprintf(trUI("CPU · %d 核"), m.CPUCores)
 							}
 							renderMetricGauge(u, p, cpu, sampledCPU(m), m.CPUPercent)
-							renderMetricGauge(u, p, "内存", usageValue(m.MemUsedBytes, m.MemTotalBytes), percent(m.MemUsedBytes, m.MemTotalBytes))
+							renderMetricGauge(u, p, trUI("内存"), usageValue(m.MemUsedBytes, m.MemTotalBytes), percent(m.MemUsedBytes, m.MemTotalBytes))
 							if m.LoadAvailable {
-								renderMetricLine(u, p, "1 分钟负载", fmt.Sprintf("%.2f", m.Load1), false)
+								renderMetricLine(u, p, trUI("1 分钟负载"), fmt.Sprintf("%.2f", m.Load1), false)
 							} else if m.UptimeSec > 0 {
-								renderMetricLine(u, p, "运行时长", monitor.FormatUptime(m.UptimeSec), false)
+								renderMetricLine(u, p, trUI("运行时长"), displayUptime(m.UptimeSec), false)
 							}
 						}
 					})
 				})
 			})
 
-		btn := applyPressMicro(ui.ButtonBase(u.Key("sess-server-info-btn")).Label("服务器信息").MinHeight(controlSize(u, 0)).FillWidth().Padding(8, 10).Radius(theme.RadiusSurface).
+		btn := applyPressMicro(ui.ButtonBase(u.Key("sess-server-info-btn")).Label(trUI("服务器信息")).MinHeight(controlSize(u, 0)).FillWidth().Padding(8, 10).Radius(theme.RadiusSurface).
 			Background(p.Island).Border(1, p.BorderSubtle).Gap(8).AlignItems(ui.Center))
 		if btn.Hovered() || btn.Pressed() {
 			btn.Background(p.Hover).Border(1, p.BorderStrong)
@@ -235,13 +250,13 @@ func (c *Controller) renderSessionBottomLeftDock(u *ui.Context, p theme.Palette,
 			}
 			if sub == "" {
 				if tab.IsLocal {
-					sub = "本机环境"
+					sub = trUI("本机环境")
 				} else {
 					sub = c.maskEndpoint(tab.ConnCfg.Username, tab.ConnCfg.Host, tab.ConnCfg.Port)
 				}
 			}
 			ui.Column(u).Grow(1).Gap(1).Children(func() {
-				ui.Text(u, "服务器信息").FontSize(12).FontWeight(600).TextColor(p.TextPrimary).SingleLine()
+				ui.Text(u, trUI("服务器信息")).FontSize(12).FontWeight(600).TextColor(p.TextPrimary).SingleLine()
 				ui.Text(u, sub).FontSize(10.5).TextColor(p.TextSecondary).SingleLine()
 			})
 			ui.Icon(u, theme.IconChevronR).FontSize(12.5).TextColor(p.TextSecondary)
@@ -259,13 +274,13 @@ func (c *Controller) openServerInfo() {
 
 func (c *Controller) renderServerInfoButton(u *ui.Context, p theme.Palette, key string) {
 	if w, _ := u.Size(); w < 324 {
-		if compactIconButton(u, p, key, "服务器信息", theme.IconServer, false).HasPopup(ui.PopupDialog).Clicked() {
+		if compactIconButton(u, p, key, trUI("服务器信息"), theme.IconServer, false).HasPopup(ui.PopupDialog).Clicked() {
 			c.openServerInfo()
 		}
 		return
 	}
 	btn := applyPressMicro(ui.ButtonBase(u.Key(key)).Height(controlSize(u, 27)).Padding(0, 8).
-		Shrink(0).Gap(5).Radius(7).AlignItems(ui.Center).Label("服务器信息").HasPopup(ui.PopupDialog))
+		Shrink(0).Gap(5).Radius(7).AlignItems(ui.Center).Label(trUI("服务器信息")).HasPopup(ui.PopupDialog))
 	ink := p.TextSecondary
 	if btn.Pressed() {
 		btn.Background(p.AccentSoft)
@@ -276,7 +291,7 @@ func (c *Controller) renderServerInfoButton(u *ui.Context, p theme.Palette, key 
 	}
 	btn.Children(func() {
 		ui.Icon(u, theme.IconServer).FontSize(13).TextColor(ink)
-		ui.Text(u, "服务器信息").FontSize(11.5).TextColor(ink).SingleLine()
+		ui.Text(u, trUI("服务器信息")).FontSize(11.5).TextColor(ink).SingleLine()
 	})
 	if btn.Clicked() {
 		c.openServerInfo()
@@ -350,6 +365,7 @@ type serverRouteViewKey struct {
 const (
 	serverOverviewTab = iota
 	serverIPTab
+	serverHistoryTab
 	serverHardwareTab
 	serverStorageTab
 	serverNetworkTab
@@ -357,7 +373,7 @@ const (
 	serverEnvironmentTab
 )
 
-var serverTabs = [...]string{"概览", "IP 线路与纯净度", "硬件与系统", "存储挂载", "网络与端口", "进程与服务", "容器与环境"}
+var serverTabs = [...]string{"概览", "IP 线路与纯净度", "历史曲线", "硬件与系统", "存储挂载", "网络与端口", "进程与服务", "容器与环境"}
 
 type serverInfoProbes struct {
 	detail func(context.Context, *gossh.Client) (core.ServerDetailSnapshot, error)
@@ -453,13 +469,13 @@ func (c *Controller) collectServerInfo(key serverRouteViewKey, v *serverInfoView
 			v.detailCancel = nil
 			cancel()
 			if err != nil {
-				v.detailError = "服务器详情获取失败，请刷新重试"
+				v.detailError = trUI("服务器详情获取失败，请刷新重试")
 				if errors.Is(err, context.DeadlineExceeded) {
-					v.detailError = "服务器详情查询超时，请刷新重试"
+					v.detailError = trUI("服务器详情查询超时，请刷新重试")
 				}
 			}
 			if d.UpdatedAt != 0 && (err == nil || d.SystemTime != "") {
-				v.detail, v.detailError = &d, d.ErrorNote
+				v.detail, v.detailError = &d, trUI(d.ErrorNote)
 			}
 			v.publish(key.tab)
 			// With a relayed hostname there may be no trustworthy SSH peer
@@ -476,7 +492,7 @@ func (c *Controller) lookupServerRoute(key serverRouteViewKey, v *serverInfoView
 		return
 	}
 	local := key.tab.IsLocal
-	path, peer, target := "本机网络", "", ""
+	path, peer, target := trUI("本机网络"), "", ""
 	if !local {
 		var relayed bool
 		path, relayed = c.serverConnectionPath(key.tab.ConnCfg)
@@ -508,7 +524,7 @@ func (c *Controller) lookupServerRoute(key serverRouteViewKey, v *serverInfoView
 	go func() {
 		var info core.NetworkRouteInfo
 		if !local && target == "" {
-			info.LookupNote = "暂未获取 SSH 对端 IP"
+			info.LookupNote = trUI("暂未获取 SSH 对端 IP")
 		} else {
 			info = probes.purity(ctx, target, force)
 		}
@@ -551,7 +567,7 @@ func (c *Controller) lookupSelectedIP(key serverRouteViewKey, v *serverInfoView,
 func (c *Controller) submitServerIP(key serverRouteViewKey, v *serverInfoView, probes serverInfoProbes) {
 	a, err := netip.ParseAddr(strings.TrimSpace(v.draft))
 	if err != nil {
-		v.inputError = "请输入有效的 IPv4 或 IPv6 地址"
+		v.inputError = trUI("请输入有效的 IPv4 或 IPv6 地址")
 		return
 	}
 	target := a.WithZone("").Unmap().String()
@@ -571,7 +587,7 @@ func firstServerValue(values ...string) string {
 
 func serverSensitiveValue(text string, mask bool) string {
 	if text != "" && text != "—" && mask {
-		return "已隐藏"
+		return trUI("已隐藏")
 	}
 	return text
 }
@@ -587,7 +603,7 @@ func (c *Controller) serverRoutePath(tab *SessionTab) string {
 	path := tab.Metrics.Route.ConnectionPath
 	if path == "" {
 		if tab.IsLocal {
-			return "本机网络"
+			return trUI("本机网络")
 		}
 		path, _ = c.serverConnectionPath(tab.ConnCfg)
 	}
@@ -595,9 +611,22 @@ func (c *Controller) serverRoutePath(tab *SessionTab) string {
 		if kind, _, ok := strings.Cut(path, "："); ok {
 			masked := kind + "：•••"
 			if strings.Contains(path, "（代理：") {
-				masked += "（经代理）"
+				masked += trUI("（经代理）")
 			}
 			path = masked
+		}
+	}
+	if desktopEnglish.Load() {
+		if path == "直连" {
+			return trUI(path)
+		}
+		for _, prefix := range []string{"经跳板机：", "经代理："} {
+			if rest, ok := strings.CutPrefix(path, prefix); ok {
+				if hops, proxy, ok := strings.Cut(rest, "（代理："); ok {
+					rest = hops + trUI("（代理：") + strings.TrimSuffix(proxy, "）") + ")"
+				}
+				return trUI(prefix) + rest
+			}
 		}
 	}
 	return path
@@ -605,34 +634,34 @@ func (c *Controller) serverRoutePath(tab *SessionTab) string {
 
 func (c *Controller) serverRouteRows(tab *SessionTab) []serverInfoRow {
 	info := tab.Metrics.Route
-	label, peer := "服务器 IP", info.PeerIP
+	label, peer := trUI("服务器 IP"), info.PeerIP
 	if tab.IsLocal {
-		label, peer = "本机出口 IP", firstServerValue(info.PublicIP, info.EgressIPv4, info.EgressIPv6)
+		label, peer = trUI("本机出口 IP"), firstServerValue(info.PublicIP, info.EgressIPv4, info.EgressIPv6)
 	}
 	peer = firstServerValue(serverIPDisplay(peer, c.PrivacyMask), "—")
-	line := info.LineSummary
+	line := trUI(info.LineSummary)
 	switch {
 	case info.LookupPending:
-		line = "正在查询线路…"
+		line = trUI("正在查询线路…")
 	case info.LookupNote == "内网地址" || info.LookupNote == "链路本地地址" || info.LookupNote == "运营商共享地址":
-		line = "内网地址"
+		line = trUI("内网地址")
 	case info.LookupNote == "回环地址", info.LookupNote == "特殊用途地址":
-		line = info.LineSummary
+		line = trUI(info.LineSummary)
 	case c.PrivacyMask && line != "":
-		line = "已隐藏"
+		line = trUI("已隐藏")
 	case line == "":
-		line = info.LookupNote
+		line = trUI(info.LookupNote)
 	}
 	if line == "" {
-		line = "未获取线路"
+		line = trUI("未获取线路")
 	}
-	return []serverInfoRow{{"连接方式", c.serverRoutePath(tab)}, {label, peer}, {"IP 线路", line}}
+	return []serverInfoRow{{trUI("连接方式"), c.serverRoutePath(tab)}, {label, peer}, {trUI("IP 线路"), line}}
 }
 
 func (c *Controller) renderServerRouteRows(u *ui.Context, p theme.Palette, tab *SessionTab) {
 	for _, row := range c.serverRouteRows(tab) {
 		var tag string
-		if row.label == "服务器 IP" || row.label == "本机出口 IP" {
+		if row.label == trUI("服务器 IP") || row.label == trUI("本机出口 IP") {
 			tag = tab.Metrics.Route.IPVersion
 		}
 		renderServerTaggedRow(u, p, row, tag)
@@ -641,7 +670,7 @@ func (c *Controller) renderServerRouteRows(u *ui.Context, p theme.Palette, tab *
 
 func (c *Controller) serverIdentityRows(tab *SessionTab) []serverInfoRow {
 	m := tab.Metrics
-	endpoint := "本机 Shell"
+	endpoint := trUI("本机 Shell")
 	if !tab.IsLocal {
 		endpoint = c.maskEndpoint(tab.ConnCfg.Username, tab.ConnCfg.Host, tab.ConnCfg.Port)
 	}
@@ -650,16 +679,16 @@ func (c *Controller) serverIdentityRows(tab *SessionTab) []serverInfoRow {
 		osDisplay = m.OSRelease
 	}
 	rows := []serverInfoRow{
-		{"主机名", displayConnectionEndpoint(m.Hostname, 0, c.PrivacyMask)},
-		{"连接端点", endpoint},
-		{"操作系统", osDisplay},
-		{"内核版本", m.OSRelease},
+		{trUI("主机名"), displayConnectionEndpoint(m.Hostname, 0, c.PrivacyMask)},
+		{trUI("连接端点"), endpoint},
+		{trUI("操作系统"), osDisplay},
+		{trUI("内核版本"), m.OSRelease},
 	}
 	if m.UptimeSec > 0 {
-		rows = append(rows, serverInfoRow{"运行时长", monitor.FormatUptime(m.UptimeSec)})
+		rows = append(rows, serverInfoRow{trUI("运行时长"), displayUptime(m.UptimeSec)})
 	}
 	if m.LoadAvailable {
-		rows = append(rows, serverInfoRow{"负载 1/5/15 分", fmt.Sprintf("%.2f / %.2f / %.2f", m.Load1, m.Load5, m.Load15)})
+		rows = append(rows, serverInfoRow{trUI("负载 1/5/15 分"), fmt.Sprintf("%.2f / %.2f / %.2f", m.Load1, m.Load5, m.Load15)})
 	}
 	return rows
 }
@@ -667,19 +696,19 @@ func (c *Controller) serverIdentityRows(tab *SessionTab) []serverInfoRow {
 func (c *Controller) serverHardwareRows(m core.HostMetricsSnapshot) []serverInfoRow {
 	model := vault.RedactDisplay(m.CPUModel, c.PrivacyMask)
 	if model == "" && m.CPUCoreModels == "" && m.UpdatedAt != 0 && !m.Unsupported {
-		model = "系统未提供"
+		model = trUI("系统未提供")
 	}
 	logical := ""
 	if m.CPUCores > 0 {
 		logical = strconv.Itoa(m.CPUCores)
 	}
 	return []serverInfoRow{
-		{"CPU 型号", model},
-		{"CPU 核心型号", m.CPUCoreModels},
-		{"CPU 标识", m.CPUIdentifiers},
-		{"逻辑处理器", logical},
-		{"CPU 架构", m.Arch},
-		{"设备型号", vault.RedactDisplay(m.SystemModel, c.PrivacyMask)},
+		{trUI("CPU 型号"), model},
+		{trUI("CPU 核心型号"), m.CPUCoreModels},
+		{trUI("CPU 标识"), m.CPUIdentifiers},
+		{trUI("逻辑处理器"), logical},
+		{trUI("CPU 架构"), m.Arch},
+		{trUI("设备型号"), vault.RedactDisplay(m.SystemModel, c.PrivacyMask)},
 	}
 }
 
@@ -690,11 +719,11 @@ func (c *Controller) formatServerSummaryText(tab *SessionTab, selected ...*core.
 	m := tab.Metrics
 	var lines []string
 	add := func(label, value string) {
-		if value != "" && value != "—" && value != "系统未提供" {
+		if value != "" && value != "—" && value != trUI("系统未提供") {
 			lines = append(lines, label+": "+value)
 		}
 	}
-	add("会话", displayConnectionEndpoint(tab.Title, 0, c.PrivacyMask))
+	add(trUI("会话"), displayConnectionEndpoint(tab.Title, 0, c.PrivacyMask))
 	for _, row := range c.serverHardwareRows(m) {
 		add(row.label, row.value)
 	}
@@ -702,57 +731,57 @@ func (c *Controller) formatServerSummaryText(tab *SessionTab, selected ...*core.
 		add(row.label, row.value)
 	}
 	for _, row := range c.serverRouteRows(tab) {
-		if (row.label == "服务器 IP" || row.label == "本机出口 IP") && row.value != "—" && m.Route.IPVersion != "" {
+		if (row.label == trUI("服务器 IP") || row.label == trUI("本机出口 IP")) && row.value != "—" && m.Route.IPVersion != "" {
 			row.value += " · " + m.Route.IPVersion
 		}
 		add(row.label, row.value)
 	}
-	add("出口 IPv4", serverIPDisplay(m.Route.EgressIPv4, c.PrivacyMask))
-	add("出口 IPv6", serverIPDisplay(m.Route.EgressIPv6, c.PrivacyMask))
+	add(trUI("出口 IPv4"), serverIPDisplay(m.Route.EgressIPv4, c.PrivacyMask))
+	add(trUI("出口 IPv6"), serverIPDisplay(m.Route.EgressIPv6, c.PrivacyMask))
 	route := m.Route
 	if len(selected) > 0 && selected[0] != nil {
 		route = *selected[0]
-		add("检测线路", serverSensitiveValue(routeLineLabel(route), c.PrivacyMask))
+		add(trUI("检测线路"), serverSensitiveValue(routeLineLabel(route), c.PrivacyMask))
 	}
 	if report := route.Purity; report != nil {
-		add("检测目标", serverIPDisplay(report.TargetIP, c.PrivacyMask))
-		add("IP 纯净度", purityVerdict(report))
-		add("检测状态", report.ErrorNote)
-		add("IP 类型", report.UsageType)
-		add("原生 / 广播", nativeIPDisplay(report.NativeIPHint, c.PrivacyMask))
+		add(trUI("检测目标"), serverIPDisplay(report.TargetIP, c.PrivacyMask))
+		add(trUI("IP 纯净度"), purityVerdict(report))
+		add(trUI("检测状态"), trUI(report.ErrorNote))
+		add(trUI("IP 类型"), report.UsageType)
+		add(trUI("原生 / 广播"), nativeIPDisplay(report.NativeIPHint, c.PrivacyMask))
 		add("DNSBL", dnsblSummary(report))
 	}
-	add("归属地", serverSensitiveValue(routeLocation(route), c.PrivacyMask))
-	add("BGP 前缀", serverSensitiveValue(route.BGPPrefix, c.PrivacyMask))
-	add("反向解析", serverSensitiveValue(route.ReverseDNS, c.PrivacyMask))
+	add(trUI("归属地"), serverSensitiveValue(routeLocation(route), c.PrivacyMask))
+	add(trUI("BGP 前缀"), serverSensitiveValue(route.BGPPrefix, c.PrivacyMask))
+	add(trUI("反向解析"), serverSensitiveValue(route.ReverseDNS, c.PrivacyMask))
 	if m.Detail != nil {
 		d := m.Detail
-		add("物理核心", serverCount(d.CPUPhysicalCores, d.CPUPhysicalCores > 0))
-		add("主频", d.CPUMHz)
-		add("CPU 缓存", d.CPUCache)
-		add("虚拟化", serverVirtDisplay(d.Virtualization))
-		add("TCP 拥塞算法", d.TCPCongestion)
-		add("网卡", serverCount(len(d.Interfaces), len(d.Interfaces) > 0))
-		add("监听端口", serverCount(len(d.ListeningPorts), len(d.ListeningPorts) > 0))
-		add("默认网关", serverIPDisplay(d.DefaultGateway, c.PrivacyMask))
+		add(trUI("物理核心"), serverCount(d.CPUPhysicalCores, d.CPUPhysicalCores > 0))
+		add(trUI("主频"), d.CPUMHz)
+		add(trUI("CPU 缓存"), d.CPUCache)
+		add(trUI("虚拟化"), serverVirtDisplay(d.Virtualization))
+		add(trUI("TCP 拥塞算法"), d.TCPCongestion)
+		add(trUI("网卡"), serverCount(len(d.Interfaces), len(d.Interfaces) > 0))
+		add(trUI("监听端口"), serverCount(len(d.ListeningPorts), len(d.ListeningPorts) > 0))
+		add(trUI("默认网关"), serverIPDisplay(d.DefaultGateway, c.PrivacyMask))
 		add("DNS", serverSensitiveValue(strings.Join(d.DNSServers, " / "), c.PrivacyMask))
 	}
-	add("处理器占用", sampledCPU(m))
-	add("内存", usageValue(m.MemUsedBytes, m.MemTotalBytes))
+	add(trUI("处理器占用"), sampledCPU(m))
+	add(trUI("内存"), usageValue(m.MemUsedBytes, m.MemTotalBytes))
 	for _, d := range m.Disks {
-		add("存储 "+vault.RedactDisplay(d.Mount, c.PrivacyMask), usageValue(d.UsedBytes, d.TotalBytes))
+		add(trUI("存储 ")+vault.RedactDisplay(d.Mount, c.PrivacyMask), usageValue(d.UsedBytes, d.TotalBytes))
 	}
-	add("交换空间", usageValue(m.SwapUsedBytes, m.SwapTotalBytes))
+	add(trUI("交换空间"), usageValue(m.SwapUsedBytes, m.SwapTotalBytes))
 	if !tab.IsLocal {
-		add("握手延迟", tab.RTTText)
+		add(trUI("握手延迟"), tab.RTTText)
 	}
 	if m.NetAvailable {
-		add("累计接收", compactBytes(m.NetRxTotal))
-		add("累计发送", compactBytes(m.NetTxTotal))
+		add(trUI("累计接收"), compactBytes(m.NetRxTotal))
+		add(trUI("累计发送"), compactBytes(m.NetTxTotal))
 	}
 	if m.NetRateReady {
-		add("实时下行", sampledNetworkRate(true, m.NetRxBps))
-		add("实时上行", sampledNetworkRate(true, m.NetTxBps))
+		add(trUI("实时下行"), sampledNetworkRate(true, m.NetRxBps))
+		add(trUI("实时上行"), sampledNetworkRate(true, m.NetTxBps))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -881,16 +910,16 @@ func (c *Controller) renderServerInfoModalWithProbes(u *ui.Context, p theme.Pale
 				ui.Row(u).Size(30, 30).Radius(theme.RadiusGroup).Background(p.AccentSoft).Justify(ui.Center).AlignItems(ui.Center).Shrink(0).Children(func() {
 					ui.Icon(u, theme.IconServer).FontSize(15).TextColor(p.Accent)
 				})
-				ui.Text(u, "服务器信息").FontSize(15).FontWeight(600).TextColor(p.TextPrimary).SingleLine()
-				tag := "SSH 远端"
+				ui.Text(u, trUI("服务器信息")).FontSize(15).FontWeight(600).TextColor(p.TextPrimary).SingleLine()
+				tag := trUI("SSH 远端")
 				if tab.IsLocal {
-					tag = "本机环境"
+					tag = trUI("本机环境")
 				}
 				if w >= 270 {
 					ui.Text(u, tag).FontSize(11.5).TextColor(p.TextSecondary).SingleLine()
 				}
 				ui.Spacer(u)
-				if closeButton(u, p, "srv-info-x", "关闭服务器信息", 28).Clicked() {
+				if closeButton(u, p, "srv-info-x", trUI("关闭服务器信息"), 28).Clicked() {
 					c.ServerInfoModalOpen = false
 				}
 			})
@@ -908,6 +937,8 @@ func (c *Controller) renderServerInfoModalWithProbes(u *ui.Context, p theme.Pale
 						}
 					}
 					switch c.ServerInfoPanel {
+					case serverHistoryTab:
+						renderHistoryCharts(u, p, tab)
 					case serverIPTab:
 						c.renderServerIP(u, p, key, v, probes, width)
 					case serverHardwareTab:
@@ -932,7 +963,7 @@ func (c *Controller) renderServerInfoModalWithProbes(u *ui.Context, p theme.Pale
 				}
 				busy := tab.RefreshingVitals || v.refreshing
 				refreshDisabled := busy || (!canRefreshMetrics(tab) && !key.canCollect() && v.selection == nil)
-				if renderServerAction(u, p, "srv-info-refresh", "刷新", refreshIcon, refreshDisabled, busy).Clicked() {
+				if renderServerAction(u, p, "srv-info-refresh", trUI("刷新"), refreshIcon, refreshDisabled, busy).Clicked() {
 					v.refreshing = true
 					c.collectServerInfo(key, v, probes)
 					if v.selection != nil {
@@ -943,19 +974,19 @@ func (c *Controller) renderServerInfoModalWithProbes(u *ui.Context, p theme.Pale
 					c.RefreshSessionMetricsNow(tab)
 				}
 				if m.UpdatedAt > 0 && w >= 440 {
-					ui.Text(u, "采样 "+time.Unix(m.UpdatedAt, 0).Format("15:04:05")).FontSize(11).TextColor(p.TextSecondary).SingleLine()
+					ui.Text(u, trUI("采样 ")+time.Unix(m.UpdatedAt, 0).Format("15:04:05")).FontSize(11).TextColor(p.TextSecondary).SingleLine()
 				}
 				ui.Spacer(u)
-				if renderServerAction(u, p, "srv-info-copy", "复制信息", copyIcon, false, false).Clicked() {
+				if renderServerAction(u, p, "srv-info-copy", trUI("复制信息"), copyIcon, false, false).Clicked() {
 					u.Services().WriteClipboard(c.formatServerSummaryText(tab, v.selection))
-					c.PushToast(ToastSuccess, "已复制服务器信息")
+					c.PushToast(ToastSuccess, trUI("已复制服务器信息"))
 				}
-				if renderServerAction(u, p, "srv-info-close", "关闭", nil, false, false).Clicked() {
+				if renderServerAction(u, p, "srv-info-close", trUI("关闭"), nil, false, false).Clicked() {
 					c.ServerInfoModalOpen = false
 				}
 			})
 		})
-	}, "服务器信息")
+	}, trUI("服务器信息"))
 	if !c.ServerInfoModalOpen && view != nil {
 		view.stop()
 		view.publish(tab)
@@ -968,6 +999,7 @@ func (c *Controller) renderServerInfoTabs(u *ui.Context, p theme.Palette) {
 	lastActive := ui.Local(strip, "active", func() int { return -1 })
 	strip.Children(func() {
 		for idx, label := range serverTabs {
+			label = trUI(label)
 			active := c.ServerInfoPanel == idx
 			btn := applyPressMicro(ui.ButtonBase(u.Key(idx)).Label(label).Selected(active).Shrink(0).
 				Height(controlSize(u, 28)).Padding(0, 11).Radius(theme.RadiusGroup).AlignItems(ui.Center))
@@ -1013,7 +1045,7 @@ func renderDetailStatus(u *ui.Context, p theme.Palette, v *serverInfoView) {
 		if v.detail == nil {
 			ui.Row(u).Gap(7).AlignItems(ui.Center).Children(func() {
 				ui.Spinner(u).FontSize(12).TextColor(p.Accent)
-				renderServerQuiet(u, p, "正在采集服务器详情…")
+				renderServerQuiet(u, p, trUI("正在采集服务器详情…"))
 			})
 		}
 		return
@@ -1046,7 +1078,7 @@ func serverMetricBytes(n uint64, known bool) string {
 
 func serverVirtDisplay(v string) string {
 	if v == "none" {
-		return "未检测到"
+		return trUI("未检测到")
 	}
 	return v
 }
@@ -1059,18 +1091,18 @@ func (c *Controller) renderServerOverview(u *ui.Context, p theme.Palette, tab *S
 	cpu := func() { renderServerMetricCard(u, p, theme.IconCpu, "CPU", sampledCPU(m), m.CPUPercent) }
 	memory := func() {
 		value := serverMetricBytes(m.MemUsedBytes, m.MemTotalBytes > 0)
-		renderServerMetricCard(u, p, theme.IconActivity, "物理内存", value, percent(m.MemUsedBytes, m.MemTotalBytes))
+		renderServerMetricCard(u, p, theme.IconActivity, trUI("物理内存"), value, percent(m.MemUsedBytes, m.MemTotalBytes))
 	}
 	disk := func() {
 		value := "—"
 		if m.DiskTotalBytes > 0 {
 			value = fmt.Sprintf("%.0f%%", m.DiskUsedPct)
 		}
-		renderServerMetricCard(u, p, theme.IconHardDrive, "磁盘占用", value, m.DiskUsedPct)
+		renderServerMetricCard(u, p, theme.IconHardDrive, trUI("磁盘占用"), value, m.DiskUsedPct)
 	}
 	network := func() {
 		ui.Column(u).Basis(0).Grow(1).MinWidth(0).Padding(11, 13).Gap(4).Radius(theme.RadiusGroup).Background(p.SubSheet).Children(func() {
-			ui.Text(u, "实时网络").FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
+			ui.Text(u, trUI("实时网络")).FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
 			ui.Text(u, "↓ "+sampledNetworkRate(m.NetRateReady, m.NetRxBps)).Font(theme.ContextMono(u)).FontSize(13).TextColor(p.Accent).SingleLine()
 			ui.Text(u, "↑ "+sampledNetworkRate(m.NetRateReady, m.NetTxBps)).Font(theme.ContextMono(u)).FontSize(12).TextColor(p.TextPrimary).SingleLine()
 		})
@@ -1085,15 +1117,15 @@ func (c *Controller) renderServerOverview(u *ui.Context, p theme.Palette, tab *S
 	}
 
 	hardware := func() {
-		renderServerSection(u, p, "系统与硬件", func() {
+		renderServerSection(u, p, trUI("系统与硬件"), func() {
 			for _, row := range c.serverHardwareRows(m) {
 				renderServerInfoRow(u, p, row)
 			}
-			renderServerInfoRow(u, p, serverInfoRow{"虚拟化", serverVirtDisplay(d.Virtualization)})
+			renderServerInfoRow(u, p, serverInfoRow{trUI("虚拟化"), serverVirtDisplay(d.Virtualization)})
 		})
 	}
 	system := func() {
-		renderServerSection(u, p, "系统与连接", func() {
+		renderServerSection(u, p, trUI("系统与连接"), func() {
 			for _, row := range c.serverIdentityRows(tab) {
 				renderServerInfoRow(u, p, row)
 			}
@@ -1116,12 +1148,12 @@ func (c *Controller) renderServerOverview(u *ui.Context, p theme.Palette, tab *S
 		hardware()
 		system()
 	}
-	renderServerSection(u, p, "IP 线路与纯净度速览", func() {
+	renderServerSection(u, p, trUI("IP 线路与纯净度速览"), func() {
 		c.renderServerRouteRows(u, p, tab)
 		if verdict := purityVerdict(m.Route.Purity); verdict != "" {
-			renderServerInfoRow(u, p, serverInfoRow{"纯净度", verdict})
+			renderServerInfoRow(u, p, serverInfoRow{trUI("纯净度"), verdict})
 		}
-		if renderServerAction(u, p, "srv-open-ip", "查看完整 IP 体检 →", nil, false, false).AlignSelf(ui.Start).Clicked() {
+		if renderServerAction(u, p, "srv-open-ip", trUI("查看完整 IP 体检 →"), nil, false, false).AlignSelf(ui.Start).Clicked() {
 			c.ServerInfoPanel = serverIPTab
 		}
 	})
@@ -1131,14 +1163,19 @@ func purityVerdict(r *core.IPPurityReport) string {
 	if r == nil || r.Grade == "" {
 		return ""
 	}
-	return fmt.Sprintf("%d/100 · %s", r.Score, r.Grade)
+	return fmt.Sprintf("%d/100 · %s", r.Score, trUI(r.Grade))
 }
 
 func nativeIPDisplay(hint string, mask bool) string {
-	if mask && strings.HasPrefix(hint, "广播 IP") {
-		return "广播 IP"
+	if strings.HasPrefix(hint, "广播 IP") {
+		if mask {
+			return trUI("广播 IP")
+		}
+		if desktopEnglish.Load() {
+			return strings.NewReplacer("广播 IP（AS 归属 ", "Announced IP (AS: ", " / 定位 ", " / Location: ", "）", ")").Replace(hint)
+		}
 	}
-	return hint
+	return trUI(hint)
 }
 
 func routeLocation(r core.NetworkRouteInfo) string {
@@ -1152,7 +1189,7 @@ func routeLocation(r core.NetworkRouteInfo) string {
 }
 
 func routeLineLabel(r core.NetworkRouteInfo) string {
-	line := r.LineSummary
+	line := trUI(r.LineSummary)
 	if r.ASN != "" {
 		line = strings.TrimPrefix(line, r.ASN+" · ")
 	}
@@ -1197,7 +1234,7 @@ func renderServerPill(u *ui.Context, p theme.Palette, label, tone string) {
 }
 
 func (c *Controller) renderServerIP(u *ui.Context, p theme.Palette, key serverRouteViewKey, v *serverInfoView, probes serverInfoProbes, width float32) {
-	const placeholder = "输入任意 IPv4 / IPv6 查询纯净度"
+	placeholder := trUI("输入任意 IPv4 / IPv6 查询纯净度")
 	server := key.tab.Metrics.Route
 	var submit, useServer bool
 	field := func() {
@@ -1215,14 +1252,14 @@ func (c *Controller) renderServerIP(u *ui.Context, p theme.Palette, key serverRo
 		})
 	}
 	actions := func() {
-		query := renderServerAction(u, p, "srv-ip-submit", "查询", nil, false, false)
+		query := renderServerAction(u, p, "srv-ip-submit", trUI("查询"), nil, false, false)
 		if !query.Pressed() && !query.Hovered() {
 			query.Background(p.AccentSoft)
 		}
 		if query.Clicked() {
 			submit = true
 		}
-		if renderServerAction(u, p, "srv-ip-server", "测本服务器", nil, !key.canCollect() && server.Purity == nil, false).Clicked() {
+		if renderServerAction(u, p, "srv-ip-server", trUI("测本服务器"), nil, !key.canCollect() && server.Purity == nil, false).Clicked() {
 			useServer = true
 		}
 	}
@@ -1250,14 +1287,14 @@ func (c *Controller) renderServerIP(u *ui.Context, p theme.Palette, key serverRo
 		info = *v.selection
 	}
 	c.renderPurityScore(u, p, info)
-	renderServerSection(u, p, "线路与归属地", func() {
-		renderServerInfoRow(u, p, serverInfoRow{"连接方式", c.serverRoutePath(key.tab)})
+	renderServerSection(u, p, trUI("线路与归属地"), func() {
+		renderServerInfoRow(u, p, serverInfoRow{trUI("连接方式"), c.serverRoutePath(key.tab)})
 		if !key.tab.IsLocal {
-			renderServerTaggedRow(u, p, serverInfoRow{"SSH 对端 IP", firstServerValue(serverIPDisplay(server.PeerIP, c.PrivacyMask), "—")}, server.IPVersion)
+			renderServerTaggedRow(u, p, serverInfoRow{trUI("SSH 对端 IP"), firstServerValue(serverIPDisplay(server.PeerIP, c.PrivacyMask), "—")}, server.IPVersion)
 		}
 		ui.Row(u).FillWidth().Gap(6).Wrap().Children(func() {
 			for _, item := range []struct{ key, label, ip string }{
-				{"srv-ip-peer", "测 SSH 对端", server.PeerIP}, {"srv-ip-v4", "测出口 IPv4", server.EgressIPv4}, {"srv-ip-v6", "测出口 IPv6", server.EgressIPv6},
+				{"srv-ip-peer", trUI("测 SSH 对端"), server.PeerIP}, {"srv-ip-v4", trUI("测出口 IPv4"), server.EgressIPv4}, {"srv-ip-v6", trUI("测出口 IPv6"), server.EgressIPv6},
 			} {
 				if item.ip == "" || item.key == "srv-ip-peer" && key.tab.IsLocal {
 					continue
@@ -1269,30 +1306,30 @@ func (c *Controller) renderServerIP(u *ui.Context, p theme.Palette, key serverRo
 				}
 			}
 		})
-		v4, v6 := "出口 IPv4", "出口 IPv6"
+		v4, v6 := trUI("出口 IPv4"), trUI("出口 IPv6")
 		if key.tab.IsLocal {
-			v4, v6 = "本机出口 IPv4", "本机出口 IPv6"
+			v4, v6 = trUI("本机出口 IPv4"), trUI("本机出口 IPv6")
 		}
 		renderServerInfoRow(u, p, serverInfoRow{v4, firstServerValue(serverIPDisplay(server.EgressIPv4, c.PrivacyMask), "—")})
 		renderServerInfoRow(u, p, serverInfoRow{v6, firstServerValue(serverIPDisplay(server.EgressIPv6, c.PrivacyMask), "—")})
 		line := routeLineLabel(info)
 		switch info.LookupNote {
 		case "内网地址", "链路本地地址", "运营商共享地址":
-			line = "内网地址"
+			line = trUI("内网地址")
 		default:
 			line = serverSensitiveValue(line, c.PrivacyMask)
 		}
 		if line == "" {
-			line = info.LookupNote
+			line = trUI(info.LookupNote)
 		}
-		renderServerInfoRow(u, p, serverInfoRow{"IP 线路", firstServerValue(line, "—")})
-		for _, row := range []serverInfoRow{{"ASN", info.ASN}, {"运营商", info.ISP}, {"组织", info.Organization},
-			{"BGP 前缀", info.BGPPrefix}, {"互联网注册局", info.RIR}, {"国家 / 地区 / 城市", routeLocation(info)},
-			{"时区", info.Timezone}, {"反向解析 rDNS", info.ReverseDNS}} {
+		renderServerInfoRow(u, p, serverInfoRow{trUI("IP 线路"), firstServerValue(line, "—")})
+		for _, row := range []serverInfoRow{{"ASN", info.ASN}, {trUI("运营商"), info.ISP}, {trUI("组织"), info.Organization},
+			{trUI("BGP 前缀"), info.BGPPrefix}, {trUI("互联网注册局"), info.RIR}, {trUI("国家 / 地区 / 城市"), routeLocation(info)},
+			{trUI("时区"), info.Timezone}, {trUI("反向解析 rDNS"), info.ReverseDNS}} {
 			renderServerInfoRow(u, p, serverInfoRow{row.label, serverSensitiveValue(row.value, c.PrivacyMask)})
 		}
 		if !key.tab.IsLocal {
-			renderServerInfoRow(u, p, serverInfoRow{"握手延迟", key.tab.RTTText})
+			renderServerInfoRow(u, p, serverInfoRow{trUI("握手延迟"), key.tab.RTTText})
 		}
 	})
 	if report := info.Purity; report != nil && report.CheckedAt > 0 && !report.IsBogon {
@@ -1303,13 +1340,13 @@ func (c *Controller) renderServerIP(u *ui.Context, p theme.Palette, key serverRo
 
 func (c *Controller) renderPurityScore(u *ui.Context, p theme.Palette, info core.NetworkRouteInfo) {
 	report := info.Purity
-	title := "纯净度评分"
+	title := trUI("纯净度评分")
 	if report != nil && report.Grade != "" && report.ErrorNote != "" {
-		title = "纯净度参考评分"
+		title = trUI("纯净度参考评分")
 	}
 	renderServerSection(u, p, title, func() {
 		if report == nil && !info.LookupPending {
-			renderServerQuiet(u, p, firstServerValue(info.LookupNote, "选择 IP 开始检测"))
+			renderServerQuiet(u, p, firstServerValue(info.LookupNote, trUI("选择 IP 开始检测")))
 			return
 		}
 		if report != nil && report.TargetIP != "" {
@@ -1317,14 +1354,14 @@ func (c *Controller) renderPurityScore(u *ui.Context, p theme.Palette, info core
 			if serverRouteIP(report.TargetIP).Is6() {
 				family = "IPv6"
 			}
-			renderServerTaggedRow(u, p, serverInfoRow{"检测目标", serverIPDisplay(report.TargetIP, c.PrivacyMask)}, family)
+			renderServerTaggedRow(u, p, serverInfoRow{trUI("检测目标"), serverIPDisplay(report.TargetIP, c.PrivacyMask)}, family)
 		}
 		if report != nil && report.Grade != "" {
 			ui.Row(u).Gap(6).AlignItems(ui.Center).Wrap().FillWidth().Children(func() {
 				ui.Text(u, strconv.Itoa(report.Score)).Font(theme.ContextMono(u)).FontSize(37).FontWeight(600).FontFeatures("tnum").TextColor(p.TextPrimary)
 				ui.Text(u, "/ 100").Font(theme.ContextMono(u)).FontSize(15).TextColor(p.TextSecondary)
 				tone := map[string]string{"纯净": "green", "良好": "accent", "注意": "amber", "高风险": "red"}[report.Grade]
-				renderServerPill(u, p, report.Grade, tone)
+				renderServerPill(u, p, trUI(report.Grade), tone)
 				renderServerPill(u, p, report.UsageType, "neutral")
 				renderServerPill(u, p, nativeIPDisplay(report.NativeIPHint, c.PrivacyMask), "neutral")
 			})
@@ -1337,12 +1374,12 @@ func (c *Controller) renderPurityScore(u *ui.Context, p theme.Palette, info core
 		if info.LookupPending || report != nil && report.Pending {
 			ui.Row(u).Gap(7).AlignItems(ui.Center).Children(func() {
 				ui.Spinner(u).FontSize(12).TextColor(p.Accent)
-				renderServerQuiet(u, p, "正在查询线路…")
+				renderServerQuiet(u, p, trUI("正在查询线路…"))
 			})
 		}
 		if report != nil && report.CheckedAt > 0 {
 			if report.ErrorNote != "" {
-				renderServerQuiet(u, p, report.ErrorNote)
+				renderServerQuiet(u, p, trUI(report.ErrorNote))
 			}
 			stamp := time.Unix(report.CheckedAt, 0).Format("01-02 15:04:05")
 			if report.Source != "" {
@@ -1354,24 +1391,24 @@ func (c *Controller) renderPurityScore(u *ui.Context, p theme.Palette, info core
 }
 
 func (c *Controller) renderPurityRisks(u *ui.Context, p theme.Palette, r *core.IPPurityReport) {
-	renderServerSection(u, p, "风险画像", func() {
+	renderServerSection(u, p, trUI("风险画像"), func() {
 		ui.Row(u).FillWidth().Gap(6).Wrap().Children(func() {
 			for _, tag := range []struct {
 				id, name string
 				hit      bool
 			}{
-				{"proxy", "代理", r.IsProxy}, {"vpn", "VPN", r.IsVPN}, {"tor", "Tor", r.IsTor},
-				{"datacenter", "机房数据中心", r.IsDatacenter}, {"abuser", "滥用记录", r.IsAbuser},
-				{"crawler", "爬虫", r.IsCrawler}, {"relay", "中继", r.IsRelay}, {"mobile", "移动网络", r.IsMobile},
+				{"proxy", trUI("代理"), r.IsProxy}, {"vpn", "VPN", r.IsVPN}, {"tor", "Tor", r.IsTor},
+				{"datacenter", trUI("机房数据中心"), r.IsDatacenter}, {"abuser", trUI("滥用记录"), r.IsAbuser},
+				{"crawler", trUI("爬虫"), r.IsCrawler}, {"relay", trUI("中继"), r.IsRelay}, {"mobile", trUI("移动网络"), r.IsMobile},
 			} {
-				text, tone := "未提供", "neutral"
+				text, tone := trUI("未提供"), "neutral"
 				if tag.hit {
-					text, tone = "命中", "red"
+					text, tone = trUI("命中"), "red"
 					if tag.id == "datacenter" || tag.id == "mobile" {
-						text, tone = "是", "amber"
+						text, tone = trUI("是"), "amber"
 					}
 				} else if slices.Contains(r.KnownRisks, tag.id) {
-					text, tone = "未检出", "green"
+					text, tone = trUI("未检出"), "green"
 				}
 				renderServerPill(u, p, tag.name+" · "+text, tone)
 			}
@@ -1386,10 +1423,14 @@ func (c *Controller) renderPurityRisks(u *ui.Context, p theme.Palette, r *core.I
 			tone = "neutral"
 		}
 		ui.Row(u).Children(func() {
-			renderServerPill(u, p, "滥用评分 "+firstServerValue(r.AbuseScore, "未提供"), tone)
+			score := r.AbuseScore
+			if raw, level, ok := strings.Cut(score, " · "); ok {
+				score = raw + " · " + trUI(level)
+			}
+			renderServerPill(u, p, trUI("滥用评分 ")+firstServerValue(score, trUI("未提供")), tone)
 		})
 		for _, row := range []serverInfoRow{
-			{"组织类型", r.CompanyType}, {"ASN 类型", r.ASNType}, {"ASN 归属地", serverSensitiveValue(r.ASNCountry, c.PrivacyMask)},
+			{trUI("组织类型"), r.CompanyType}, {trUI("ASN 类型"), r.ASNType}, {trUI("ASN 归属地"), serverSensitiveValue(r.ASNCountry, c.PrivacyMask)},
 		} {
 			renderServerInfoRow(u, p, row)
 		}
@@ -1402,20 +1443,20 @@ func dnsblSummary(report *core.IPPurityReport) string {
 		return ""
 	}
 	if report.DNSBLChecked != total {
-		return fmt.Sprintf("%d/%d 已核实 · %d 命中", report.DNSBLChecked, total, report.DNSBLListed)
+		return fmt.Sprintf(trUI("%d/%d 已核实 · %d 命中"), report.DNSBLChecked, total, report.DNSBLListed)
 	}
 	if report.DNSBLListed == 0 {
-		return fmt.Sprintf("0/%d 未命中", total)
+		return fmt.Sprintf(trUI("0/%d 未命中"), total)
 	}
-	return fmt.Sprintf("%d/%d 命中", report.DNSBLListed, total)
+	return fmt.Sprintf(trUI("%d/%d 命中"), report.DNSBLListed, total)
 }
 
 func renderPurityDNSBL(u *ui.Context, p theme.Palette, r *core.IPPurityReport) {
-	renderServerSection(u, p, "DNSBL 黑名单检测", func() {
+	renderServerSection(u, p, trUI("DNSBL 黑名单检测"), func() {
 		if len(r.DNSBLResults) == 0 {
-			hint := "暂无名单结果"
+			hint := trUI("暂无名单结果")
 			if serverRouteIP(r.TargetIP).Is6() {
-				hint = "本次 IPv6 查询未运行 DNSBL"
+				hint = trUI("本次 IPv6 查询未运行 DNSBL")
 			}
 			renderServerQuiet(u, p, hint)
 			return
@@ -1429,12 +1470,12 @@ func renderPurityDNSBL(u *ui.Context, p theme.Palette, r *core.IPPurityReport) {
 		ui.Row(u).Children(func() { renderServerPill(u, p, dnsblSummary(r), tone) })
 		ui.Row(u).FillWidth().Gap(6).Wrap().Children(func() {
 			for _, list := range r.DNSBLResults {
-				text, tone := "未核实", "neutral"
+				text, tone := trUI("未核实"), "neutral"
 				switch {
 				case list.Listed && list.Checked:
-					text, tone = "命中", "red"
+					text, tone = trUI("命中"), "red"
 				case list.Checked:
-					text, tone = "未命中", "green"
+					text, tone = trUI("未命中"), "green"
 				}
 				renderServerPill(u, p, firstServerValue(list.Label, list.Zone)+" · "+text, tone)
 			}
@@ -1444,34 +1485,34 @@ func renderPurityDNSBL(u *ui.Context, p theme.Palette, r *core.IPPurityReport) {
 
 func (c *Controller) renderServerHardware(u *ui.Context, p theme.Palette, m core.HostMetricsSnapshot) {
 	d := serverDetail(m)
-	renderServerSection(u, p, "CPU 与设备", func() {
+	renderServerSection(u, p, trUI("CPU 与设备"), func() {
 		for _, row := range c.serverHardwareRows(m) {
 			renderServerInfoRow(u, p, row)
 		}
 		for _, row := range []serverInfoRow{
-			{"物理核心", serverCount(d.CPUPhysicalCores, d.CPUPhysicalCores > 0)}, {"主频", firstServerValue(d.CPUMHz, "—")},
-			{"缓存", firstServerValue(d.CPUCache, "—")}, {"虚拟化", firstServerValue(serverVirtDisplay(d.Virtualization), "—")},
+			{trUI("物理核心"), serverCount(d.CPUPhysicalCores, d.CPUPhysicalCores > 0)}, {trUI("主频"), firstServerValue(d.CPUMHz, "—")},
+			{trUI("缓存"), firstServerValue(d.CPUCache, "—")}, {trUI("虚拟化"), firstServerValue(serverVirtDisplay(d.Virtualization), "—")},
 		} {
 			renderServerInfoRow(u, p, row)
 		}
 	})
-	renderServerSection(u, p, "内存与缓存", func() {
-		for _, row := range []serverInfoRow{{"物理内存", serverMetricBytes(m.MemTotalBytes, false)},
-			{"已用", serverMetricBytes(m.MemUsedBytes, m.MemTotalBytes > 0)},
-			{"可用", serverMetricBytes(d.MemAvailableBytes, d.HasMemAvailable)},
+	renderServerSection(u, p, trUI("内存与缓存"), func() {
+		for _, row := range []serverInfoRow{{trUI("物理内存"), serverMetricBytes(m.MemTotalBytes, false)},
+			{trUI("已用"), serverMetricBytes(m.MemUsedBytes, m.MemTotalBytes > 0)},
+			{trUI("可用"), serverMetricBytes(d.MemAvailableBytes, d.HasMemAvailable)},
 			{"Buffers", serverMetricBytes(d.MemBuffersBytes, d.HasMemBuffers)}, {"Cached", serverMetricBytes(d.MemCachedBytes, d.HasMemCached)},
-			{"交换空间", usageValue(m.SwapUsedBytes, m.SwapTotalBytes)}} {
+			{trUI("交换空间"), usageValue(m.SwapUsedBytes, m.SwapTotalBytes)}} {
 			renderServerInfoRow(u, p, row)
 		}
 	})
-	renderServerSection(u, p, "系统与内核", func() {
+	renderServerSection(u, p, trUI("系统与内核"), func() {
 		clock := d.SystemTime
 		if c.PrivacyMask && len(clock) > len("2006-01-02 15:04:05") {
 			clock = clock[:len("2006-01-02 15:04:05")]
 		}
-		for _, row := range []serverInfoRow{{"操作系统", firstServerValue(m.PrettyOS, m.OSRelease)}, {"内核版本", m.OSRelease},
-			{"时区", serverSensitiveValue(d.Timezone, c.PrivacyMask)}, {"系统时间", clock},
-			{"TCP 拥塞算法", d.TCPCongestion}, {"文件描述符上限", d.FileLimit}, {"SELinux", d.SELinuxStatus}} {
+		for _, row := range []serverInfoRow{{trUI("操作系统"), firstServerValue(m.PrettyOS, m.OSRelease)}, {trUI("内核版本"), m.OSRelease},
+			{trUI("时区"), serverSensitiveValue(d.Timezone, c.PrivacyMask)}, {trUI("系统时间"), clock},
+			{trUI("TCP 拥塞算法"), d.TCPCongestion}, {trUI("文件描述符上限"), d.FileLimit}, {"SELinux", d.SELinuxStatus}} {
 			renderServerInfoRow(u, p, row)
 		}
 	})
@@ -1483,9 +1524,9 @@ func (c *Controller) renderServerStorage(u *ui.Context, p theme.Palette, m core.
 	if len(mounts) == 0 && m.DiskTotalBytes > 0 {
 		mounts = []core.DiskMountSnapshot{{Mount: m.DiskMount, UsedBytes: m.DiskUsedBytes, TotalBytes: m.DiskTotalBytes, UsedPct: m.DiskUsedPct}}
 	}
-	renderServerSection(u, p, "挂载点", func() {
+	renderServerSection(u, p, trUI("挂载点"), func() {
 		if len(mounts) == 0 && len(d.Inodes) == 0 {
-			renderServerQuiet(u, p, "暂无挂载点数据")
+			renderServerQuiet(u, p, trUI("暂无挂载点数据"))
 		}
 		for _, disk := range mounts {
 			ui.Column(u).FillWidth().Gap(4).Children(func() {
@@ -1494,46 +1535,46 @@ func (c *Controller) renderServerStorage(u *ui.Context, p theme.Palette, m core.
 				renderMetricLine(u, p, displayMetricFilesystem(disk.Filesystem, c.PrivacyMask), usageValue(disk.UsedBytes, disk.TotalBytes), false)
 				if i := slices.IndexFunc(d.Inodes, func(in core.DiskInodeMetric) bool { return in.Mount == disk.Mount }); i >= 0 {
 					in := d.Inodes[i]
-					renderServerInfoRow(u, p, serverInfoRow{"Inode 占用", fmt.Sprintf("%.0f%%  (%d / %d)", in.UsedPct, in.Used, in.Total)})
+					renderServerInfoRow(u, p, serverInfoRow{trUI("Inode 占用"), fmt.Sprintf("%.0f%%  (%d / %d)", in.UsedPct, in.Used, in.Total)})
 				}
 			})
 		}
 		if len(mounts) == 0 {
 			for _, in := range d.Inodes {
-				renderMetricGauge(u, p, vault.RedactDisplay(in.Mount, c.PrivacyMask)+" · Inode 占用", fmt.Sprintf("%.0f%%", in.UsedPct), in.UsedPct)
+				renderMetricGauge(u, p, vault.RedactDisplay(in.Mount, c.PrivacyMask)+trUI(" · Inode 占用"), fmt.Sprintf("%.0f%%", in.UsedPct), in.UsedPct)
 			}
 		}
 	})
-	renderServerSection(u, p, "块设备", func() {
+	renderServerSection(u, p, trUI("块设备"), func() {
 		if len(d.BlockDevices) == 0 {
-			renderServerQuiet(u, p, "暂无块设备数据")
+			renderServerQuiet(u, p, trUI("暂无块设备数据"))
 			return
 		}
 		rows := make([][]string, 0, len(d.BlockDevices))
 		for _, b := range d.BlockDevices {
 			rows = append(rows, []string{b.Name, b.Size, b.Type, b.Model, displayMetricFilesystem(b.Mount, c.PrivacyMask)})
 		}
-		renderServerTable(u, p, "srv-blocks", []serverColumn{{"设备", 76}, {"容量", 66}, {"类型", 70}, {"型号", 164}, {"挂载点", 95}}, rows)
+		renderServerTable(u, p, "srv-blocks", []serverColumn{{trUI("设备"), 76}, {trUI("容量"), 66}, {trUI("类型"), 70}, {trUI("型号"), 164}, {trUI("挂载点"), 95}}, rows)
 	})
-	renderServerSection(u, p, "交换空间", func() {
-		renderMetricGauge(u, p, "已用 / 总量", usageValue(m.SwapUsedBytes, m.SwapTotalBytes), percent(m.SwapUsedBytes, m.SwapTotalBytes))
+	renderServerSection(u, p, trUI("交换空间"), func() {
+		renderMetricGauge(u, p, trUI("已用 / 总量"), usageValue(m.SwapUsedBytes, m.SwapTotalBytes), percent(m.SwapUsedBytes, m.SwapTotalBytes))
 	})
 }
 
 func (c *Controller) renderServerNetwork(u *ui.Context, p theme.Palette, tab *SessionTab) {
 	m, d := tab.Metrics, serverDetail(tab.Metrics)
 	ui.Row(u).FillWidth().Gap(8).Children(func() {
-		renderServerMetricCard(u, p, theme.IconActivity, "↓ 实时下行", sampledNetworkRate(m.NetRateReady, m.NetRxBps), -1)
-		renderServerMetricCard(u, p, theme.IconActivity, "↑ 实时上行", sampledNetworkRate(m.NetRateReady, m.NetTxBps), -1)
+		renderServerMetricCard(u, p, theme.IconActivity, trUI("↓ 实时下行"), sampledNetworkRate(m.NetRateReady, m.NetRxBps), -1)
+		renderServerMetricCard(u, p, theme.IconActivity, trUI("↑ 实时上行"), sampledNetworkRate(m.NetRateReady, m.NetTxBps), -1)
 	})
-	renderServerSection(u, p, "流量与连接", func() {
-		renderServerInfoRow(u, p, serverInfoRow{"累计接收", serverMetricBytes(m.NetRxTotal, m.NetAvailable)})
-		renderServerInfoRow(u, p, serverInfoRow{"累计发送", serverMetricBytes(m.NetTxTotal, m.NetAvailable)})
+	renderServerSection(u, p, trUI("流量与连接"), func() {
+		renderServerInfoRow(u, p, serverInfoRow{trUI("累计接收"), serverMetricBytes(m.NetRxTotal, m.NetAvailable)})
+		renderServerInfoRow(u, p, serverInfoRow{trUI("累计发送"), serverMetricBytes(m.NetTxTotal, m.NetAvailable)})
 		if !tab.IsLocal {
-			renderServerInfoRow(u, p, serverInfoRow{"握手延迟", firstServerValue(tab.RTTText, "—")})
+			renderServerInfoRow(u, p, serverInfoRow{trUI("握手延迟"), firstServerValue(tab.RTTText, "—")})
 		}
-		renderServerInfoRow(u, p, serverInfoRow{"默认网关", firstServerValue(serverIPDisplay(d.DefaultGateway, c.PrivacyMask), "—")})
-		renderServerInfoRow(u, p, serverInfoRow{"DNS 服务器", firstServerValue(serverSensitiveValue(strings.Join(d.DNSServers, " / "), c.PrivacyMask), "—")})
+		renderServerInfoRow(u, p, serverInfoRow{trUI("默认网关"), firstServerValue(serverIPDisplay(d.DefaultGateway, c.PrivacyMask), "—")})
+		renderServerInfoRow(u, p, serverInfoRow{trUI("DNS 服务器"), firstServerValue(serverSensitiveValue(strings.Join(d.DNSServers, " / "), c.PrivacyMask), "—")})
 		if d.TCPStates != nil {
 			ui.Row(u).FillWidth().Gap(5).Wrap().Children(func() {
 				for _, name := range []string{"ESTABLISHED", "LISTEN", "TIME_WAIT", "CLOSE_WAIT"} {
@@ -1542,9 +1583,9 @@ func (c *Controller) renderServerNetwork(u *ui.Context, p theme.Palette, tab *Se
 			})
 		}
 	})
-	renderServerSection(u, p, "网卡接口", func() {
+	renderServerSection(u, p, trUI("网卡接口"), func() {
 		if len(d.Interfaces) == 0 {
-			renderServerQuiet(u, p, "暂无网卡数据")
+			renderServerQuiet(u, p, trUI("暂无网卡数据"))
 		}
 		for _, iface := range d.Interfaces {
 			ui.Column(u).FillWidth().Padding(7, 0).Gap(4).BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Children(func() {
@@ -1552,9 +1593,9 @@ func (c *Controller) renderServerNetwork(u *ui.Context, p theme.Palette, tab *Se
 					ui.Text(u, iface.Name).FontSize(12).FontWeight(600).TextColor(p.TextPrimary)
 					state, tone := iface.State, "neutral"
 					if state == "UP" {
-						state, tone = "启用", "green"
+						state, tone = trUI("启用"), "green"
 					} else if state == "DOWN" {
-						state = "停用"
+						state = trUI("停用")
 					}
 					renderServerPill(u, p, state, tone)
 				})
@@ -1568,9 +1609,9 @@ func (c *Controller) renderServerNetwork(u *ui.Context, p theme.Palette, tab *Se
 			})
 		}
 	})
-	renderServerSection(u, p, "监听端口", func() {
+	renderServerSection(u, p, trUI("监听端口"), func() {
 		if len(d.ListeningPorts) == 0 {
-			renderServerQuiet(u, p, "暂无监听端口数据")
+			renderServerQuiet(u, p, trUI("暂无监听端口数据"))
 			return
 		}
 		rows := make([][]string, 0, len(d.ListeningPorts))
@@ -1578,26 +1619,26 @@ func (c *Controller) renderServerNetwork(u *ui.Context, p theme.Palette, tab *Se
 			addr := net.JoinHostPort(serverIPDisplay(port.LocalAddr, c.PrivacyMask), strconv.Itoa(port.Port))
 			rows = append(rows, []string{port.Proto, addr, port.Process, serverCount(port.PID, port.PID > 0)})
 		}
-		renderServerTable(u, p, "srv-ports", []serverColumn{{"协议", 63}, {"地址:端口", 212}, {"进程", 110}, {"PID", 52}}, rows)
+		renderServerTable(u, p, "srv-ports", []serverColumn{{trUI("协议"), 63}, {trUI("地址:端口"), 212}, {trUI("进程"), 110}, {"PID", 52}}, rows)
 	})
 }
 
 func (c *Controller) renderServerProcesses(u *ui.Context, p theme.Palette, tab *SessionTab, v *serverInfoView) {
 	m, d := tab.Metrics, serverDetail(tab.Metrics)
-	renderServerSection(u, p, "进程计数", func() {
-		for _, row := range []serverInfoRow{{"总进程", serverCount(d.TotalProcesses, d.HasProcessCounts || d.TotalProcesses > 0)},
-			{"运行中", serverCount(d.RunningProcesses, d.HasProcessCounts)}, {"僵尸进程", serverCount(d.ZombieProcesses, d.HasProcessCounts)}} {
+	renderServerSection(u, p, trUI("进程计数"), func() {
+		for _, row := range []serverInfoRow{{trUI("总进程"), serverCount(d.TotalProcesses, d.HasProcessCounts || d.TotalProcesses > 0)},
+			{trUI("运行中"), serverCount(d.RunningProcesses, d.HasProcessCounts)}, {trUI("僵尸进程"), serverCount(d.ZombieProcesses, d.HasProcessCounts)}} {
 			renderServerInfoRow(u, p, row)
 		}
 	})
-	renderServerSection(u, p, "Top 进程", func() {
+	renderServerSection(u, p, trUI("Top 进程"), func() {
 		windowsLocal := tab.IsLocal && runtime.GOOS == "windows"
 		order := v.processOrder
 		if windowsLocal {
 			order = 1
 		} else {
 			ui.Row(u).Children(func() {
-				renderSegmentedPills(u, p, "srv-proc-order", []string{"按 CPU", "按内存"}, order, func(next int) { v.processOrder = next })
+				renderSegmentedPills(u, p, "srv-proc-order", []string{trUI("按 CPU"), trUI("按内存")}, order, func(next int) { v.processOrder = next })
 			})
 		}
 		processes := d.TopCPU
@@ -1617,7 +1658,7 @@ func (c *Controller) renderServerProcesses(u *ui.Context, p theme.Palette, tab *
 			})
 		}
 		if len(processes) == 0 {
-			renderServerQuiet(u, p, "暂无进程数据")
+			renderServerQuiet(u, p, trUI("暂无进程数据"))
 			return
 		}
 		rows := make([][]string, 0, len(processes))
@@ -1629,22 +1670,22 @@ func (c *Controller) renderServerProcesses(u *ui.Context, p theme.Palette, tab *
 			rows = append(rows, []string{strconv.Itoa(process.PID), serverIPDisplay(process.User, c.PrivacyMask), cpu,
 				fmt.Sprintf("%.1f%%", process.MemPct), vault.RedactDisplay(process.Command, c.PrivacyMask)})
 		}
-		renderServerTable(u, p, "srv-procs", []serverColumn{{"PID", 65}, {"用户", 100}, {"CPU %", 77}, {"内存 %", 76}, {"进程名", 156}}, rows)
+		renderServerTable(u, p, "srv-procs", []serverColumn{{"PID", 65}, {trUI("用户"), 100}, {"CPU %", 77}, {trUI("内存 %"), 76}, {trUI("进程名"), 156}}, rows)
 	})
-	renderServerSection(u, p, "Systemd 服务", func() {
-		renderServerInfoRow(u, p, serverInfoRow{"运行服务", serverCount(d.ActiveServices, d.HasActiveServices || d.ActiveServices > 0)})
-		renderServerInfoRow(u, p, serverInfoRow{"失败服务", firstServerValue(strings.Join(d.FailedServices, " / "), "—")})
+	renderServerSection(u, p, trUI("Systemd 服务"), func() {
+		renderServerInfoRow(u, p, serverInfoRow{trUI("运行服务"), serverCount(d.ActiveServices, d.HasActiveServices || d.ActiveServices > 0)})
+		renderServerInfoRow(u, p, serverInfoRow{trUI("失败服务"), firstServerValue(strings.Join(d.FailedServices, " / "), "—")})
 	})
-	renderServerSection(u, p, "当前在线用户", func() {
+	renderServerSection(u, p, trUI("当前在线用户"), func() {
 		if len(d.LoggedInUsers) == 0 {
-			renderServerQuiet(u, p, "暂无在线用户数据")
+			renderServerQuiet(u, p, trUI("暂无在线用户数据"))
 			return
 		}
 		rows := make([][]string, 0, len(d.LoggedInUsers))
 		for _, user := range d.LoggedInUsers {
 			rows = append(rows, []string{serverIPDisplay(user.User, c.PrivacyMask), user.TTY, serverSensitiveValue(user.From, c.PrivacyMask), user.LoginAt})
 		}
-		renderServerTable(u, p, "srv-online", []serverColumn{{"用户", 88}, {"TTY", 75}, {"来源", 128}, {"登录时间", 150}}, rows)
+		renderServerTable(u, p, "srv-online", []serverColumn{{trUI("用户"), 88}, {"TTY", 75}, {trUI("来源"), 128}, {trUI("登录时间"), 150}}, rows)
 	})
 }
 
@@ -1663,9 +1704,9 @@ func (c *Controller) renderServerEnvironment(u *ui.Context, p theme.Palette, d *
 	if d == nil {
 		d = &core.ServerDetailSnapshot{}
 	}
-	renderServerSection(u, p, "容器", func() {
+	renderServerSection(u, p, trUI("容器"), func() {
 		if len(d.Containers) == 0 {
-			renderServerQuiet(u, p, "暂无容器数据")
+			renderServerQuiet(u, p, trUI("暂无容器数据"))
 		}
 		for _, container := range d.Containers {
 			ui.Column(u).FillWidth().Padding(7, 0).Gap(4).BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Children(func() {
@@ -1680,14 +1721,14 @@ func (c *Controller) renderServerEnvironment(u *ui.Context, p theme.Palette, d *
 					}
 					renderServerPill(u, p, container.Status, tone)
 				})
-				renderServerInfoRow(u, p, serverInfoRow{"镜像", serverSensitiveValue(container.Image, c.PrivacyMask)})
-				renderServerInfoRow(u, p, serverInfoRow{"端口", serverSensitiveValue(container.Ports, c.PrivacyMask)})
+				renderServerInfoRow(u, p, serverInfoRow{trUI("镜像"), serverSensitiveValue(container.Image, c.PrivacyMask)})
+				renderServerInfoRow(u, p, serverInfoRow{trUI("端口"), serverSensitiveValue(container.Ports, c.PrivacyMask)})
 			})
 		}
 	})
-	renderServerSection(u, p, "运行环境与版本", func() {
+	renderServerSection(u, p, trUI("运行环境与版本"), func() {
 		if len(d.Runtimes) == 0 {
-			renderServerQuiet(u, p, "暂无运行环境数据")
+			renderServerQuiet(u, p, trUI("暂无运行环境数据"))
 		}
 		ui.Row(u).FillWidth().Gap(6).Wrap().Children(func() {
 			for _, rt := range d.Runtimes {
@@ -1698,13 +1739,13 @@ func (c *Controller) renderServerEnvironment(u *ui.Context, p theme.Palette, d *
 				renderServerPill(u, p, label, "neutral")
 			}
 		})
-		renderServerInfoRow(u, p, serverInfoRow{"防火墙状态", firstServerValue(d.FirewallStatus, "—")})
+		renderServerInfoRow(u, p, serverInfoRow{trUI("防火墙状态"), firstServerValue(d.FirewallStatus, "—")})
 	})
-	renderServerSection(u, p, "最近登录", func() {
+	renderServerSection(u, p, trUI("最近登录"), func() {
 		if len(d.RecentLogins) == 0 {
-			renderServerQuiet(u, p, "暂无登录记录")
+			renderServerQuiet(u, p, trUI("暂无登录记录"))
 		} else if c.PrivacyMask {
-			renderServerQuiet(u, p, fmt.Sprintf("已隐藏 %d 条登录记录", len(d.RecentLogins)))
+			renderServerQuiet(u, p, fmt.Sprintf(trUI("已隐藏 %d 条登录记录"), len(d.RecentLogins)))
 		} else {
 			for _, line := range d.RecentLogins {
 				ui.Text(u, line).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextPrimary).MinWidth(0)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image/color"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -813,7 +814,7 @@ func TestSettingsSearchAcrossSectionsAndSavedStatus(t *testing.T) {
 	if !tt.HasText("自动保存") {
 		t.Fatal("idle settings should display the autosave status")
 	}
-	c.settingsSavedAt = tt.Now()
+	c.prefsReceipt.Store(&preferenceReceipt{revision: c.prefsRevision, savedAt: tt.Now()})
 	tt.Frame()
 	if !tt.HasText("已保存") {
 		t.Fatal("settings should show the recent preference save")
@@ -882,4 +883,107 @@ func TestSharedCloseDismissesTransfersAndAuth(t *testing.T) {
 	default:
 		t.Fatal("auth close did not release the waiter")
 	}
+}
+
+func TestSettingsSaveReceiptAndScrollback(t *testing.T) {
+	c, posted := p3Controller(t)
+	c.OpenSettings()
+	tt := ui.NewTesterWith(c.View, 390, 720, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	// A stale receipt must not acknowledge the newer snapshot.
+	c.prefsRevision = 2
+	c.prefsReceipt.Store(&preferenceReceipt{revision: 1, savedAt: tt.Now()})
+	tt.Frame()
+	if tt.HasText("已保存") || !tt.HasText("保存中…") {
+		t.Fatalf("stale receipt: %v", tt.Texts())
+	}
+	// Make the preference serializer fail without closing or damaging the database.
+	size := c.Prefs.TermFontSize
+	c.Prefs.TermFontSize = float32(math.NaN())
+	c.SavePrefsAsync()
+	c.Prefs.TermFontSize = size
+	p3Apply(t, posted)
+	tt.Frame()
+	if tt.HasText("已保存") || !tt.HasText("保存设置失败") {
+		t.Fatalf("failed write not reported: %v", tt.Texts())
+	}
+	clickSettingsControl(t, tt, "重试保存设置")
+	if c.prefsRevision != 4 {
+		t.Fatal("failed save could not be retried")
+	}
+	c.SettingsQuery = "scrollback"
+	tt.Frame()
+	if c.scrollbackMiB() != 10 || !tt.HasText("终端回滚容量") {
+		t.Fatalf("default scrollback: %v", tt.Texts())
+	}
+	clickSettingsControl(t, tt, "2 MiB")
+	clickSettingsControl(t, tt, "5 MiB")
+	if got := c.buildTerminalOptions(&SessionTab{}, nil, "").Scrollback; got != 5<<20 {
+		t.Fatalf("effective terminal buffer: %d", got)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		if receipt := c.prefsReceipt.Load(); receipt != nil && receipt.revision == c.prefsRevision {
+			if receipt.savedAt.IsZero() {
+				t.Fatal("preferences could not be written")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no write receipt")
+		}
+		time.Sleep(time.Millisecond * 5)
+	}
+	var prefs AppPreferences
+	ok, err := c.Store.GetPreference(t.Context(), "ui_prefs", &prefs)
+	if err != nil || !ok || prefs.TermScrollbackMiB != 5 {
+		t.Fatalf("latest preference missing: %d (%v)", prefs.TermScrollbackMiB, err)
+	}
+	c.SettingsQuery = "no-such-setting"
+	tt.Frame()
+	clickSettingsControl(t, tt, "清空搜索")
+	if c.SettingsQuery != "" || !tt.HasText("主题与色彩") {
+		t.Fatal("empty search did not restore the page")
+	}
+}
+
+func TestSettingsAccentSwatchAndReset(t *testing.T) {
+	c, _ := p3Controller(t)
+	c.OpenSettings()
+	tt := ui.NewTesterWith(c.View, 420, 760, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+	clickSettingsControl(t, tt, "选择强调色")
+	tt.Frame()
+	clickSettingsControl(t, tt, "#B48CF5")
+	if c.Prefs.AccentColor != ui.Hex("#B48CF5") {
+		t.Fatalf("swatch did not apply: %v", tt.Texts())
+	}
+	tt.Frame()
+	clickSettingsControl(t, tt, "恢复强调色")
+	if c.Prefs.AccentColor.A != 0 {
+		t.Fatal("accent override still active")
+	}
+}
+
+func TestSettingsAtMinimumWidthAndHighZoom(t *testing.T) {
+	c, _ := p3Controller(t)
+	c.Prefs.UIZoom = 1.25
+	c.Prefs.FollowSystemTheme = true
+	c.OpenSettings()
+	tt := ui.NewTesterWith(c.View, 390, 650, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	checkRow := func(labels ...string) {
+		t.Helper()
+		tt.Frame()
+		var prev ui.Rect
+		for i, label := range labels {
+			item, ok := tt.AccessByRole(ui.RoleButton, label)
+			r := item.Bounds
+			if !ok || item.Offscreen || r.W < 24 || i > 0 && (r.Y != prev.Y || r.X < prev.X+prev.W) {
+				t.Fatalf("%s: %v not aligned with %v", label, r, prev)
+			}
+			prev = r
+		}
+	}
+	checkRow("跟随系统", "深色", "浅色")
+	c.SettingsQuery = "scrollback"
+	checkRow("2 MiB", "5 MiB", "10 MiB", "20 MiB")
 }

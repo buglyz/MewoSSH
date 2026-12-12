@@ -12,17 +12,18 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 )
 
-const probeScript = `uname -srm 2>/dev/null; echo "---MEWO_SEC---"; ` +
+const liveProbe = `uname -srm 2>/dev/null; echo "---MEWO_SEC---"; ` +
 	`cat /proc/uptime 2>/dev/null; echo "---MEWO_SEC---"; ` +
 	`cat /proc/loadavg 2>/dev/null; echo "---MEWO_SEC---"; ` +
 	`head -n 1 /proc/stat 2>/dev/null; echo "---MEWO_SEC---"; ` +
 	`cat /proc/meminfo 2>/dev/null; echo "---MEWO_SEC---"; ` +
-	`cat /proc/net/dev 2>/dev/null; echo "---MEWO_SEC---"; ` +
-	`df -Pk 2>/dev/null | head -n 12; echo "---MEWO_SEC---"; ` +
-	`ps -eo pid,user,pcpu,pmem,comm 2>/dev/null | head -n 10; echo "---MEWO_SEC---"; ` +
-	`(hostname 2>/dev/null || uname -n 2>/dev/null); echo "---MEWO_SEC---"; ` +
+	`cat /proc/net/dev 2>/dev/null; echo "---MEWO_SEC---"; `
+const storageProbe = `df -Pk 2>/dev/null | head -n 12; echo "---MEWO_SEC---"; ` +
+	`ps -eo pid,user,pcpu,pmem,comm 2>/dev/null | head -n 10; echo "---MEWO_SEC---"; `
+const identityProbe = `(hostname 2>/dev/null || uname -n 2>/dev/null); echo "---MEWO_SEC---"; ` +
 	`((. /etc/os-release 2>/dev/null && printf '%s\n' "${PRETTY_NAME:-$NAME}") || sw_vers -productName 2>/dev/null || uname -s 2>/dev/null); echo "---MEWO_SEC---"; ` +
 	`(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null) | head -n 1`
+const probeScript = liveProbe + storageProbe + identityProbe
 
 type SampleState struct {
 	PrevCPUTotal uint64
@@ -33,7 +34,12 @@ type SampleState struct {
 	Failures     int
 	Unsupported  bool
 	hardware     *hostHardware
+	lastStorage  time.Time
+	savedStorage core.HostMetricsSnapshot
 }
+
+// RefreshSlowFields includes storage, identity and process samples in the next probe.
+func (st *SampleState) RefreshSlowFields() { st.lastStorage = time.Time{} }
 
 // CollectOnce runs one agentless POSIX command. Static hardware fields are read once per session.
 // After 2 consecutive failures on restricted shells/appliances, it silently degrades to Unsupported.
@@ -51,6 +57,10 @@ func CollectOnce(ctx context.Context, client *gossh.Client, st *SampleState) (co
 	var raw []byte
 	var runErr error
 	command := probeCommand(st)
+	fast := st != nil && time.Since(st.lastStorage) < 18*time.Second
+	if fast {
+		command = liveProbe
+	}
 	go func() {
 		raw, runErr = sess.CombinedOutput(command)
 		close(done)
@@ -75,6 +85,17 @@ func CollectOnce(ctx context.Context, client *gossh.Client, st *SampleState) (co
 	}
 
 	snap := ParseProbeOutput(string(raw), st, time.Now())
+	if st != nil {
+		if fast {
+			cached := &st.savedStorage
+			snap.DiskMount, snap.DiskUsedBytes, snap.DiskTotalBytes, snap.DiskUsedPct = cached.DiskMount, cached.DiskUsedBytes, cached.DiskTotalBytes, cached.DiskUsedPct
+			snap.Disks, snap.Processes = cached.Disks, cached.Processes
+			snap.Hostname, snap.PrettyOS, snap.CPUCores = cached.Hostname, cached.PrettyOS, cached.CPUCores
+		} else if snap.MemTotalBytes != 0 || snap.OSRelease != "" {
+			st.savedStorage = snap
+			st.lastStorage = time.Now()
+		}
+	}
 	if snap.MemTotalBytes == 0 && snap.OSRelease == "" && st != nil {
 		st.Failures++
 		if st.Failures >= 2 {

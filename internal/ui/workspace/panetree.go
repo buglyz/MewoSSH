@@ -296,7 +296,7 @@ func (c *Controller) renderSinglePaneLeaf(u *ui.Context, p theme.Palette, tab *S
 				}
 				ui.Text(u, dirLabel).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextSecondary).SingleLine()
 				if isZoomed {
-					ui.Text(u, "· 已放大 (Ctrl+Shift+Enter 还原)").FontSize(10).TextColor(p.Live)
+					ui.Text(u, c.shortcutHint(trUI("· 已放大 (Ctrl+Shift+Enter 还原)"), "Ctrl+Shift+Enter")).FontSize(10).TextColor(p.Live)
 				}
 			})
 			if selBtn.Clicked() {
@@ -306,7 +306,7 @@ func (c *Controller) renderSinglePaneLeaf(u *ui.Context, p theme.Palette, tab *S
 
 			ui.Spacer(u)
 
-			zBtn := ui.ButtonBase(u.Key(fmt.Sprintf("pane-zoom-%s", leaf.ID))).Padding(3).Radius(4).Tooltip("放大/还原此分屏 (Ctrl+Shift+Enter)")
+			zBtn := ui.ButtonBase(u.Key(fmt.Sprintf("pane-zoom-%s", leaf.ID))).Padding(3).Radius(4).Tooltip(c.shortcutHint(trUI("放大/还原此分屏 (Ctrl+Shift+Enter)"), "Ctrl+Shift+Enter"))
 			if zBtn.Hovered() {
 				zBtn.Background(p.Hover)
 			}
@@ -316,7 +316,7 @@ func (c *Controller) renderSinglePaneLeaf(u *ui.Context, p theme.Palette, tab *S
 				c.TogglePaneZoom(tab)
 			}
 
-			xBtn := closeButton(u, p, "pane-close-"+leaf.ID, "关闭此分屏窗格", 22)
+			xBtn := closeButton(u, p, "pane-close-"+leaf.ID, trUI("关闭此分屏窗格"), 22)
 			if xBtn.Clicked() {
 				c.ClosePaneInTab(tab, leaf.ID)
 			}

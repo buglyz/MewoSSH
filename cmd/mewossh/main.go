@@ -24,6 +24,7 @@ import (
 	"mewossh/internal/ui/workspace"
 
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 	updateui "github.com/egoist/mygo/plugins/updater/native"
 	"github.com/egoist/mygo/ui"
 )
@@ -32,14 +33,14 @@ const (
 	minWindowWidth  = 390
 	minWindowHeight = 520
 	appName         = "MewoSSH"
-	appVersion      = "2.0.6"
+	appVersion      = "2.0.7"
 )
 
-var smokeScenes = []string{"default", "splash", "terminal", "connecting", "hosts", "split", "dual-split", "keys", "keys-dialog",
-	"tunnels", "transfers", "settings", "settings-appearance", "settings-terminal", "settings-general",
+var smokeScenes = []string{"default", "splash", "terminal", "connecting", "hosts", "hosts-large", "split", "dual-split", "keys", "keys-dialog",
+	"tunnels", "transfers", "settings", "settings-light", "settings-search", "settings-appearance", "settings-terminal", "settings-general",
 	"settings-mcp", "settings-mcp-client", "settings-mcp-tools", "settings-mcp-audit", "settings-sync", "settings-auth", "settings-auth-login", "sync-conflicts",
 	"about", "settings-about", "sftp", "server-info", "server-info-ip",
-	"new-host", "wallpaper", "vibrancy", "snippets", "multi-import"}
+	"new-host", "host-advanced", "wallpaper", "vibrancy", "snippets", "multi-import"}
 
 func parseSmokeSize(value string) (width, height int, err error) {
 	w, h, ok := strings.Cut(strings.ToLower(strings.TrimSpace(value)), "x")
@@ -96,7 +97,7 @@ func seedSmokeHosts(ctx context.Context, ctrl *workspace.Controller) error {
 
 func openInitialSession(ctrl *workspace.Controller, localShell bool, smokeScene string) <-chan struct{} {
 	switch smokeScene {
-	case "hosts", "multi-import", "splash":
+	case "hosts", "hosts-large", "multi-import", "splash":
 		return nil
 	case "connecting":
 		// Preview the connecting view without starting a shell or dialing SSH.
@@ -105,7 +106,7 @@ func openInitialSession(ctrl *workspace.Controller, localShell bool, smokeScene 
 			ID: "smoke-connecting", Title: "演示服务器",
 			ConnCfg: core.Connection{Host: "server.example.test", Port: 22, Username: "operator"},
 			State:   workspace.SessionConnecting, ConnectProgress: 0.82,
-			StepText: "认证通过，正在初始化终端与 SFTP 通道...", CancelDial: cancel, StopBgCh: make(chan struct{}),
+			StepText: "认证通过，正在初始化终端…", CancelDial: cancel, StopBgCh: make(chan struct{}),
 		}}
 		ctrl.ActiveTabIdx, ctrl.StageMode = 1, 0
 		return nil
@@ -159,8 +160,15 @@ func prepareSmokeScene(ctrl *workspace.Controller, scene string) error {
 		ctrl.ActiveTabIdx = 0
 		ctrl.HubSection = 2
 		ctrl.TunnelsSub = 0
-	case "settings":
+	case "settings", "settings-light", "settings-search":
 		ctrl.OpenSettings()
+		if scene == "settings-light" {
+			ctrl.Prefs.FollowSystemTheme = false
+			ctrl.Prefs.Dark = false
+		}
+		if scene == "settings-search" {
+			ctrl.SettingsQuery = "终端回滚"
+		}
 	case "settings-appearance", "settings-terminal", "settings-general":
 		ctrl.OpenSettings()
 		// The three experience pages are the leading settings navigation entries.
@@ -197,8 +205,20 @@ func prepareSmokeScene(ctrl *workspace.Controller, scene string) error {
 		if scene == "server-info-ip" {
 			ctrl.ServerInfoPanel = 1
 		}
-	case "new-host":
+	case "new-host", "host-advanced":
 		ctrl.OpenNewHostModal()
+		if scene == "host-advanced" {
+			ctrl.HostForm.Tab = 2
+		}
+	case "hosts-large":
+		ctrl.Connections = make([]core.Connection, 1000)
+		ctrl.ConnMenus = make([]bool, len(ctrl.Connections))
+		for i := range ctrl.Connections {
+			ctrl.Connections[i] = core.Connection{
+				ID: fmt.Sprintf("host-%d", i), Name: fmt.Sprintf("巡检节点 %04d", i+1), Host: fmt.Sprintf("edge-%04d.example.test", i+1),
+				Username: "ops", Port: 22, AuthType: core.AuthAgent, GroupName: "演示", Favorite: i < 3,
+			}
+		}
 	case "snippets":
 		ctrl.StageMode = 0
 		ctrl.OpenSnippetsModal()
@@ -323,6 +343,7 @@ func main() {
 	openLocalFlag := flag.Bool("local-shell", false, "Automatically open a local shell tab on launch")
 	smokeShotFlag := flag.String("smoke-shot", "", "Capture production app window PNG for verification and exit")
 	smokeSceneFlag := flag.String("smoke-scene", "default", "Scene for --smoke-shot ("+strings.Join(smokeScenes, " | ")+")")
+	smokeLanguage := flag.String("smoke-language", "", "Language for --smoke-shot (zh-Hans or en)")
 	smokeSizeFlag := flag.String("smoke-size", "1360x840", "Smoke content size in DIPs (WIDTHxHEIGHT)")
 	flag.Parse()
 
@@ -342,7 +363,7 @@ func main() {
 	}
 	hostsSmoke := smokeScene == "hosts"
 	dataDir := *dataDirFlag
-	if (smokeScene == "connecting" || hostsSmoke || smokeScene == "wallpaper" || smokeScene == "vibrancy" ||
+	if (smokeScene == "connecting" || smokeScene == "hosts-large" || hostsSmoke || smokeScene == "wallpaper" || smokeScene == "vibrancy" ||
 		strings.HasPrefix(smokeScene, "settings-mcp") || smokeScene == "settings-sync" ||
 		strings.HasPrefix(smokeScene, "settings-auth") || smokeScene == "sync-conflicts") && dataDir != "" {
 		log.Fatalf("--smoke-scene %s uses a disposable profile; omit --data-dir", smokeScene)
@@ -395,6 +416,13 @@ func main() {
 	if startupErr != nil {
 		startupErr = fmt.Errorf("启动 MewoSSH 失败：%w", startupErr)
 	} else {
+		if smoke && *smokeLanguage != "" {
+			if *smokeLanguage != "zh-Hans" && *smokeLanguage != "en" {
+				log.Fatal("invalid --smoke-language")
+			}
+			ctrl.Prefs.Language = *smokeLanguage
+		}
+		ctrl.ApplyDesktopLanguage()
 		ctrl.SyncNativeThemeSource()
 		ctrl.SyncSettings.BrowserLoginUnavailable = !browserLoginAvailable
 		if handleURLs {
@@ -444,7 +472,7 @@ func main() {
 		}
 		refreshAppearance()
 		ctrl.ThemeWipe.Active = false // The initial palette has no outgoing frame.
-		ctrl.Splash.Start(smoke)
+		ctrl.StartSplash(smoke)
 		stopThemeWatch := mygo.Theme.OnUpdated(refreshAppearance)
 
 		stateKey := "main-workspace"

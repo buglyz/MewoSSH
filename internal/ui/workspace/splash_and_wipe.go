@@ -22,6 +22,13 @@ func (s *SplashState) Start(skip bool) {
 	*s = SplashState{Active: !skip, duration: theme.DurSplash}
 }
 
+func (c *Controller) StartSplash(skip bool) {
+	c.Splash.Start(skip)
+	if !c.firstLaunch {
+		c.Splash.duration = theme.DurSurface
+	}
+}
+
 // Dismiss removes the splash on the next view build.
 func (s *SplashState) Dismiss() { s.Active = false }
 
@@ -48,7 +55,7 @@ func (s *SplashState) Render(u *ui.Context, p theme.Palette) bool {
 	background.A = 255
 	ui.Overlay(u, func() {
 		cover := ui.ButtonBase(u.Key("startup-splash")).Absolute().Top(0).Left(0).Fill().ZIndex(120).
-			Modal().AutoFocus().Label("跳过启动动画").
+			Modal().AutoFocus().Label(trUI("跳过启动动画")).
 			Background(background).Opacity(1-dissolve).
 			OnClick(s.Dismiss).OnShortcut(0, ui.KeyEscape, s.Dismiss)
 		cover.Children(func() {

@@ -212,15 +212,15 @@ func (c *Controller) duplicateSession(tab *SessionTab) {
 
 func (c *Controller) dualSessionRightAction(tab *SessionTab) (string, func()) {
 	if c.SplitSessionMode && c.RightSplitSession() == tab {
-		return "退出右侧分屏", c.CloseDualSessionSplit
+		return trUI("退出右侧分屏"), c.CloseDualSessionSplit
 	}
-	return "在右侧分屏显示", func() { c.OpenSessionInRightSplit(tab) }
+	return trUI("在右侧分屏显示"), func() { c.OpenSessionInRightSplit(tab) }
 }
 
 func renderDualSessionBadge(u *ui.Context, p theme.Palette, right, focused bool) {
-	label, bg, ink := "左", p.SubSheet, p.TextSecondary
+	label, bg, ink := trUI("左"), p.SubSheet, p.TextSecondary
 	if right {
-		label = "右"
+		label = trUI("右")
 	}
 	if focused {
 		bg, ink = p.AccentSoft, p.Accent
@@ -243,7 +243,7 @@ func splitIconButton(u *ui.Context, p theme.Palette, key, label string, icon *ui
 func (c *Controller) renderDualSplitToggle(u *ui.Context, p theme.Palette, tab *SessionTab) {
 	btn := applyPressMicro(ui.ButtonBase(u.Key("sess-dual-split-"+tab.ID)).
 		Size(26, 26).Shrink(0).Center().Radius(6).
-		Label("双会话分屏").Tooltip("左右双会话分屏 (Ctrl+Shift+L)").Selected(c.SplitSessionMode))
+		Label(trUI("双会话分屏")).Tooltip(c.shortcutHint(trUI("左右双会话分屏 (Ctrl+Shift+L)"), "Ctrl+Shift+L")).Selected(c.SplitSessionMode))
 	ink := p.TextSecondary
 	if c.SplitSessionMode {
 		btn.Background(p.AccentSoft)
@@ -354,13 +354,13 @@ func (c *Controller) renderDualSessionHeader(u *ui.Context, p theme.Palette, sid
 		c.renderDualSessionSwitcher(u, p, side, tab, right)
 		if right {
 			swap := applyPressMicro(ui.ButtonBase(u.Key("dual-swap")).Size(26, 26).Shrink(0).Radius(6).
-				Center().Label("互换左右").Tooltip("互换左右"))
+				Center().Label(trUI("互换左右")).Tooltip(trUI("互换左右")))
 			if swap.Hovered() || swap.FocusVisible() {
 				swap.Background(p.Hover)
 			}
 			swap.Children(func() { ui.Text(u, "⇄").FontSize(15).TextColor(p.TextSecondary) })
 			swap.OnClick(c.SwapDualSplitSessions)
-			closeButton(u, p, "dual-close", "关闭分屏", 26).Shrink(0).OnClick(c.CloseDualSessionSplit)
+			closeButton(u, p, "dual-close", trUI("关闭分屏"), 26).Shrink(0).OnClick(c.CloseDualSessionSplit)
 		}
 	})
 }
@@ -371,12 +371,12 @@ func (c *Controller) renderDualSessionSwitcher(u *ui.Context, p theme.Palette, s
 	root.Children(func() {
 		menu := ui.MenuBase(u.Key("dual-select-"+tab.ID), open)
 		trigger := applyPressMicro(menu.Trigger.Height(26).Padding(0, 7).Gap(4).Shrink(0).
-			Label("选择会话…").AlignItems(ui.Center).Radius(6))
+			Label(trUI("选择会话…")).AlignItems(ui.Center).Radius(6))
 		if trigger.Hovered() || trigger.FocusVisible() || *open {
 			trigger.Background(p.Hover)
 		}
 		trigger.Children(func() {
-			ui.Text(u, "选择会话…").FontSize(11.5).TextColor(p.TextSecondary).SingleLine()
+			ui.Text(u, trUI("选择会话…")).FontSize(11.5).TextColor(p.TextSecondary).SingleLine()
 			ui.Icon(u, theme.IconChevronD).FontSize(11).TextColor(p.TextMuted)
 		})
 		menu.Popup(func(panel ui.Element) {
@@ -395,7 +395,7 @@ func (c *Controller) renderDualSessionSwitcher(u *ui.Context, p theme.Palette, s
 							})
 						}
 						if !tab.IsLocal {
-							renderContextMenuItem(u, menu, p, theme.IconPlus, "新建同主机连接", "", false, func() {
+							renderContextMenuItem(u, menu, p, theme.IconPlus, trUI("新建同主机连接"), "", false, func() {
 								if right {
 									c.ConnectSSHInRightSplit(tab.ConnCfg)
 								} else {
@@ -403,7 +403,7 @@ func (c *Controller) renderDualSessionSwitcher(u *ui.Context, p theme.Palette, s
 								}
 							})
 						}
-						renderContextMenuItem(u, menu, p, theme.IconTerminal, "新建本机终端", "", false, func() {
+						renderContextMenuItem(u, menu, p, theme.IconTerminal, trUI("新建本机终端"), "", false, func() {
 							if right {
 								c.OpenLocalShellInRightSplit()
 							} else {
@@ -430,7 +430,7 @@ func (c *Controller) selectIntoSplitSide(tab *SessionTab, right bool) {
 
 func (c *Controller) sessionEndpoint(tab *SessionTab) string {
 	if tab.IsLocal {
-		return "本机 Shell"
+		return trUI("本机 Shell")
 	}
 	return c.maskEndpoint(tab.ConnCfg.Username, tab.ConnCfg.Host, tab.ConnCfg.Port)
 }
@@ -442,16 +442,16 @@ func (c *Controller) renderRightSplitPicker(u *ui.Context, p theme.Palette, left
 			Radius(theme.RadiusSurface).Background(p.SubSheet).Border(1, p.BorderSubtle).Children(func() {
 			ui.Row(u).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
 				renderDualSessionBadge(u, p, true, false)
-				ui.Text(u, "右侧分屏 · 选择或新建会话").Grow(1).MinWidth(0).FontSize(12.5).
+				ui.Text(u, trUI("右侧分屏 · 选择或新建会话")).Grow(1).MinWidth(0).FontSize(12.5).
 					FontWeight(600).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
-				closeButton(u, p, "dual-picker-close", "退出分屏", 24).Shrink(0).OnClick(c.CloseDualSessionSplit)
+				closeButton(u, p, "dual-picker-close", trUI("退出分屏"), 24).Shrink(0).OnClick(c.CloseDualSessionSplit)
 			})
 			ui.Row(u).FillWidth().Gap(6).Children(func() {
 				if !left.IsLocal {
-					assetAction(u, p, "dual-new-current-host", "新建当前主机连接", true, false, false).
+					assetAction(u, p, "dual-new-current-host", trUI("新建当前主机连接"), true, false, false).
 						OnClick(func() { c.ConnectSSHInRightSplit(left.ConnCfg) })
 				}
-				assetAction(u, p, "dual-new-local", "新建本机终端", left.IsLocal, false, false).
+				assetAction(u, p, "dual-new-local", trUI("新建本机终端"), left.IsLocal, false, false).
 					OnClick(c.OpenLocalShellInRightSplit)
 			})
 			ui.Scroll(u.Key("dual-picker-list")).Grow(1).FillWidth().MinHeight(0).Children(func() {
@@ -463,7 +463,7 @@ func (c *Controller) renderRightSplitPicker(u *ui.Context, p theme.Palette, left
 						}
 					}
 					if len(c.Connections) != 0 {
-						ui.Text(u, "已保存主机").Padding(4, 5).FontSize(11).FontWeight(500).TextColor(p.TextSecondary)
+						ui.Text(u, trUI("已保存主机")).Padding(4, 5).FontSize(11).FontWeight(500).TextColor(p.TextSecondary)
 					}
 					for _, conn := range c.Connections {
 						renderDualPickerRow(u, p, "dual-pick-host-"+conn.ID, c.displayConnectionName(conn),

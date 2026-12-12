@@ -1,13 +1,16 @@
 package sftp_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +21,14 @@ import (
 )
 
 func startLoopbackSFTP(t *testing.T, rootDir string) *mewosftp.Service {
+	return serveLoopbackSFTP(t, func(ch gossh.Channel) {
+		srv, err := pkgsftp.NewServer(ch, pkgsftp.WithServerWorkingDirectory(rootDir))
+		if err == nil {
+			_ = srv.Serve()
+		}
+	})
+}
+func serveLoopbackSFTP(t *testing.T, serve func(gossh.Channel)) *mewosftp.Service {
 	t.Helper()
 	_, hostPriv, _ := ed25519.GenerateKey(rand.Reader)
 	hostSigner, _ := gossh.NewSignerFromKey(hostPriv)
@@ -58,10 +69,7 @@ func startLoopbackSFTP(t *testing.T, rootDir string) *mewosftp.Service {
 						for req := range chReqs {
 							if req.Type == "subsystem" && len(req.Payload) >= 4 && string(req.Payload[4:]) == "sftp" {
 								_ = req.Reply(true, nil)
-								srv, err := pkgsftp.NewServer(ch, pkgsftp.WithServerWorkingDirectory(rootDir))
-								if err == nil {
-									_ = srv.Serve()
-								}
+								serve(ch)
 								_ = ch.Close()
 								return
 							}
@@ -284,5 +292,197 @@ func TestCreateDirectoryAndFileDoNotReplaceExistingEntries(t *testing.T) {
 	}
 	if got, err := os.ReadFile(dest); err != nil || string(got) != "port=8080" {
 		t.Fatalf("existing configuration was modified: %q (%v)", got, err)
+	}
+}
+
+func TestTransferResumeVerifiesEveryPrefixAndOffset(t *testing.T) {
+	root, local := t.TempDir(), t.TempDir()
+	svc := startLoopbackSFTP(t, root)
+	content := bytes.Repeat([]byte("0123456789ABCDEF"), 88001)
+	put := func(file string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(file, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(file string) {
+		t.Helper()
+		got, err := os.ReadFile(file)
+		if err != nil || !bytes.Equal(got, content) {
+			t.Fatalf("wrong result: %s size=%d %v", file, len(got), err)
+		}
+	}
+	source := filepath.Join(local, "source")
+	put(source, content)
+	for _, stale := range []bool{false, true} {
+		part := bytes.Clone(content[:600003])
+		if stale {
+			part[340000] ^= 1
+		}
+		restore := mewosftp.TransferOptions{Resume: true, KeepPartOnCancel: true}
+		put(filepath.Join(root, "data.mewopart"), part)
+		put(filepath.Join(root, "data"), []byte("original"))
+		resumed, err := svc.UploadFileOpts(t.Context(), source, "data", restore, nil)
+		if err != nil || resumed == stale {
+			t.Fatalf("upload with stale=%v resumed=%v: %v", stale, resumed, err)
+		}
+		check(filepath.Join(root, "data"))
+		dst := filepath.Join(local, "out")
+		put(dst+".mewopart", part)
+		resumed, err = svc.DownloadFile(t.Context(), "data", dst, nil)
+		if err != nil || resumed == stale {
+			t.Fatalf("download with stale=%v resumed=%v: %v", stale, resumed, err)
+		}
+		check(dst)
+	}
+}
+
+type gatedFiles struct {
+	pkgsftp.FileReader
+	once             sync.Once
+	started, release chan struct{}
+}
+type gatedReader struct {
+	io.ReaderAt
+	gate *gatedFiles
+}
+
+func (g *gatedFiles) Fileread(r *pkgsftp.Request) (io.ReaderAt, error) {
+	f, err := g.FileReader.Fileread(r)
+	if err != nil || r.Filepath != "/stalled" {
+		return f, err
+	}
+	return &gatedReader{f, g}, nil
+}
+func (r *gatedReader) ReadAt(p []byte, off int64) (int, error) {
+	r.gate.once.Do(func() { close(r.gate.started) })
+	<-r.gate.release
+	return r.ReaderAt.ReadAt(p, off)
+}
+
+func TestCancelBlockedDownloadPreservesBrowserAndSibling(t *testing.T) {
+	h := pkgsftp.InMemHandler()
+	gate := &gatedFiles{FileReader: h.FileGet, started: make(chan struct{}), release: make(chan struct{})}
+	defer close(gate.release)
+	h.FileGet = gate
+	svc := serveLoopbackSFTP(t, func(ch gossh.Channel) {
+		server := pkgsftp.NewRequestServer(ch, h)
+		defer server.Close()
+		_ = server.Serve()
+	})
+	if _, err := svc.WriteRemoteBytes("/stalled", bytes.Repeat([]byte("a"), 130000), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.WriteRemoteBytes("/working", []byte("visible"), false); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dst := filepath.Join(t.TempDir(), "data")
+	if err := os.WriteFile(dst, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := svc.DownloadFile(ctx, "/stalled", dst, nil); done <- err }()
+	select {
+	case <-gate.started:
+	case err := <-done:
+		t.Fatalf("returned too early: %v", err)
+	case <-time.After(4 * time.Second):
+		t.Fatal("no read")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancel blocked on response")
+	}
+	if data, err := os.ReadFile(dst); err != nil || string(data) != "original" {
+		t.Fatal("original was replaced")
+	}
+	if _, err := svc.ListRemoteDir("/"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.DownloadFile(t.Context(), "/working", dst+".ok", nil); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(dst + ".ok"); err != nil || string(data) != "visible" {
+		t.Fatal("sibling download failed")
+	}
+}
+
+func TestUploadTreeReportsBeforeScanEndsAndCanCancel(t *testing.T) {
+	root, local := t.TempDir(), t.TempDir()
+	svc := startLoopbackSFTP(t, root)
+	for _, name := range []string{"a", "b", "c"} {
+		if err := os.WriteFile(filepath.Join(local, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p, err := svc.UploadTree(ctx, local, "test", mewosftp.TransferOptions{}, nil, func(p mewosftp.TreeProgress) {
+		if p.DoneFiles == 1 {
+			cancel()
+		}
+	})
+	if !errors.Is(err, context.Canceled) || p.TotalFiles != 1 || p.DoneFiles != 1 || p.TransferredBytes != 1 {
+		t.Fatalf("%+v err=%v", p, err)
+	}
+}
+
+func TestFollowTextAppendSplitRuneAndTruncate(t *testing.T) {
+	root := t.TempDir()
+	svc := startLoopbackSFTP(t, root)
+	name := "test.log"
+	file := filepath.Join(root, name)
+	runeBytes := []byte("测")
+	if err := os.WriteFile(file, append([]byte("ready\n"), runeBytes[0]), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	step := 0
+	err := svc.FollowText(ctx, name, func(text string, reset bool) {
+		switch step {
+		case 0:
+			if text != "ready\n" || !reset {
+				t.Fatalf("initial: %q, reset=%t", text, reset)
+			}
+			f, e := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0)
+			if e != nil {
+				t.Fatal(e)
+			}
+			_, e = f.Write(append(runeBytes[1:], []byte("试\n")...))
+			closeErr := f.Close()
+			if e != nil || closeErr != nil {
+				t.Fatalf("append: %v / %v", e, closeErr)
+			}
+		case 1:
+			if text != "测试\n" || reset {
+				t.Fatalf("append: %q, reset=%t", text, reset)
+			}
+			if err := os.WriteFile(file, []byte("new\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		case 2:
+			if text != "new\n" || !reset {
+				t.Fatalf("truncate: %q, reset=%t", text, reset)
+			}
+			cancel()
+		}
+		step++
+	})
+	if !errors.Is(err, context.Canceled) || step != 3 {
+		t.Fatalf("follow ended after %d reads: %v", step, err)
+	}
+	if err := os.WriteFile(file, []byte{'a', 0, 'b'}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.FollowText(t.Context(), name, func(string, bool) { t.Fatal("binary data reached viewer") }); !errors.Is(err, mewosftp.ErrBinaryFile) {
+		t.Fatalf("expected binary rejection: %v", err)
 	}
 }

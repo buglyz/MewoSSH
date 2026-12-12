@@ -354,7 +354,7 @@ func renderStyledSwitch(c *ui.Context, p theme.Palette, on, hovered, pressed boo
 
 // renderHelpPopoverBtn tucks secondary help tips into an on-demand animated '?' popover, keeping main views clean.
 func renderHelpPopoverBtn(c *ui.Context, p theme.Palette, key string, open *bool, title string, lines []string) {
-	btn := ui.ButtonBase(c.Key(key)).Size(26, 26).Radius(7).Justify(ui.Center).AlignItems(ui.Center).Tooltip("查看说明")
+	btn := ui.ButtonBase(c.Key(key)).Size(26, 26).Radius(7).Justify(ui.Center).AlignItems(ui.Center).Tooltip(trUI("查看说明"))
 	applyPressMicro(btn)
 	if *open || btn.Hovered() {
 		btn.Background(p.Hover)
@@ -425,11 +425,11 @@ func renderPullRefreshBar(c *ui.Context, p theme.Palette, key string, refreshing
 			Children(func() {
 				if refreshing {
 					ui.Spinner(c).FontSize(12.5).TextColor(p.Live)
-					ui.Text(c, "正在刷新…").FontSize(11.5).TextColor(p.Live)
+					ui.Text(c, trUI("正在刷新…")).FontSize(11.5).TextColor(p.Live)
 				} else {
-					label := "继续下拉刷新"
+					label := trUI("继续下拉刷新")
 					if dy > 28 {
-						label = "松开立即刷新"
+						label = trUI("松开立即刷新")
 					}
 					ui.Icon(c, theme.IconRefresh).FontSize(12).TextColor(p.TextSecondary).
 						Transform(ui.Rotation(min(dy*3.5, 180)))
@@ -489,7 +489,7 @@ func renderToastOverlayAt(c *ui.Context, p theme.Palette, toasts []ToastNotice, 
 				ui.Text(c, tn.Text).MinWidth(0).FontSize(12).FontWeight(500).TextColor(p.TextPrimary).
 					SingleLine().Ellipsis("…").Tooltip(tn.Text)
 
-				xBtn := closeButton(c, p, "toast-x-"+tn.ID, "关闭通知", 22)
+				xBtn := closeButton(c, p, "toast-x-"+tn.ID, trUI("关闭通知"), 22)
 				if xBtn.Clicked() && onDismiss != nil {
 					onDismiss(tn.ID)
 				}

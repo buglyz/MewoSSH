@@ -361,8 +361,11 @@ func (s *Store) UpsertImportedConnection(ctx context.Context, c core.Connection)
 }
 
 func (s *Store) TouchConnectionConnected(ctx context.Context, id string) error {
-	now := time.Now().UnixMilli()
-	_, err := s.db.Execute(ctx, `UPDATE connections SET last_connected_at = ?, updated_at = ? WHERE id = ?`, now, now, id)
+	return s.TouchConnectionAt(ctx, id, time.Now().UnixMilli())
+}
+
+func (s *Store) TouchConnectionAt(ctx context.Context, id string, now int64) error {
+	_, err := s.db.Execute(ctx, `UPDATE connections SET last_connected_at = ?, updated_at = MAX(updated_at, ?) WHERE id = ? AND last_connected_at <= ? AND deleted_at=0`, now, now, id, now)
 	return err
 }
 

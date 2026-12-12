@@ -37,13 +37,14 @@ type ConflictPrompt struct {
 type ConflictResolver func(ctx context.Context, p ConflictPrompt) (action ConflictAction, applyAll bool, err error)
 
 type TreeProgress struct {
-	DoneBytes       int64
-	TotalBytes      int64
-	DoneFiles       int
-	TotalFiles      int
-	CurrentFile     string
-	SkippedSymlinks int
-	ResumedAny      bool
+	DoneBytes        int64
+	TransferredBytes int64 // excludes skipped files and validated resume prefixes
+	TotalBytes       int64
+	DoneFiles        int
+	TotalFiles       int
+	CurrentFile      string
+	SkippedSymlinks  int
+	ResumedAny       bool
 }
 
 type scannedNode struct {
@@ -84,217 +85,239 @@ func ShellQuoteJoin(paths []string) string {
 // UploadTree recursively uploads a local directory tree to remoteRoot as one aggregated transfer,
 // guarding against circular symlinks and invoking ConflictResolver when destination files exist.
 func (s *Service) UploadTree(ctx context.Context, localRoot, remoteRoot string, opts TransferOptions, resolve ConflictResolver, onProgress func(TreeProgress)) (TreeProgress, error) {
-	nodes, totalBytes, totalFiles, skippedLinks, err := scanLocalTree(localRoot)
-	if err != nil {
-		return TreeProgress{}, err
-	}
-	prog := TreeProgress{
-		TotalBytes:      totalBytes,
-		TotalFiles:      totalFiles,
-		SkippedSymlinks: skippedLinks,
-	}
-	if onProgress != nil {
-		onProgress(prog)
-	}
-
-	if err := s.client.MkdirAll(remoteRoot); err != nil {
-		return prog, err
-	}
-
-	var hasAllPolicy bool
-	var allPolicy ConflictAction
-
-	for _, n := range nodes {
-		if err := ctx.Err(); err != nil {
-			return prog, err
-		}
-		dstRemote := path.Join(remoteRoot, n.relSlash)
-		if n.isDir {
-			if err := s.client.MkdirAll(dstRemote); err != nil {
-				return prog, err
-			}
-			continue
+	var prog TreeProgress
+	err := s.WithTransfer(ctx, func(ctx context.Context, s *Service) error {
+		if err := s.client.MkdirAll(remoteRoot); err != nil {
+			return err
 		}
 
-		prog.CurrentFile = n.relSlash
-		fileOpts := opts
-		if rst, sErr := s.client.Stat(dstRemote); sErr == nil && !rst.IsDir() {
-			act := ConflictOverwrite
-			if hasAllPolicy {
-				act = allPolicy
-			} else if resolve != nil {
-				var applyAll bool
-				act, applyAll, err = resolve(ctx, ConflictPrompt{
-					Direction:   "upload",
-					RelPath:     n.relSlash,
-					LocalPath:   n.fullPath,
-					RemotePath:  dstRemote,
-					LocalSize:   n.size,
-					RemoteSize:  rst.Size(),
-					LocalMTime:  n.modTime,
-					RemoteMTime: rst.ModTime(),
-				})
-				if err != nil {
-					return prog, err
+		var hasAllPolicy bool
+		var allPolicy ConflictAction
+
+		return scanLocalTree(ctx, localRoot, &prog.SkippedSymlinks, func(n scannedNode) error {
+			var err error
+
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			dstRemote := path.Join(remoteRoot, n.relSlash)
+			if n.isDir {
+				if err := s.client.MkdirAll(dstRemote); err != nil {
+					return err
 				}
-				if applyAll && act != ConflictAbort {
-					hasAllPolicy = true
-					allPolicy = act
-				}
+				return nil
 			}
 
-			switch act {
-			case ConflictAbort:
-				return prog, context.Canceled
-			case ConflictSkip:
-				prog.DoneFiles++
-				prog.DoneBytes += n.size
+			prog.TotalBytes += n.size
+			prog.TotalFiles++
+			prog.CurrentFile = n.relSlash
+			fileOpts := opts
+			if rst, sErr := s.client.Stat(dstRemote); sErr == nil {
+				if rst.IsDir() {
+					return fmt.Errorf("目标已是文件夹：%s", n.relSlash)
+				}
+				act := ConflictOverwrite
+				if hasAllPolicy {
+					act = allPolicy
+				} else if resolve != nil {
+					var applyAll bool
+					act, applyAll, err = s.ResolveConflict(ctx, resolve, ConflictPrompt{
+						Direction:   "upload",
+						RelPath:     n.relSlash,
+						LocalPath:   n.fullPath,
+						RemotePath:  dstRemote,
+						LocalSize:   n.size,
+						RemoteSize:  rst.Size(),
+						LocalMTime:  n.modTime,
+						RemoteMTime: rst.ModTime(),
+					})
+					if err != nil {
+						return err
+					}
+					if applyAll && act != ConflictAbort {
+						hasAllPolicy = true
+						allPolicy = act
+					}
+				}
+
+				switch act {
+				case ConflictAbort:
+					return context.Canceled
+				case ConflictSkip:
+					prog.DoneFiles++
+					prog.DoneBytes += n.size
+					if onProgress != nil {
+						onProgress(prog)
+					}
+					return nil
+				case ConflictRename:
+					fileOpts.Resume = false
+					dstRemote, err = s.NextAvailableRemotePath(dstRemote)
+					if err != nil {
+						return err
+					}
+				case ConflictOverwrite:
+					if resolve != nil {
+						fileOpts.Resume = false
+					}
+				case ConflictResume:
+					fileOpts.Resume = true
+				}
+			} else if !errors.Is(sErr, os.ErrNotExist) {
+				return sErr
+			}
+
+			baseDone := prog.DoneBytes
+			offset := int64(-1)
+			resumed, err := s.UploadFileOpts(ctx, n.fullPath, dstRemote, fileOpts, func(done, _ int64) {
+				if offset < 0 {
+					offset = done
+				}
 				if onProgress != nil {
-					onProgress(prog)
+					cp := prog
+					cp.DoneBytes = baseDone + done
+					cp.TransferredBytes += done - offset
+					onProgress(cp)
 				}
-				continue
-			case ConflictRename:
-				dstRemote, err = s.NextAvailableRemotePath(dstRemote)
-				if err != nil {
-					return prog, err
-				}
-			case ConflictResume:
-				fileOpts.Resume = true
+			})
+			if resumed {
+				prog.ResumedAny = true
 			}
-		}
-
-		baseDone := prog.DoneBytes
-		resumed, err := s.UploadFileOpts(ctx, n.fullPath, dstRemote, fileOpts, func(done, _ int64) {
+			if err != nil {
+				return err
+			}
+			prog.TransferredBytes += n.size - max(offset, 0)
+			prog.DoneBytes = baseDone + n.size
+			prog.DoneFiles++
 			if onProgress != nil {
-				cp := prog
-				cp.DoneBytes = baseDone + done
-				onProgress(cp)
+				onProgress(prog)
 			}
+			return nil
 		})
-		if resumed {
-			prog.ResumedAny = true
-		}
-		if err != nil {
-			return prog, err
-		}
-		prog.DoneBytes = baseDone + n.size
-		prog.DoneFiles++
-		if onProgress != nil {
-			onProgress(prog)
-		}
-	}
-	return prog, nil
+	})
+	return prog, err
 }
 
 // DownloadTree recursively downloads a remote directory tree to localRoot as one aggregated transfer,
 // guarding against remote symlink loops and supporting ConflictResolver + .mewopart resume.
 func (s *Service) DownloadTree(ctx context.Context, remoteRoot, localRoot string, opts TransferOptions, resolve ConflictResolver, onProgress func(TreeProgress)) (TreeProgress, error) {
-	nodes, totalBytes, totalFiles, skippedLinks, err := s.scanRemoteTree(remoteRoot)
-	if err != nil {
-		return TreeProgress{}, err
-	}
-	prog := TreeProgress{
-		TotalBytes:      totalBytes,
-		TotalFiles:      totalFiles,
-		SkippedSymlinks: skippedLinks,
-	}
-	if onProgress != nil {
-		onProgress(prog)
-	}
-
-	if err := os.MkdirAll(localRoot, 0o755); err != nil {
-		return prog, err
-	}
-
-	var hasAllPolicy bool
-	var allPolicy ConflictAction
-
-	for _, n := range nodes {
-		if err := ctx.Err(); err != nil {
-			return prog, err
-		}
-		dstLocal := filepath.Join(localRoot, filepath.FromSlash(n.relSlash))
-		if n.isDir {
-			if err := os.MkdirAll(dstLocal, 0o755); err != nil {
-				return prog, err
-			}
-			continue
+	var prog TreeProgress
+	err := s.WithTransfer(ctx, func(ctx context.Context, s *Service) error {
+		if err := os.MkdirAll(localRoot, 0o755); err != nil {
+			return err
 		}
 
-		prog.CurrentFile = n.relSlash
-		fileOpts := opts
-		if lst, sErr := os.Stat(dstLocal); sErr == nil && !lst.IsDir() {
-			act := ConflictOverwrite
-			if hasAllPolicy {
-				act = allPolicy
-			} else if resolve != nil {
-				var applyAll bool
-				act, applyAll, err = resolve(ctx, ConflictPrompt{
-					Direction:   "download",
-					RelPath:     n.relSlash,
-					LocalPath:   dstLocal,
-					RemotePath:  n.fullPath,
-					LocalSize:   lst.Size(),
-					RemoteSize:  n.size,
-					LocalMTime:  lst.ModTime(),
-					RemoteMTime: n.modTime,
-				})
-				if err != nil {
-					return prog, err
+		var hasAllPolicy bool
+		var allPolicy ConflictAction
+
+		return s.scanRemoteTree(ctx, remoteRoot, &prog.SkippedSymlinks, func(n scannedNode) error {
+			var err error
+
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			dstLocal := filepath.Join(localRoot, filepath.FromSlash(n.relSlash))
+			if n.isDir {
+				if err := os.MkdirAll(dstLocal, 0o755); err != nil {
+					return err
 				}
-				if applyAll && act != ConflictAbort {
-					hasAllPolicy = true
-					allPolicy = act
-				}
+				return nil
 			}
 
-			switch act {
-			case ConflictAbort:
-				return prog, context.Canceled
-			case ConflictSkip:
-				prog.DoneFiles++
-				prog.DoneBytes += n.size
+			prog.TotalBytes += n.size
+			prog.TotalFiles++
+			prog.CurrentFile = n.relSlash
+			fileOpts := opts
+			if lst, sErr := os.Stat(dstLocal); sErr == nil {
+				if lst.IsDir() {
+					return fmt.Errorf("目标已是文件夹：%s", n.relSlash)
+				}
+				act := ConflictOverwrite
+				if hasAllPolicy {
+					act = allPolicy
+				} else if resolve != nil {
+					var applyAll bool
+					act, applyAll, err = s.ResolveConflict(ctx, resolve, ConflictPrompt{
+						Direction:   "download",
+						RelPath:     n.relSlash,
+						LocalPath:   dstLocal,
+						RemotePath:  n.fullPath,
+						LocalSize:   lst.Size(),
+						RemoteSize:  n.size,
+						LocalMTime:  lst.ModTime(),
+						RemoteMTime: n.modTime,
+					})
+					if err != nil {
+						return err
+					}
+					if applyAll && act != ConflictAbort {
+						hasAllPolicy = true
+						allPolicy = act
+					}
+				}
+
+				switch act {
+				case ConflictAbort:
+					return context.Canceled
+				case ConflictSkip:
+					prog.DoneFiles++
+					prog.DoneBytes += n.size
+					if onProgress != nil {
+						onProgress(prog)
+					}
+					return nil
+				case ConflictRename:
+					fileOpts.Resume = false
+					dstLocal, err = NextAvailableLocalPath(dstLocal)
+					if err != nil {
+						return err
+					}
+				case ConflictOverwrite:
+					if resolve != nil {
+						fileOpts.Resume = false
+					}
+				case ConflictResume:
+					fileOpts.Resume = true
+				}
+			} else if !errors.Is(sErr, os.ErrNotExist) {
+				return sErr
+			}
+
+			baseDone := prog.DoneBytes
+			offset := int64(-1)
+			resumed, err := s.DownloadFileOpts(ctx, n.fullPath, dstLocal, fileOpts, func(done, _ int64) {
+				if offset < 0 {
+					offset = done
+				}
 				if onProgress != nil {
-					onProgress(prog)
+					cp := prog
+					cp.DoneBytes = baseDone + done
+					cp.TransferredBytes += done - offset
+					onProgress(cp)
 				}
-				continue
-			case ConflictRename:
-				dstLocal, err = NextAvailableLocalPath(dstLocal)
-				if err != nil {
-					return prog, err
-				}
-			case ConflictResume:
-				fileOpts.Resume = true
+			})
+			if resumed {
+				prog.ResumedAny = true
 			}
-		}
-
-		baseDone := prog.DoneBytes
-		resumed, err := s.DownloadFileOpts(ctx, n.fullPath, dstLocal, fileOpts, func(done, _ int64) {
+			if err != nil {
+				return err
+			}
+			prog.TransferredBytes += n.size - max(offset, 0)
+			prog.DoneBytes = baseDone + n.size
+			prog.DoneFiles++
 			if onProgress != nil {
-				cp := prog
-				cp.DoneBytes = baseDone + done
-				onProgress(cp)
+				onProgress(prog)
 			}
+			return nil
 		})
-		if resumed {
-			prog.ResumedAny = true
-		}
-		if err != nil {
-			return prog, err
-		}
-		prog.DoneBytes = baseDone + n.size
-		prog.DoneFiles++
-		if onProgress != nil {
-			onProgress(prog)
-		}
-	}
-	return prog, nil
+	})
+	return prog, err
 }
 
-func scanLocalTree(root string) (nodes []scannedNode, totalBytes int64, totalFiles, skippedLinks int, err error) {
+func scanLocalTree(ctx context.Context, root string, skippedLinks *int, visit func(scannedNode) error) error {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
-		return nil, 0, 0, 0, err
+		return err
 	}
 	realRoot := absRoot
 	if resolved, rErr := filepath.EvalSymlinks(absRoot); rErr == nil {
@@ -304,8 +327,11 @@ func scanLocalTree(root string) (nodes []scannedNode, totalBytes int64, totalFil
 
 	var walk func(curDir, relPrefix string, depth int) error
 	walk = func(curDir, relPrefix string, depth int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if depth > maxTreeDepth {
-			skippedLinks++
+			(*skippedLinks)++
 			return nil
 		}
 		entries, err := os.ReadDir(curDir)
@@ -313,6 +339,9 @@ func scanLocalTree(root string) (nodes []scannedNode, totalBytes int64, totalFil
 			return err
 		}
 		for _, de := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			name := de.Name()
 			if strings.HasSuffix(name, ".mewopart") {
 				continue
@@ -322,39 +351,41 @@ func scanLocalTree(root string) (nodes []scannedNode, totalBytes int64, totalFil
 			if relPrefix != "" {
 				rel = relPrefix + "/" + name
 			}
-			lfi, err := os.Lstat(full)
+			lfi, err := de.Info()
 			if err != nil {
-				continue
+				return err
 			}
 
 			if (lfi.Mode() & os.ModeSymlink) != 0 {
 				targetReal, rErr := filepath.EvalSymlinks(full)
 				if rErr != nil {
-					skippedLinks++
+					(*skippedLinks)++
 					continue
 				}
 				tfi, tErr := os.Stat(targetReal)
 				if tErr != nil {
-					skippedLinks++
+					(*skippedLinks)++
 					continue
 				}
 				if tfi.IsDir() {
 					key := strings.ToLower(targetReal)
 					if visitedDirs[key] {
-						skippedLinks++
+						(*skippedLinks)++
 						continue
 					}
 					visitedDirs[key] = true
-					nodes = append(nodes, scannedNode{relSlash: rel, fullPath: full, isDir: true})
+					if err := visit(scannedNode{relSlash: rel, fullPath: full, isDir: true}); err != nil {
+						return err
+					}
 					if err := walk(targetReal, rel, depth+1); err != nil {
 						return err
 					}
 					delete(visitedDirs, key)
 					continue
 				}
-				nodes = append(nodes, scannedNode{relSlash: rel, fullPath: targetReal, isDir: false, size: tfi.Size(), modTime: tfi.ModTime()})
-				totalBytes += tfi.Size()
-				totalFiles++
+				if err := visit(scannedNode{relSlash: rel, fullPath: targetReal, isDir: false, size: tfi.Size(), modTime: tfi.ModTime()}); err != nil {
+					return err
+				}
 				continue
 			}
 
@@ -364,27 +395,26 @@ func scanLocalTree(root string) (nodes []scannedNode, totalBytes int64, totalFil
 					key = strings.ToLower(realSub)
 				}
 				visitedDirs[key] = true
-				nodes = append(nodes, scannedNode{relSlash: rel, fullPath: full, isDir: true})
+				if err := visit(scannedNode{relSlash: rel, fullPath: full, isDir: true}); err != nil {
+					return err
+				}
 				if err := walk(full, rel, depth+1); err != nil {
 					return err
 				}
 				delete(visitedDirs, key)
 			} else if lfi.Mode().IsRegular() {
-				nodes = append(nodes, scannedNode{relSlash: rel, fullPath: full, isDir: false, size: lfi.Size(), modTime: lfi.ModTime()})
-				totalBytes += lfi.Size()
-				totalFiles++
+				if err := visit(scannedNode{relSlash: rel, fullPath: full, isDir: false, size: lfi.Size(), modTime: lfi.ModTime()}); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
 	}
 
-	if err := walk(absRoot, "", 0); err != nil {
-		return nil, 0, 0, 0, err
-	}
-	return nodes, totalBytes, totalFiles, skippedLinks, nil
+	return walk(absRoot, "", 0)
 }
 
-func (s *Service) scanRemoteTree(root string) (nodes []scannedNode, totalBytes int64, totalFiles, skippedLinks int, err error) {
+func (s *Service) scanRemoteTree(ctx context.Context, root string, skippedLinks *int, visit func(scannedNode) error) error {
 	realRoot := root
 	if rp, rErr := s.client.RealPath(root); rErr == nil && rp != "" {
 		realRoot = rp
@@ -393,15 +423,21 @@ func (s *Service) scanRemoteTree(root string) (nodes []scannedNode, totalBytes i
 
 	var walk func(curDir, relPrefix string, depth int) error
 	walk = func(curDir, relPrefix string, depth int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if depth > maxTreeDepth {
-			skippedLinks++
+			(*skippedLinks)++
 			return nil
 		}
-		entries, err := s.client.ReadDir(curDir)
+		entries, err := s.client.ReadDirContext(ctx, curDir)
 		if err != nil {
 			return err
 		}
 		for _, fi := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			name := fi.Name()
 			if name == "." || name == ".." || strings.HasSuffix(name, ".mewopart") {
 				continue
@@ -418,30 +454,32 @@ func (s *Service) scanRemoteTree(root string) (nodes []scannedNode, totalBytes i
 			if (fi.Mode() & os.ModeSymlink) != 0 {
 				targetReal, rErr := s.client.RealPath(full)
 				if rErr != nil {
-					skippedLinks++
+					(*skippedLinks)++
 					continue
 				}
 				tfi, tErr := s.client.Stat(targetReal)
 				if tErr != nil {
-					skippedLinks++
+					(*skippedLinks)++
 					continue
 				}
 				if tfi.IsDir() {
 					if visitedDirs[targetReal] {
-						skippedLinks++
+						(*skippedLinks)++
 						continue
 					}
 					visitedDirs[targetReal] = true
-					nodes = append(nodes, scannedNode{relSlash: rel, fullPath: targetReal, isDir: true})
+					if err := visit(scannedNode{relSlash: rel, fullPath: targetReal, isDir: true}); err != nil {
+						return err
+					}
 					if err := walk(targetReal, rel, depth+1); err != nil {
 						return err
 					}
 					delete(visitedDirs, targetReal)
 					continue
 				}
-				nodes = append(nodes, scannedNode{relSlash: rel, fullPath: targetReal, isDir: false, size: tfi.Size(), modTime: tfi.ModTime()})
-				totalBytes += tfi.Size()
-				totalFiles++
+				if err := visit(scannedNode{relSlash: rel, fullPath: targetReal, isDir: false, size: tfi.Size(), modTime: tfi.ModTime()}); err != nil {
+					return err
+				}
 				continue
 			}
 
@@ -451,24 +489,23 @@ func (s *Service) scanRemoteTree(root string) (nodes []scannedNode, totalBytes i
 					realSub = rp
 				}
 				visitedDirs[realSub] = true
-				nodes = append(nodes, scannedNode{relSlash: rel, fullPath: full, isDir: true})
+				if err := visit(scannedNode{relSlash: rel, fullPath: full, isDir: true}); err != nil {
+					return err
+				}
 				if err := walk(full, rel, depth+1); err != nil {
 					return err
 				}
 				delete(visitedDirs, realSub)
 			} else {
-				nodes = append(nodes, scannedNode{relSlash: rel, fullPath: full, isDir: false, size: fi.Size(), modTime: fi.ModTime()})
-				totalBytes += fi.Size()
-				totalFiles++
+				if err := visit(scannedNode{relSlash: rel, fullPath: full, isDir: false, size: fi.Size(), modTime: fi.ModTime()}); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
 	}
 
-	if err := walk(root, "", 0); err != nil {
-		return nil, 0, 0, 0, err
-	}
-	return nodes, totalBytes, totalFiles, skippedLinks, nil
+	return walk(root, "", 0)
 }
 
 // LocalEntryName requires one local name even when the SFTP peer supplies it.

@@ -313,8 +313,8 @@ func TestTerminalWorkspacePreferencesPersist(t *testing.T) {
 	}
 	c.SetTerminalCursor(" Underline ", true)
 	c.SetTerminalFontSize(9.5)
-	if c.settingsSavedAt.IsZero() {
-		t.Fatal("queued preference saves did not update the settings confirmation time")
+	if c.prefsRevision == 0 {
+		t.Fatal("missing queued preference revision")
 	}
 	c.Close()
 	reopened, err := NewController(context.Background(), c.DataDir)

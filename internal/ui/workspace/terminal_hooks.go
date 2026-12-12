@@ -29,10 +29,22 @@ type PendingPasteDialog struct {
 	Dangerous bool
 }
 
+var scrollbackSizes = []int{2, 5, 10, 20}
+
+func (c *Controller) scrollbackMiB() int {
+	for _, n := range scrollbackSizes {
+		if c.Prefs.TermScrollbackMiB == n {
+			return n
+		}
+	}
+	return 10
+}
+
 func (c *Controller) buildTerminalOptions(tab *SessionTab, conn io.ReadWriteCloser, localDir string) terminal.Options {
 	lightTh, darkTh := c.buildTerminalThemes()
 
 	opts := terminal.Options{
+		Scrollback:      c.scrollbackMiB() << 20,
 		Conn:            conn,
 		Dir:             localDir,
 		Font:            c.terminalFont(),
@@ -81,7 +93,7 @@ func (c *Controller) handleTerminalPaste(tab *SessionTab, d transfer.Data) bool 
 	}
 
 	// 1. Remote session: intercept pasted files/folders from system file manager
-	if !tab.IsLocal && tab.SFTPSvc != nil {
+	if !tab.IsLocal {
 		if files, err := d.Files(); err == nil && len(files) > 0 {
 			c.uploadDroppedOrPastedPaths(tab, term, files, true)
 			return true
@@ -89,27 +101,36 @@ func (c *Controller) handleTerminalPaste(tab *SessionTab, d transfer.Data) bool 
 
 		// 2. Remote session: intercept clipboard PNG screenshots and stream to remote CWD (/tmp fallback)
 		if pngBytes, err := d.Read(clipboardPNGFormat); err == nil && len(pngBytes) > 0 {
+			if tab.SFTPSvc == nil {
+				c.PushToast(ToastError, trUI("请在 SFTP 连接就绪后重新粘贴"))
+				return true
+			}
 			fileName := fmt.Sprintf("clipboard-%s.png", time.Now().Format("20060102-150405"))
-			targetDir := tab.RemoteCWD
+			targetDir := tab.uploadDirectory()
 			if targetDir == "" {
 				targetDir = "/tmp"
 			}
-			tid := c.PushToast(ToastLoading, "正在上传截图 "+fileName)
+			svc := tab.SFTPSvc
+			tid := c.PushToast(ToastLoading, trUI("正在上传截图 ")+fileName)
 			go func() {
 				release := c.acquireTransferWakeLock()
 				defer release()
-				remotePath, usedFallback, uErr := tab.SFTPSvc.UploadBytesWithTmpFallback(context.Background(), pngBytes, targetDir, fileName)
+				remotePath, usedFallback, uErr := svc.UploadBytesWithTmpFallback(context.Background(), pngBytes, targetDir, fileName)
 				c.PostUI(func() {
+					if tab.SFTPSvc != svc {
+						c.DismissToast(tid)
+						return
+					}
 					if uErr != nil {
-						c.FinishToast(tid, ToastError, "截图上传失败: "+uErr.Error())
+						c.FinishToast(tid, ToastError, trUI("截图上传失败: ")+uErr.Error())
 						return
 					}
 					escaped := mewosftp.ShellQuotePOSIX(remotePath)
 					term.Paste(escaped)
 					if usedFallback {
-						c.FinishToast(tid, ToastSuccess, "截图已上传到临时目录："+remotePath)
+						c.FinishToast(tid, ToastSuccess, trUI("截图已上传到临时目录：")+remotePath)
 					} else {
-						c.FinishToast(tid, ToastSuccess, "已上传截图 "+fileName)
+						c.FinishToast(tid, ToastSuccess, trUI("已上传截图 ")+fileName)
 						c.NavigateRemoteDir(tab, tab.RemoteCWD)
 					}
 				})
@@ -140,10 +161,15 @@ func (c *Controller) handleTerminalPaste(tab *SessionTab, d transfer.Data) bool 
 }
 
 func (c *Controller) uploadDroppedOrPastedPaths(tab *SessionTab, term *terminal.Terminal, localPaths []string, insertIntoTerm bool) {
-	if tab == nil || tab.IsLocal || tab.SFTPSvc == nil || len(localPaths) == 0 {
+	if tab == nil || tab.IsLocal || len(localPaths) == 0 {
 		return
 	}
-	targetDir := tab.RemoteCWD
+	if tab.SFTPSvc == nil {
+		c.PushToast(ToastError, trUI("请在 SFTP 连接就绪后重新上传"))
+		return
+	}
+	svc := tab.SFTPSvc
+	targetDir := tab.uploadDirectory()
 	if targetDir == "" {
 		targetDir = "/tmp"
 	}
@@ -161,7 +187,7 @@ func (c *Controller) uploadDroppedOrPastedPaths(tab *SessionTab, term *terminal.
 			}
 		}
 		c.PostTabUI(tab, func() {
-			if c.sessionTabIndex(tab) == 0 {
+			if c.sessionTabIndex(tab) <= 0 || tab.SFTPSvc != svc {
 				return
 			}
 			for _, e := range entries {
@@ -178,7 +204,7 @@ func (c *Controller) uploadDroppedOrPastedPaths(tab *SessionTab, term *terminal.
 				c.StartUploadFileToTab(tab, e.path, targetDir, true, func(donePath string, fallback bool) {
 					pastePath(donePath)
 					if fallback {
-						c.ActionBanner = "当前目录无写权限，文件已自动上传至 " + donePath
+						c.ActionBanner = trUI("当前目录无写权限，文件已自动上传至 ") + donePath
 					}
 				})
 			}
@@ -222,29 +248,28 @@ func (c *Controller) handleTerminalOpenLink(tab *SessionTab, rawLink string) boo
 	if tab.SFTPSvc == nil {
 		return false
 	}
-	target := filePath
-	if strings.HasPrefix(target, "~/") {
-		if wd, err := tab.SFTPSvc.Getwd(); err == nil && wd != "" {
-			target = path.Join(wd, target[2:])
-		}
-	} else if !strings.HasPrefix(target, "/") {
-		base := tab.RemoteCWD
-		if base == "" {
-			base = "/"
-		}
-		target = path.Join(base, target)
-	}
-
+	svc, base := tab.SFTPSvc, tab.uploadDirectory()
 	go func() {
-		st, err := tab.SFTPSvc.StatRemote(target)
+		target := filePath
+		if strings.HasPrefix(target, "~/") {
+			wd, err := svc.Getwd()
+			if err != nil {
+				return
+			}
+			target = path.Join(wd, target[2:])
+		} else if !strings.HasPrefix(target, "/") {
+			target = path.Join("/", base, target)
+		}
+		st, err := svc.StatRemote(target)
 		if err != nil || st.IsDir() {
 			return
 		}
-		c.OpenFileInEditorAt(tab, mewosftp.FileEntry{
-			Name:      path.Base(target),
-			FullPath:  target,
-			SizeBytes: st.Size(),
-		}, true, line, col)
+		c.PostTabUI(tab, func() {
+			if tab.SFTPSvc != svc {
+				return
+			}
+			c.OpenFileInEditorAt(tab, mewosftp.FileEntry{Name: path.Base(target), FullPath: target, SizeBytes: st.Size()}, true, line, col)
+		})
 	}()
 	return true
 }
@@ -273,7 +298,7 @@ func splitFileLineCol(raw string) (filePath string, line, col int) {
 }
 
 func jumpEditorToLine(st *editor.State, line, col int) {
-	if st == nil || line <= 1 && col <= 1 {
+	if st == nil || line <= 0 && col <= 1 {
 		return
 	}
 	pos := editor.Pos{Line: max(0, line-1), Col: max(0, col-1)}

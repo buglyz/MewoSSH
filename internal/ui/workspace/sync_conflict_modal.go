@@ -50,7 +50,7 @@ func RenderSyncConflictModal(u *ui.Context, st *SyncConflictModalState, cb SyncC
 	if st == nil || !st.Open {
 		return
 	}
-	const title = "本地与云端数据差异合并"
+	title := trUI("本地与云端数据差异合并")
 	p := cb.Palette
 	renderModalShell(u.Key("sync-conflict-modal"), p, &st.Open, 820, func() {
 		if !st.Open {
@@ -62,9 +62,9 @@ func RenderSyncConflictModal(u *ui.Context, st *SyncConflictModalState, cb SyncC
 				ui.Icon(u, theme.IconAlert).FontSize(15).TextColor(p.Vermilion)
 				ui.Text(u, title).Grow(1).MinWidth(0).FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary)
 				if len(st.Items) > 0 {
-					aiMCPSettingsPill(u, fmt.Sprintf("%d 项待合并", len(st.Items)), p.Vermilion, p.VermilionSoft).Shrink(0)
+					aiMCPSettingsPill(u, fmt.Sprintf(trUI("%d 项待合并"), len(st.Items)), p.Vermilion, p.VermilionSoft).Shrink(0)
 				}
-				if closeButton(u, p, "sync-conflict-close", "关闭同步冲突", 28).Clicked() {
+				if closeButton(u, p, "sync-conflict-close", trUI("关闭同步冲突"), 28).Clicked() {
 					st.Open = false
 				}
 			})
@@ -75,7 +75,7 @@ func RenderSyncConflictModal(u *ui.Context, st *SyncConflictModalState, cb SyncC
 							FontSize(12).TextColor(p.Vermilion)
 					}
 					if len(st.Items) == 0 && st.ErrorMsg == "" {
-						ui.Text(u, "暂无待处理的同步冲突").FontSize(12).TextColor(p.TextSecondary)
+						ui.Text(u, trUI("暂无待处理的同步冲突")).FontSize(12).TextColor(p.TextSecondary)
 					}
 					if len(st.Items) > 0 {
 						renderSyncMergeStrategies(u, st, cb)
@@ -96,23 +96,23 @@ func renderSyncMergeStrategies(u *ui.Context, st *SyncConflictModalState, cb Syn
 	p := cb.Palette
 	ui.Column(u.Key("sync-merge-strategies")).FillWidth().MinWidth(0).Gap(8).Padding(10, 12).
 		Radius(8).Background(p.SubSheet).Children(func() {
-		ui.Text(u, "差异检测范围：主机连接、文件夹、SSH 密钥与分组、端口转发、代理、命令片段、已知主机指纹、偏好及快照元数据。").
+		ui.Text(u, trUI("差异检测范围：主机连接、文件夹、SSH 密钥与分组、端口转发、代理、命令片段、已知主机指纹、偏好及快照元数据。")).
 			FillWidth().MinWidth(0).FontSize(12).LineHeight(1.4).TextColor(p.TextSecondary)
 		ui.Row(u).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 			busy := st.BusyID != "" || cb.OnResolveAll == nil
-			ui.Text(u, "全部差异").FontSize(12).TextColor(p.TextSecondary).Shrink(0)
-			if taskAction(u, p, "batch-keep-local", "以本地为准", false, false, false, busy).Clicked() {
+			ui.Text(u, trUI("全部差异")).FontSize(12).TextColor(p.TextSecondary).Shrink(0)
+			if taskAction(u, p, "batch-keep-local", trUI("以本地为准"), false, false, false, busy).Clicked() {
 				cb.OnResolveAll(string(mewosync.ResolveKeepLocal))
 			}
-			if taskAction(u, p, "batch-use-remote", "以云端为准", false, false, false, busy).Clicked() {
+			if taskAction(u, p, "batch-use-remote", trUI("以云端为准"), false, false, false, busy).Clicked() {
 				cb.OnResolveAll(string(mewosync.ResolveUseRemote))
 			}
 			ui.Row(u).Gap(5).Padding(0, 5).Shrink(0).AlignItems(ui.Center).Children(func() {
 				ui.Box(u).Size(5, 5).Radius(3).Background(p.Accent)
-				ui.Text(u, "逐项合并").FontSize(12).TextColor(p.Accent)
+				ui.Text(u, trUI("逐项合并")).FontSize(12).TextColor(p.Accent)
 			})
 			if st.BusyID == "all" {
-				ui.Spinner(u.Key("sync-merge-all-working")).Label("正在合并差异").FontSize(13).TextColor(p.Accent)
+				ui.Spinner(u.Key("sync-merge-all-working")).Label(trUI("正在合并差异")).FontSize(13).TextColor(p.Accent)
 			}
 		})
 	})
@@ -133,9 +133,9 @@ func renderSyncConflictItem(u *ui.Context, key string, item SyncConflictViewItem
 				FontSize(13).FontWeight(600).TextColor(p.TextPrimary)
 		})
 		renderSyncPair(u, func() {
-			renderSyncConflictVersion(u, cb, "本地版本", item.LocalSummary, item.LocalUpdatedAt, 0)
+			renderSyncConflictVersion(u, cb, trUI("本地版本"), item.LocalSummary, item.LocalUpdatedAt, 0)
 		}, func() {
-			renderSyncConflictVersion(u, cb, "云端版本", item.RemoteSummary, item.RemoteUpdatedAt, item.RemoteRev)
+			renderSyncConflictVersion(u, cb, trUI("云端版本"), item.RemoteSummary, item.RemoteUpdatedAt, item.RemoteRev)
 		})
 		if len(item.Diffs) > 0 {
 			renderSyncFieldDiffs(u, item, cb)
@@ -143,20 +143,20 @@ func renderSyncConflictItem(u *ui.Context, key string, item SyncConflictViewItem
 		ui.Row(u).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 			disabled := busyID != "" || item.ID == "" || cb.OnResolve == nil
 			for _, action := range [...]struct{ id, label string }{
-				{"keep_local", "保留本地"}, {"use_remote", "采用云端"}, {"keep_both", "保留两份"},
+				{"keep_local", trUI("保留本地")}, {"use_remote", trUI("采用云端")}, {"keep_both", trUI("保留两份")},
 			} {
 				unique := action.id == "keep_both" && (item.EntityType == "known_host" || item.EntityType == "preference")
 				b := taskAction(u, p, action.id, action.label, false, false, false, disabled || unique)
 				if unique {
-					b.Tooltip("此记录仅使用一份，请选择本地或云端")
+					b.Tooltip(trUI("此记录仅使用一份，请选择本地或云端"))
 				}
 				if b.Clicked() {
 					cb.OnResolve(item.ID, action.id)
 				}
 			}
 			if busyID != "" && busyID == item.ID {
-				ui.Spinner(u.Key("resolving")).Label("正在处理冲突").FontSize(12).TextColor(p.Accent)
-				ui.Text(u, "正在处理冲突…").FontSize(12).TextColor(p.TextSecondary)
+				ui.Spinner(u.Key("resolving")).Label(trUI("正在处理冲突")).FontSize(12).TextColor(p.Accent)
+				ui.Text(u, trUI("正在处理冲突…")).FontSize(12).TextColor(p.TextSecondary)
 			}
 		})
 	})
@@ -189,9 +189,9 @@ func renderSyncFieldDiffs(u *ui.Context, item SyncConflictViewItem, cb SyncConfl
 	}
 	ui.Column(u.Key("field-diffs")).FillWidth().MinWidth(0).Radius(7).Clip().Background(p.SubSheet).Children(func() {
 		ui.Row(u).FillWidth().Gap(8).Padding(6, 10).Background(p.Hover).Children(func() {
-			cell("字段", true, true)
-			cell("本地值", false, true)
-			cell("云端值", false, true)
+			cell(trUI("字段"), true, true)
+			cell(trUI("本地值"), false, true)
+			cell(trUI("云端值"), false, true)
 		})
 		for _, diff := range item.Diffs {
 			ui.Row(u.Key(diff.Field)).FillWidth().MinWidth(0).Gap(8).Padding(6, 10).AlignItems(ui.Start).
@@ -250,7 +250,7 @@ func renderSyncConflictVersion(u *ui.Context, cb SyncConflictCallbacks, title, s
 		ui.Text(u, title).FontSize(12).FontWeight(600).TextColor(p.TextPrimary)
 		preview := syncDisplayText(summary, cb.PrivacyMask)
 		if preview == "" {
-			preview = "暂无预览"
+			preview = trUI("暂无预览")
 		}
 		shortened := compactSyncPreview(preview)
 		text := ui.Text(u, shortened).FillWidth().Shrink(0).MinWidth(0).
@@ -263,7 +263,7 @@ func renderSyncConflictVersion(u *ui.Context, cb SyncConflictCallbacks, title, s
 			if metadata != "" {
 				metadata += " · "
 			}
-			metadata += fmt.Sprintf("版本 %d", revision)
+			metadata += fmt.Sprintf(trUI("版本 %d"), revision)
 		}
 		if metadata != "" {
 			if !compact {
@@ -278,27 +278,27 @@ func renderSyncConflictVersion(u *ui.Context, cb SyncConflictCallbacks, title, s
 func syncEntityLabel(kind string) string {
 	switch kind {
 	case "connection", "host":
-		return "主机"
+		return trUI("主机")
 	case "ssh_key", "key":
-		return "密钥"
+		return trUI("密钥")
 	case "ssh_key_group", "key_group":
-		return "密钥分组"
+		return trUI("密钥分组")
 	case "port_forward", "forward":
-		return "端口转发"
+		return trUI("端口转发")
 	case "snippet":
-		return "命令片段"
+		return trUI("命令片段")
 	case "folder":
-		return "文件夹"
+		return trUI("文件夹")
 	case "known_host":
-		return "已知主机"
+		return trUI("已知主机")
 	case "secret":
-		return "凭据"
+		return trUI("凭据")
 	case "proxy":
-		return "代理"
+		return trUI("代理")
 	case "preference", "preferences":
-		return "偏好设置"
+		return trUI("偏好设置")
 	default:
-		return "记录"
+		return trUI("记录")
 	}
 }
 

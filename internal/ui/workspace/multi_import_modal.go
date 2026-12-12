@@ -96,7 +96,7 @@ func RenderMultiImportModal(u *ui.Context, st *MultiImportModalState, cb MultiIm
 			return
 		}
 		ui.Column(u).FillWidth().Children(func() {
-			renderAssetDialogHeader(u, p, "multi-import-close", "导入主机", busy, func() { st.Open = false })
+			renderAssetDialogHeader(u, p, "multi-import-close", trUI("导入主机"), busy, func() { st.Open = false })
 			renderDialogBody(u, "multi-import-body", 48+taskFooterHeight(u), func() {
 				ui.Column(u).Padding(14, 16).Gap(10).FillWidth().Children(func() {
 					renderMultiImportSource(u, st, cb, busy)
@@ -105,13 +105,13 @@ func RenderMultiImportModal(u *ui.Context, st *MultiImportModalState, cb MultiIm
 					case len(st.Candidates) > 0:
 						renderMultiImportCandidates(u, st, cb, busy)
 					case !busy && st.ErrorMsg == "" && (st.batchVersion > 0 || st.SourcePath != "" || st.FilesScanned > 0):
-						ui.Text(u, "未发现可导入主机").Padding(10, 0).FontSize(12).TextColor(p.TextSecondary)
+						ui.Text(u, trUI("未发现可导入主机")).Padding(10, 0).FontSize(12).TextColor(p.TextSecondary)
 					}
 				})
 			})
 			renderMultiImportFooter(u, st, cb, busy)
 		})
-	}, "导入主机")
+	}, trUI("导入主机"))
 	if !st.Open && cb.OnClose != nil {
 		cb.OnClose()
 	}
@@ -158,16 +158,16 @@ func renderMultiImportSource(u *ui.Context, st *MultiImportModalState, cb MultiI
 			}
 		})
 		if termius {
-			ui.Text(u, termiusImportHint).FillWidth().FontSize(12).LineHeight(1.35).TextColor(p.TextSecondary)
+			ui.Text(u, trUI(termiusImportHint)).FillWidth().FontSize(12).LineHeight(1.35).TextColor(p.TextSecondary)
 		}
 		ui.Row(u).Gap(6).FillWidth().Wrap().Children(func() {
-			if taskAction(u, p, "multi-import-file", "选择文件", false, false, false, busy || cb.OnPickFile == nil).Clicked() {
+			if taskAction(u, p, "multi-import-file", trUI("选择文件"), false, false, false, busy || cb.OnPickFile == nil).Clicked() {
 				cb.OnPickFile(kind)
 			}
-			if taskAction(u, p, "multi-import-directory", "选择目录", false, false, false, busy || cb.OnPickDirectory == nil).Clicked() {
+			if taskAction(u, p, "multi-import-directory", trUI("选择目录"), false, false, false, busy || cb.OnPickDirectory == nil).Clicked() {
 				cb.OnPickDirectory(kind)
 			}
-			if taskAction(u, p, "multi-import-ssh", "扫描 ~/.ssh/config", false, false, false, busy || cb.OnScanLocalSSH == nil).Clicked() {
+			if taskAction(u, p, "multi-import-ssh", trUI("扫描 ~/.ssh/config"), false, false, false, busy || cb.OnScanLocalSSH == nil).Clicked() {
 				cb.OnScanLocalSSH()
 			}
 		})
@@ -190,9 +190,9 @@ func renderMultiImportStatus(u *ui.Context, st *MultiImportModalState, cb MultiI
 			}
 			if st.Scanning {
 				ui.Spinner(u.Key("multi-import-scanning")).FontSize(12).TextColor(p.Live)
-				ui.Text(u, "正在扫描…").Role(ui.RoleStatus).FontSize(12).TextColor(p.TextSecondary).Shrink(0)
+				ui.Text(u, trUI("正在扫描…")).Role(ui.RoleStatus).FontSize(12).TextColor(p.TextSecondary).Shrink(0)
 			} else if scanned {
-				ui.Text(u, fmt.Sprintf("已扫描 %d 个文件", st.FilesScanned)).
+				ui.Text(u, fmt.Sprintf(trUI("已扫描 %d 个文件"), st.FilesScanned)).
 					FontSize(11.5).TextColor(p.TextSecondary).Shrink(0)
 			}
 		})
@@ -201,7 +201,7 @@ func renderMultiImportStatus(u *ui.Context, st *MultiImportModalState, cb MultiI
 		msg := vault.SanitizeLogText(st.ErrorMsg)
 		if cb.PrivacyMask {
 			// OS/parser errors can contain arbitrary paths and names.
-			msg = "导入操作失败，请重试"
+			msg = trUI("导入操作失败，请重试")
 		}
 		ui.Column(u.Key("multi-import-error")).FillWidth().Padding(8, 10).Radius(8).
 			Background(p.VermilionSoft).Transition(theme.TransCollapseVertical()).Children(func() {
@@ -216,7 +216,7 @@ func renderMultiImportStatus(u *ui.Context, st *MultiImportModalState, cb MultiI
 
 func renderMultiImportWarnings(u *ui.Context, st *MultiImportModalState, cb MultiImportCallbacks) {
 	p := cb.Palette
-	label := fmt.Sprintf("%d 条导入提示", len(st.Warnings))
+	label := fmt.Sprintf(trUI("%d 条导入提示"), len(st.Warnings))
 	ui.Column(u).FillWidth().Radius(8).Background(p.SubSheet).Children(func() {
 		disclosure := applyPressMicro(ui.ButtonBase(u.Key("multi-import-warnings")).Role(ui.RoleDisclosure).
 			Label(label).Expanded(st.warningsExpanded).Height(controlSize(u, 33)).
@@ -266,13 +266,13 @@ func maskedImportWarnings(warnings []string) []string {
 	}
 	var summary []string
 	if nonSSH > 0 {
-		summary = append(summary, fmt.Sprintf("已跳过 %d 条非 SSH 会话", nonSSH))
+		summary = append(summary, fmt.Sprintf(trUI("已跳过 %d 条非 SSH 会话"), nonSSH))
 	}
 	if credentials > 0 {
-		summary = append(summary, fmt.Sprintf("已跳过 %d 条凭据，可在保险箱中重新录入", credentials))
+		summary = append(summary, fmt.Sprintf(trUI("已跳过 %d 条凭据，可在保险箱中重新录入"), credentials))
 	}
 	if other > 0 {
-		summary = append(summary, fmt.Sprintf("其他来源提示 %d 条", other))
+		summary = append(summary, fmt.Sprintf(trUI("其他来源提示 %d 条"), other))
 	}
 	return summary
 }
@@ -319,7 +319,7 @@ func renderMultiImportCandidates(u *ui.Context, st *MultiImportModalState, cb Mu
 func multiImportSourceBadge(kind core.ImportSourceKind) string {
 	switch kind {
 	case core.ImportSourceAuto:
-		return "自动识别"
+		return trUI("自动识别")
 	case core.ImportSourceSSHConfig:
 		return "SSH Config"
 	case core.ImportSourceFinalShell:
@@ -371,20 +371,20 @@ func renderMultiImportFooter(u *ui.Context, st *MultiImportModalState, cb MultiI
 			}
 		}
 		all := count > 0 && count == len(st.Candidates)
-		label := "全选"
+		label := trUI("全选")
 		if all {
-			label = "清空选择"
+			label = trUI("清空选择")
 		}
 		if taskAction(u, p, "multi-import-select-all", label, false, false, false, busy || len(st.Candidates) == 0).Clicked() {
 			st.SelectAll(!all)
 		}
-		ui.Text(u, fmt.Sprintf("已选 %d 台", count)).FontSize(12).TextColor(p.TextSecondary).Grow(1).MinWidth(0).SingleLine()
-		if taskAction(u, p, "multi-import-cancel", "取消", false, false, false, busy).Clicked() {
+		ui.Text(u, fmt.Sprintf(trUI("已选 %d 台"), count)).FontSize(12).TextColor(p.TextSecondary).Grow(1).MinWidth(0).SingleLine()
+		if taskAction(u, p, "multi-import-cancel", trUI("取消"), false, false, false, busy).Clicked() {
 			st.Open = false
 			return
 		}
 		blocked := count == 0 || busy || cb.OnConfirmImport == nil
-		if taskAction(u, p, "multi-import-confirm", "导入所选主机", true, false, st.Importing, blocked).Clicked() && !blocked && !st.Importing {
+		if taskAction(u, p, "multi-import-confirm", trUI("导入所选主机"), true, false, st.Importing, blocked).Clicked() && !blocked && !st.Importing {
 			cb.OnConfirmImport(st.SelectedSessions())
 		}
 	})

@@ -32,19 +32,19 @@ func flatSettingsPalette(p theme.Palette) settingsPalette {
 		sp.AccentOn = ui.Hex("#FFFFFF")
 	}
 	if p.Dark {
-		sp.ModalBg, sp.SidebarBg, sp.CardBg = ui.Hex("#12151B"), ui.Hex("#0E1116"), ui.Hex("#171B22")
-		sp.ElevatedBg, sp.HoverBg = ui.Hex("#1D222B"), ui.Hex("#242B37")
+		sp.ModalBg, sp.SidebarBg, sp.CardBg = ui.Hex("#12151A"), ui.Hex("#101317"), ui.Hex("#1A1E24")
+		sp.ElevatedBg, sp.HoverBg = ui.Hex("#222830"), ui.Hex("#242B37")
 		line := ui.Hex("#FFFFFF")
-		sp.BorderSubtle, sp.BorderDefault, sp.BorderStrong = line.Alpha(0.06), line.Alpha(0.10), line.Alpha(0.18)
-		sp.TextPrimary, sp.TextSecondary, sp.TextMuted = ui.Hex("#EAECEF"), ui.Hex("#9CA3AF"), ui.Hex("#6B7280")
+		sp.BorderSubtle, sp.BorderDefault, sp.BorderStrong = line.Alpha(0.075), line.Alpha(0.10), line.Alpha(0.18)
+		sp.TextPrimary, sp.TextSecondary, sp.TextMuted = ui.Hex("#EAECEF"), ui.Hex("#B2BAC6"), ui.Hex("#909BAB")
 		sp.AccentSoft, sp.AccentBorder = p.Accent.Alpha(0.12), p.Accent.Alpha(0.32)
-		sp.Success, sp.Warning, sp.Danger = ui.Hex("#22C55E"), ui.Hex("#F59E0B"), ui.Hex("#EF4444")
+		sp.Success, sp.Warning, sp.Danger = ui.Hex("#46D39B"), ui.Hex("#F59E0B"), ui.Hex("#EF4444")
 	} else {
-		sp.ModalBg, sp.SidebarBg, sp.CardBg = ui.Hex("#F7F8FA"), ui.Hex("#EFF1F5"), ui.Hex("#FFFFFF")
+		sp.ModalBg, sp.SidebarBg, sp.CardBg = ui.Hex("#F5F7FA"), ui.Hex("#EDF1F5"), ui.Hex("#FFFFFF")
 		sp.ElevatedBg, sp.HoverBg = ui.Hex("#E9EDF3"), ui.Hex("#E1E6EE")
 		line := ui.Hex("#0F172A")
 		sp.BorderSubtle, sp.BorderDefault, sp.BorderStrong = line.Alpha(0.07), line.Alpha(0.12), line.Alpha(0.20)
-		sp.TextPrimary, sp.TextSecondary, sp.TextMuted = line, ui.Hex("#475569"), ui.Hex("#64748B")
+		sp.TextPrimary, sp.TextSecondary, sp.TextMuted = line, ui.Hex("#475569"), ui.Hex("#586779")
 		sp.AccentSoft, sp.AccentBorder = p.Accent.Alpha(0.10), p.Accent.Alpha(0.28)
 		sp.Success, sp.Warning, sp.Danger = ui.Hex("#16A34A"), ui.Hex("#D97706"), ui.Hex("#DC2626")
 	}
@@ -66,41 +66,11 @@ func (s *settingsSlide) toward(index int) float32 {
 	return s.dir
 }
 
-func renderSettingsPaneHeader(u *ui.Context, sp settingsPalette, title, desc string, rightControl func()) {
-	var head ui.Element
-	if compactWorkspace(u) && rightControl != nil {
-		head = ui.Column(u).AlignItems(ui.Start)
-	} else {
-		head = ui.Row(u).AlignItems(ui.End)
-	}
-	head.FillWidth().Gap(12).PaddingBottom(16).BorderWidth(0, 0, 1, 0).BorderColor(sp.BorderSubtle).Children(func() {
-		ui.Column(u).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Text(u, title).FontSize(18).FontWeight(600).TextColor(sp.TextPrimary).Role(ui.RoleHeading)
-			if desc != "" {
-				text := ui.Text(u, desc).FontSize(12.5).TextColor(sp.TextSecondary)
-				if compactWorkspace(u) {
-					text.MaxWidth(310)
-				}
-			}
-		})
-		if rightControl != nil {
-			rightControl()
-		}
-	})
-}
-
-func renderSettingsSection(u *ui.Context, sp settingsPalette, indexText, title string, rightHeader, body func()) {
-	ui.Column(u).FillWidth().MinWidth(0).Gap(9).Children(func() {
-		ui.Row(u).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			if indexText != "" {
-				ui.Box(u).MinWidth(22).Height(18).Padding(0, 5).Shrink(0).Center().
-					Radius(4).Background(sp.AccentSoft).Children(func() {
-					ui.Text(u, indexText).Font(settingsMono(u)).FontSize(10.5).FontWeight(600).
-						TextColor(sp.Accent).SingleLine()
-				})
-			}
-			ui.Text(u, title).Grow(1).MinWidth(0).FontSize(12.5).FontWeight(600).
-				TextColor(sp.TextSecondary).Role(ui.RoleHeading)
+func renderSettingsSection(u *ui.Context, sp settingsPalette, icon *ui.SVG, title string, rightHeader, body func()) {
+	ui.Column(u).FillWidth().MinWidth(0).Gap(11).Children(func() {
+		ui.Row(u).FillWidth().Gap(9).AlignItems(ui.Center).Children(func() {
+			ui.Icon(u, icon).Size(17, 17).FontSize(17).TextColor(sp.Accent).Shrink(0)
+			ui.Text(u, title).Grow(1).MinWidth(0).FontSize(15).FontWeight(600).TextColor(sp.TextPrimary).Role(ui.RoleHeading)
 			if rightHeader != nil {
 				rightHeader()
 			}
@@ -148,16 +118,16 @@ func renderSettingsRowInfo(u *ui.Context, sp settingsPalette, title, desc string
 	ui.Column(u).Grow(1).MinWidth(0).Gap(3).Children(func() {
 		if title != "" {
 			if badge == nil {
-				ui.Text(u, title).FontSize(13).FontWeight(500).TextColor(sp.TextPrimary)
+				ui.Text(u, title).FontSize(13.5).FontWeight(500).TextColor(sp.TextPrimary)
 			} else {
 				ui.Row(u).FillWidth().Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-					ui.Text(u, title).FontSize(13).FontWeight(500).TextColor(sp.TextPrimary).MinWidth(0)
+					ui.Text(u, title).FontSize(13.5).FontWeight(500).TextColor(sp.TextPrimary).MinWidth(0)
 					badge()
 				})
 			}
 		}
 		if desc != "" {
-			ui.Text(u, desc).FontSize(12).LineHeight(1.28).TextColor(sp.TextSecondary)
+			ui.Text(u, desc).FontSize(12).LineHeight(1.38).TextColor(sp.TextSecondary)
 		}
 	})
 }
@@ -172,8 +142,11 @@ func renderSettingsFlatSwitch(u *ui.Context, sp settingsPalette, key, label stri
 func renderSettingsSwitchRow(u *ui.Context, sp settingsPalette, key, title, desc string, badge func(), on, first, disabled bool) ui.Element {
 	row := ui.ButtonBase(u.Key(key)).FillWidth().Padding(14, 16).Gap(16).AlignItems(ui.Center).Justify(ui.Start).
 		Label(title).Role(ui.RoleSwitch).Checked(on).Disabled(disabled).FocusRingColor(sp.Accent)
-	if compactWorkspace(u) {
-		row.Column().Gap(10).AlignItems(ui.Start)
+	row.MinHeight(54)
+	if w, _ := u.Size(); w < 340 {
+		row.Padding(12, 10).Gap(8)
+	} else if compactWorkspace(u) {
+		row.Padding(12, 14).Gap(10)
 	}
 	hovered, pressed := !disabled && row.Hovered(), !disabled && row.Pressed()
 	if pressed {
@@ -238,6 +211,10 @@ func renderSettingsSelectionPill(u *ui.Context, match any, radius float32, bg, l
 func renderSettingsFlatSegmented(u *ui.Context, sp settingsPalette, keyPrefix string, labels []string,
 	activeIdx int, fullWidth bool, onSelect func(int),
 ) ui.Element {
+	pad := float32(10)
+	if width, _ := u.Size(); width < 366 {
+		pad = 5
+	}
 	group := ui.Column(u.Key(keyPrefix)).Padding(3).Gap(2).Radius(8).
 		Background(sp.SidebarBg).Border(1, sp.BorderSubtle).MaxWidthPercent(100).Clip().Transition(theme.TransSettingsControl())
 	if fullWidth {
@@ -247,7 +224,7 @@ func renderSettingsFlatSegmented(u *ui.Context, sp settingsPalette, keyPrefix st
 		draw := func(i int) {
 			active := i == activeIdx
 			b := settingsPressMicro(ui.ButtonBase(u.Key(strconv.Itoa(i))).Label(labels[i]).Selected(active).Height(28).
-				Padding(0, 10).Radius(5).Center().FocusRingColor(sp.Accent).Disabled(onSelect == nil))
+				Padding(0, pad).Radius(5).Center().FocusRingColor(sp.Accent).Disabled(onSelect == nil))
 			if fullWidth {
 				b.FillWidth().MinWidth(0).Padding(0, 3)
 			}
@@ -276,7 +253,7 @@ func renderSettingsFlatSegmented(u *ui.Context, sp settingsPalette, keyPrefix st
 		if fullWidth {
 			columns := len(labels)
 			if compactWorkspace(u) && columns > 3 {
-				columns = 3
+				columns = (columns + 1) / 2
 			}
 			renderSettingsGrid(u, len(labels), columns, 2, draw)
 			return

@@ -28,7 +28,28 @@ func newPhase1TestController(t *testing.T) (*Controller, <-chan func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(c.Close)
+	t.Cleanup(func() {
+		// Windows ConPTY hangs up asynchronously. Wait for the shell to
+		// release its working directory before testing removes the profile.
+		var exits []<-chan struct{}
+		for _, tab := range c.Sessions {
+			if tab.IsLocal && tab.RootPane != nil {
+				for _, leaf := range tab.RootPane.AllLeaves() {
+					if leaf.Term != nil {
+						exits = append(exits, leaf.Term.Done())
+					}
+				}
+			}
+		}
+		c.Close()
+		for _, done := range exits {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Error("local shell still running after test cleanup")
+			}
+		}
+	})
 	queue := make(chan func(), 16)
 	c.postUITest = func(fn func()) { queue <- fn }
 	return c, queue

@@ -3,10 +3,10 @@ package workspace
 import (
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"mewossh/internal/ui/theme"
-	"mewossh/internal/vault"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -70,10 +70,10 @@ func (c *Controller) renderSFTPToolbar(u *ui.Context, p theme.Palette, tab *Sess
 		BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
 		if compact && !tab.IsLocal {
 			ui.Row(u).FillWidth().Height(size).Gap(6).AlignItems(ui.Center).Children(func() {
-				if button("remote-pane", "远端", theme.IconServer, true, isRemote, false).Clicked() && !isRemote {
+				if button("remote-pane", trUI("远端"), theme.IconServer, true, isRemote, false).Clicked() && !isRemote {
 					tab.sftpLocalSide, tab.PathEditMode = false, false
 				}
-				if button("local-pane", "本机", theme.IconFolder, true, !isRemote, false).Clicked() && isRemote {
+				if button("local-pane", trUI("本机"), theme.IconFolder, true, !isRemote, false).Clicked() && isRemote {
 					tab.sftpLocalSide, tab.PathEditMode = true, false
 				}
 			})
@@ -92,7 +92,7 @@ func (c *Controller) renderSFTPToolbar(u *ui.Context, p theme.Palette, tab *Sess
 			c.readSFTPDirectory(tab, target, isRemote, false)
 		}
 		ui.Row(u).FillWidth().Height(size).Gap(6).AlignItems(ui.Center).Children(func() {
-			up := button("up", "上级目录", theme.IconFolderUp, false, false, unavailable || dir == parent)
+			up := button("up", trUI("上级目录"), theme.IconFolderUp, false, false, unavailable || dir == parent)
 			if up.Clicked() {
 				c.readSFTPDirectory(tab, parent, isRemote, false)
 			}
@@ -113,17 +113,17 @@ func (c *Controller) renderSFTPToolbar(u *ui.Context, p theme.Palette, tab *Sess
 							return false
 						})
 				})
-				if button("apply-path", "打开目录", theme.IconCheck, false, false, strings.TrimSpace(tab.PathEditInput) == "").Clicked() {
+				if button("apply-path", trUI("打开目录"), theme.IconCheck, false, false, strings.TrimSpace(tab.PathEditInput) == "").Clicked() {
 					openPath(tab.PathEditInput)
 				}
-				if closeButton(u, p, key+"cancel-path", "取消输入路径", size).Clicked() {
+				if closeButton(u, p, key+"cancel-path", trUI("取消输入路径"), size).Clicked() {
 					tab.PathEditMode = false
 				}
 			} else {
-				display := vault.RedactDisplay(dir, c.PrivacyMask)
-				placeholder := "本机路径"
+				display := c.displayFileLabel(tab, dir)
+				placeholder := trUI("本机路径")
 				if isRemote {
-					placeholder = "远端路径"
+					placeholder = trUI("远端路径")
 				}
 				if display == "" {
 					display = placeholder
@@ -131,7 +131,7 @@ func (c *Controller) renderSFTPToolbar(u *ui.Context, p theme.Palette, tab *Sess
 				btn := applyPressMicro(ui.ButtonBase(u.Key(key+"path")).Grow(1).MinWidth(0).Height(size).
 					Padding(0, 8).Gap(6).Radius(6).AlignItems(ui.Center).Clip().
 					Background(p.SubSheet).Border(1, p.BorderSubtle).
-					Label("编辑路径").Tooltip(display).Disabled(unavailable))
+					Label(trUI("编辑路径")).Tooltip(display).Disabled(unavailable))
 				if btn.Pressed() {
 					btn.Background(p.RowSelect).Border(1, p.BorderStrong)
 				} else if btn.Hovered() {
@@ -151,42 +151,48 @@ func (c *Controller) renderSFTPToolbar(u *ui.Context, p theme.Palette, tab *Sess
 				}
 			}
 			if !tab.PathEditMode {
+				if isRemote && button("places", trUI("远端路径收藏"), theme.IconStar, false, slices.Contains(c.places(tab).Favorites, dir), unavailable).Clicked() {
+					c.openLibrary(tab)
+				}
+				if isRemote && button("remote-search", trUI("搜索远端文件"), theme.IconSearch, false, false, unavailable).Tooltip(c.shortcutHint(trUI("搜索远端文件  Ctrl+Shift+F"), "Ctrl+Shift+F")).Clicked() {
+					c.openRemoteSearch(tab)
+				}
 				ui.Row(u).Width(104).Height(size).Padding(0, 7).Gap(5).Radius(6).Background(p.SubSheet).
 					Border(1, p.BorderSubtle).AlignItems(ui.Center).Children(func() {
-					ui.Icon(u, theme.IconSearch).Size(14, 14).FontSize(14).TextColor(p.TextSecondary)
+					ui.Icon(u, theme.IconFilter).Size(14, 14).FontSize(14).TextColor(p.TextSecondary)
 					ui.TextInputBase(u.Key(key+"filter"), &tab.SFTPFilter).FontSize(11.5).Grow(1).MinWidth(0).
-						Label("筛选文件").Placeholder("筛选文件").PlaceholderColor(p.TextMuted)
+						Label(trUI("筛选文件")).Placeholder(trUI("筛选文件")).PlaceholderColor(p.TextMuted)
 				})
 			}
 		})
 		ui.Row(u).FillWidth().Height(size).Gap(3).AlignItems(ui.Center).Children(func() {
 			working := unavailable || tab.filePane(isRemote).loading
-			if button("mkdir", "新建文件夹", theme.IconFolderPlus, true, false, working).Clicked() {
+			if button("mkdir", trUI("新建文件夹"), theme.IconFolderPlus, true, false, working).Clicked() {
 				c.showSFTPPrompt(tab, "mkdir", isRemote, "", "")
 			}
-			if button("new", "新建文件", theme.IconPlus, false, false, working).Clicked() {
+			if button("new", trUI("新建文件"), theme.IconPlus, false, false, working).Clicked() {
 				c.showSFTPPrompt(tab, "touch", isRemote, "", "")
 			}
 			if isRemote {
 				sftpToolDivider(u, p)
-				if button("upload", "上传文件", theme.IconUpload, !rightSide && !compact, false, working).Clicked() {
+				if button("upload", trUI("上传文件"), theme.IconUpload, !rightSide && !compact, false, working).Clicked() {
 					c.chooseSFTPUpload(tab, dir, false)
 				}
-				if button("upload-dir", "上传目录", theme.IconFolderUp, !rightSide && !compact, false, working).Clicked() {
+				if button("upload-dir", trUI("上传目录"), theme.IconFolderUp, !rightSide && !compact, false, working).Clicked() {
 					c.chooseSFTPUpload(tab, dir, true)
 				}
 			}
 			ui.Spacer(u)
-			eyes, hiddenLabel := theme.IconEyeOff, "显示隐藏文件"
+			eyes, hiddenLabel := theme.IconEyeOff, trUI("显示隐藏文件")
 			if tab.ShowHiddenFiles {
-				eyes, hiddenLabel = theme.IconEye, "隐藏点文件"
+				eyes, hiddenLabel = theme.IconEye, trUI("隐藏点文件")
 			}
 			if button("hidden", hiddenLabel, eyes, false, tab.ShowHiddenFiles, false).Clicked() {
 				tab.ShowHiddenFiles = !tab.ShowHiddenFiles
 			}
-			refreshIcon, refreshLabel := theme.IconRefresh, "刷新目录"
+			refreshIcon, refreshLabel := theme.IconRefresh, trUI("刷新目录")
 			if tab.sftpRefreshing() {
-				refreshIcon, refreshLabel = nil, "正在刷新目录"
+				refreshIcon, refreshLabel = nil, trUI("正在刷新目录")
 			}
 			if button("refresh", refreshLabel, refreshIcon, false, false, tab.sftpRefreshing()).Clicked() {
 				c.RefreshSFTPTab(tab)
@@ -198,7 +204,7 @@ func (c *Controller) renderSFTPToolbar(u *ui.Context, p theme.Palette, tab *Sess
 			if isRemote || canChangeDock {
 				sftpToolDivider(u, p)
 			}
-			if isRemote && button("dual", "双栏", theme.IconGrid, !rightSide, c.DualPaneSFTP && !rightSide, false).Clicked() {
+			if isRemote && button("dual", trUI("双栏"), theme.IconGrid, !rightSide, c.DualPaneSFTP && !rightSide, false).Clicked() {
 				if rightSide {
 					c.SftpRightSide = false
 					c.DualPaneSFTP = true
@@ -207,9 +213,9 @@ func (c *Controller) renderSFTPToolbar(u *ui.Context, p theme.Palette, tab *Sess
 				}
 			}
 			if canChangeDock {
-				layoutIcon, layoutLabel := theme.IconSplitRight, "停靠到右侧"
+				layoutIcon, layoutLabel := theme.IconSplitRight, trUI("停靠到右侧")
 				if rightSide {
-					layoutIcon, layoutLabel = theme.IconDockBottom, "停靠到底部"
+					layoutIcon, layoutLabel = theme.IconDockBottom, trUI("停靠到底部")
 				}
 				if button("dock", layoutLabel, layoutIcon, false, false, false).Clicked() {
 					c.SftpRightSide = !c.SftpRightSide
@@ -243,9 +249,9 @@ func sftpToolDivider(u *ui.Context, p theme.Palette) {
 func (c *Controller) chooseSFTPUpload(tab *SessionTab, dir string, directory bool) {
 	win := c.sftpWindow(tab)
 	go func() {
-		title := "选择上传文件"
+		title := trUI("选择上传文件")
 		if directory {
-			title = "选择上传文件夹"
+			title = trUI("选择上传文件夹")
 		}
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent: win, Title: title, Multiple: !directory, Directory: directory,
@@ -253,12 +259,14 @@ func (c *Controller) chooseSFTPUpload(tab *SessionTab, dir string, directory boo
 		if err != nil {
 			return
 		}
-		for _, localPath := range paths {
-			if directory {
-				c.StartUploadTreeToTab(tab, localPath, path.Join(dir, filepath.Base(localPath)), nil)
-			} else {
-				c.StartUploadFileToTab(tab, localPath, dir, false, nil)
+		c.PostTabUI(tab, func() {
+			for _, localPath := range paths {
+				if directory {
+					c.StartUploadTreeToTab(tab, localPath, path.Join(dir, filepath.Base(localPath)), nil)
+				} else {
+					c.StartUploadFileToTab(tab, localPath, dir, false, nil)
+				}
 			}
-		}
+		})
 	}()
 }

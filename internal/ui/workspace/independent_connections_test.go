@@ -22,6 +22,8 @@ type independentSSHFixture struct {
 	controller    *Controller
 	conn          core.Connection
 	holdShell     atomic.Bool
+	muteKeepAlive atomic.Bool
+	keepAlives    atomic.Int32
 	awaitingShell chan struct{}
 	actions       chan func()
 }
@@ -50,7 +52,7 @@ func newIndependentSSHFixture(t *testing.T) *independentSSHFixture {
 			if err != nil {
 				return
 			}
-			go serveIndependentTestConnection(raw, server, fixture.holdShell.Load(), fixture.awaitingShell)
+			go serveIndependentTestConnection(raw, server, fixture)
 		}
 	}()
 
@@ -107,7 +109,7 @@ func TestIndependentSSHWindowsKeepSeparateLoopbackConnections(t *testing.T) {
 	}
 	left, right := c.Sessions[1], c.Sessions[2]
 	for _, tab := range []*SessionTab{regular, left, right} {
-		f.await(t, func() bool { return tab.State != SessionConnecting })
+		f.await(t, func() bool { return tab.State != SessionConnecting && !tab.remoteFilePane.loading })
 		if tab.State != SessionConnected || tab.PrimaryTerminal() == nil || tab.SFTPSvc == nil {
 			t.Fatalf("connection did not set up its own terminal and SFTP: %s", tab.ErrorMsg)
 		}
@@ -184,7 +186,7 @@ func TestSameHostMultipleConnectionsInMainWindow(t *testing.T) {
 		t.Fatal("new tab did not select an independent session")
 	}
 	for _, tab := range []*SessionTab{first, second} {
-		f.await(t, func() bool { return tab.State != SessionConnecting })
+		f.await(t, func() bool { return tab.State != SessionConnecting && !tab.remoteFilePane.loading })
 		if tab.State != SessionConnected || tab.DialRes == nil || tab.PTY == nil || tab.SFTPSvc == nil || tab.Term == nil ||
 			tab.closeWithWindow || tab.DetachedWin != nil {
 			t.Fatalf("expected a live main-window SSH/PTY/SFTP session: %s", tab.ErrorMsg)
@@ -340,14 +342,25 @@ func TestHostDirectoryRowPressFillsEntireRowWidth(t *testing.T) {
 	}
 }
 
-func serveIndependentTestConnection(raw net.Conn, cfg *gossh.ServerConfig, holdShell bool, awaitingShell chan<- struct{}) {
+func serveIndependentTestConnection(raw net.Conn, cfg *gossh.ServerConfig, fixture *independentSSHFixture) {
+	holdShell := fixture.holdShell.Load()
 	defer raw.Close()
 	conn, channels, globals, err := gossh.NewServerConn(raw, cfg)
 	if err != nil {
 		return
 	}
 	defer conn.Close()
-	go gossh.DiscardRequests(globals)
+	go func() {
+		for request := range globals {
+			if request.Type == "keepalive@openssh.com" {
+				fixture.keepAlives.Add(1)
+				if fixture.muteKeepAlive.Load() {
+					continue
+				}
+			}
+			_ = request.Reply(false, nil)
+		}
+	}()
 	for incoming := range channels {
 		if incoming.ChannelType() != "session" {
 			_ = incoming.Reject(gossh.UnknownChannelType, "session only")
@@ -365,7 +378,7 @@ func serveIndependentTestConnection(raw net.Conn, cfg *gossh.ServerConfig, holdS
 					_ = req.Reply(true, nil)
 				case "shell":
 					if holdShell {
-						awaitingShell <- struct{}{}
+						fixture.awaitingShell <- struct{}{}
 						_ = conn.Wait()
 						return
 					}

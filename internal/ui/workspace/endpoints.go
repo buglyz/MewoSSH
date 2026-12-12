@@ -97,9 +97,29 @@ func redactEndpointLabel(label, user, host string) string {
 	return vault.RedactDisplay(label, true)
 }
 
+func (c *Controller) displayFileLabel(tab *SessionTab, text string) string {
+	if !c.PrivacyMask {
+		return text
+	}
+	// Mask only the affected path components. A home directory containing
+	// the login must not turn every search hit into the same label.
+	user, host := tab.ConnCfg.Username, strings.Trim(tab.ConnCfg.Host, "[]")
+	if !strings.Contains(text, "/") {
+		return redactEndpointLabel(text, user, host)
+	}
+	parts := strings.Split(text, "/")
+	for i, part := range parts {
+		parts[i] = redactEndpointLabel(part, user, host)
+	}
+	return strings.Join(parts, "/")
+}
+
 func (c *Controller) displaySessionName(tab *SessionTab) string {
 	conn := tab.ConnCfg
 	conn.Name = tab.Title
+	if tab.IsLocal {
+		conn.Name = trUI(tab.Title)
+	}
 	return c.displayConnectionName(conn)
 }
 
@@ -153,16 +173,16 @@ func (c *Controller) renderHostRoute(u *ui.Context, p theme.Palette, conn core.C
 		hops[i] = c.displayJumpRef(ref)
 	}
 	port := fmt.Sprintf(":%d", conn.Port)
-	route := "本机 → "
+	route := trUI("本机 → ")
 	if len(hops) > 0 {
 		route += strings.Join(hops, " → ") + " → "
 	}
 	route += port
 	ui.Row(u).MinWidth(0).Gap(7).AlignItems(ui.Center).Clip().Tooltip(route).Children(func() {
-		ui.Text(u, "本机").FontSize(11.5).TextColor(p.TextSecondary).Shrink(0).SingleLine()
+		ui.Text(u, trUI("本机")).FontSize(11.5).TextColor(p.TextSecondary).Shrink(0).SingleLine()
 		if len(hops) > 0 {
 			renderTopologyArrow(u, p.TextMuted, 14)
-			ui.Text(u, fmt.Sprintf("%d 跳", len(hops))).FontSize(11.5).TextColor(p.TextSecondary).Shrink(0).SingleLine()
+			ui.Text(u, fmt.Sprintf(trUI("%d 跳"), len(hops))).FontSize(11.5).TextColor(p.TextSecondary).Shrink(0).SingleLine()
 		}
 		ink := p.TextSecondary
 		if connected {

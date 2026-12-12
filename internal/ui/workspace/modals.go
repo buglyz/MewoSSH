@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +35,9 @@ func (c *Controller) renderAllModals(u *ui.Context, p theme.Palette) {
 	settingsOpenProg := u.Root().Spring("settings-modal-open", settingsTarget, settingsSpring)
 	if settingsMounted {
 		c.renderSettingsModal(u, p, settingsOpenProg)
+		if c.shortcutEdit.open {
+			c.renderShortcutEditor(u, p)
+		}
 	} else {
 		c.settingsOpenFromTopBar = false
 		c.mcpPageVisible = false
@@ -101,6 +105,15 @@ func (c *Controller) renderAllModals(u *ui.Context, p theme.Palette) {
 	if c.BackupModal.Open {
 		c.renderBackupModal(u, p)
 	}
+	if c.libraryDialog.open && tabUsesMainWindow(c.libraryDialog.tab) {
+		c.renderLibrary(u, p)
+	}
+	if c.tail != nil && tabUsesMainWindow(c.tail.tab) {
+		c.renderTail(u, p)
+	}
+	if st := c.remoteSearch; st != nil && st.open && tabUsesMainWindow(st.tab) {
+		c.renderRemoteSearch(u, p)
+	}
 	if c.SFTPPromptModal != nil && c.SFTPPromptModal.Open && tabUsesMainWindow(c.SFTPPromptModal.Tab) {
 		c.renderSFTPPromptModal(u, p)
 	}
@@ -127,7 +140,7 @@ func (c *Controller) renderSnippetsDialog(u *ui.Context, p theme.Palette, owner 
 		active = c.ActiveSession()
 	}
 	RenderSnippetsModal(u, &c.SnippetDrawer, SnippetPanelCallbacks{
-		Palette: p, Snippets: c.Snippets, Targets: c.snippetTargets(active),
+		Palette: p, ToggleShortcut: c.shortcut("Ctrl+J"), Snippets: c.Snippets, Targets: c.snippetTargets(active),
 		OnSave: c.SaveSnippetAsync, OnDelete: c.DeleteSnippetAsync, OnExecute: c.ExecuteSnippetOnSessions,
 		OnToggleFavorite: c.ToggleSnippetFavoriteAsync,
 		OnClose:          func() { c.snippetOwner = nil },
@@ -153,27 +166,27 @@ func (c *Controller) buildPaletteList() []cmdItem {
 			return true
 		}
 		if strings.HasPrefix(q, "@") {
-			return kind == "主机" && strings.Contains(strings.ToLower(title+" "+sub), strings.TrimSpace(q[1:]))
+			return kind == trUI("主机") && strings.Contains(strings.ToLower(title+" "+sub), strings.TrimSpace(q[1:]))
 		}
 		if strings.HasPrefix(q, ":") {
-			return kind == "转发" && strings.Contains(strings.ToLower(title+" "+sub), strings.TrimSpace(q[1:]))
+			return kind == trUI("转发") && strings.Contains(strings.ToLower(title+" "+sub), strings.TrimSpace(q[1:]))
 		}
 		if strings.HasPrefix(q, ">") {
-			return kind == "指令" && strings.Contains(strings.ToLower(title+" "+sub), strings.TrimSpace(q[1:]))
+			return kind == trUI("指令") && strings.Contains(strings.ToLower(title+" "+sub), strings.TrimSpace(q[1:]))
 		}
 		return strings.Contains(strings.ToLower(kind+" "+title+" "+sub), q)
 	}
 
 	for _, cn := range c.Connections {
 		conn := cn
-		group := conn.GroupName
+		group := displayGroup(conn.GroupName)
 		if c.PrivacyMask {
 			group = redactEndpointLabel(group, conn.Username, strings.Trim(conn.Host, "[]"))
 		}
 		sub := c.maskEndpoint(conn.Username, conn.Host, conn.Port) + " · " + group
-		if match("主机", conn.Name, sub) {
+		if match(trUI("主机"), conn.Name, sub) {
 			out = append(out, cmdItem{
-				kind: "主机", title: "连接 " + c.displayConnectionName(conn), subtitle: sub, hint: "SSH",
+				kind: trUI("主机"), title: trUI("连接 ") + c.displayConnectionName(conn), subtitle: sub, hint: "SSH",
 				run: func() { c.ConnectSSH(conn) },
 			})
 		}
@@ -182,18 +195,18 @@ func (c *Controller) buildPaletteList() []cmdItem {
 	for _, pf := range c.ForwardRules {
 		rule := pf
 		st := c.Tunnels.Stats(rule.ID)
-		h := "已停止"
+		h := trUI("已停止")
 		if st.Active {
-			h = "运行中"
+			h = trUI("运行中")
 		}
-		if match("转发", rule.Name, fmt.Sprintf(":%d", rule.BindPort)) {
+		if match(trUI("转发"), rule.Name, fmt.Sprintf(":%d", rule.BindPort)) {
 			name, bind, target := rule.Name, rule.BindAddr, rule.TargetHost
 			if c.PrivacyMask {
 				name = redactEndpointLabel(name, "", strings.Trim(target, "[]"))
 				bind, target = displayHost(bind, true), displayHost(target, true)
 			}
 			out = append(out, cmdItem{
-				kind: "转发", title: fmt.Sprintf("-%s %s", rule.Kind, name),
+				kind: trUI("转发"), title: fmt.Sprintf("-%s %s", rule.Kind, name),
 				subtitle: fmt.Sprintf("%s:%d → %s:%d", bind, rule.BindPort, target, rule.TargetPort),
 				hint:     h,
 				run:      func() { c.ToggleTunnelRule(rule) },
@@ -202,30 +215,32 @@ func (c *Controller) buildPaletteList() []cmdItem {
 	}
 
 	sys := []cmdItem{
-		{kind: "指令", title: "打开本机终端", subtitle: "PowerShell / Shell", hint: "Ctrl+T", run: func() { c.OpenLocalShellTab() }},
-		{kind: "指令", title: "新建 SSH 主机", subtitle: "添加远程连接", hint: "Ctrl+N", run: func() { c.OpenNewHostModal() }},
-		{kind: "指令", title: "打开命令片段库", subtitle: "Snippet", hint: "Ctrl+J", run: c.OpenSnippetsModal},
-		{kind: "指令", title: "多客户端主机导入 (FinalShell / Xshell / Termius / PuTTY)", subtitle: "选择文件或目录", hint: "Import", run: c.OpenMultiImportModal},
-		{kind: "指令", title: "导入 ~/.ssh/config", subtitle: "扫描本机 SSH 配置", hint: "Import", run: func() { c.ScanLocalSSHConfig() }},
-		{kind: "指令", title: "导出加密备份 (.mwb)", subtitle: "打包主机与密钥", hint: "Backup", run: func() { c.BackupModal = BackupModalState{Open: true, IsImport: false} }},
-		{kind: "指令", title: "恢复加密备份 (.mwb)", subtitle: "导入备份文件", hint: "Restore", run: func() { c.BackupModal = BackupModalState{Open: true, IsImport: true} }},
-		{kind: "指令", title: "切换深浅主题", subtitle: "深色 / 浅色", hint: "Theme", run: func() { c.SetDarkMode(false, !c.isDark()) }},
-		{kind: "指令", title: "切换隐私脱敏", subtitle: "隐藏 IP 与用户名", hint: "Privacy", run: func() { c.SetPrivacyMask(!c.PrivacyMask) }},
-		{kind: "指令", title: "密钥与凭据", subtitle: "管理私钥与指纹", hint: "Vault", run: func() { c.SwitchActiveTab(0); c.SwitchHubSection(1) }},
+		{kind: trUI("指令"), title: trUI("工作区"), subtitle: "Workspaces", hint: "Ctrl+Shift+W", run: func() { c.openLibrary(nil) }},
+		{kind: trUI("指令"), title: trUI("打开本机终端"), subtitle: "PowerShell / Shell", hint: "Ctrl+T", run: func() { c.OpenLocalShellTab() }},
+		{kind: trUI("指令"), title: trUI("新建 SSH 主机"), subtitle: trUI("添加远程连接"), hint: "Ctrl+N", run: func() { c.OpenNewHostModal() }},
+		{kind: trUI("指令"), title: trUI("打开命令片段库"), subtitle: "Snippet", hint: "Ctrl+J", run: c.OpenSnippetsModal},
+		{kind: trUI("指令"), title: trUI("多客户端主机导入 (FinalShell / Xshell / Termius / PuTTY)"), subtitle: trUI("选择文件或目录"), hint: "Import", run: c.OpenMultiImportModal},
+		{kind: trUI("指令"), title: trUI("导入 ~/.ssh/config"), subtitle: trUI("扫描本机 SSH 配置"), hint: "Import", run: func() { c.ScanLocalSSHConfig() }},
+		{kind: trUI("指令"), title: trUI("导出加密备份 (.mwb)"), subtitle: trUI("打包主机与密钥"), hint: "Backup", run: func() { c.BackupModal = BackupModalState{Open: true, IsImport: false} }},
+		{kind: trUI("指令"), title: trUI("恢复加密备份 (.mwb)"), subtitle: trUI("导入备份文件"), hint: "Restore", run: func() { c.BackupModal = BackupModalState{Open: true, IsImport: true} }},
+		{kind: trUI("指令"), title: trUI("切换深浅主题"), subtitle: trUI("深色 / 浅色"), hint: "Theme", run: func() { c.SetDarkMode(false, !c.isDark()) }},
+		{kind: trUI("指令"), title: trUI("切换隐私脱敏"), subtitle: trUI("隐藏 IP 与用户名"), hint: "Privacy", run: func() { c.SetPrivacyMask(!c.PrivacyMask) }},
+		{kind: trUI("指令"), title: trUI("密钥与凭据"), subtitle: trUI("管理私钥与指纹"), hint: "Vault", run: func() { c.SwitchActiveTab(0); c.SwitchHubSection(1) }},
 	}
 	if tab := c.ActiveSession(); tab != nil && tabUsesMainWindow(tab) {
-		sys = append(sys, cmdItem{kind: "指令", title: "切换专注模式", subtitle: "收起侧栏与命令栏", hint: "Ctrl+Shift+Z", run: c.toggleFocusMode})
+		sys = append(sys, cmdItem{kind: trUI("指令"), title: trUI("切换专注模式"), subtitle: trUI("收起侧栏与命令栏"), hint: "Ctrl+Shift+Z", run: c.toggleFocusMode})
 	}
 	sys = append(sys,
-		cmdItem{kind: "指令", title: "打开 MCP 与审计", subtitle: "管理本地 MCP 服务、权限与操作审计", icon: theme.IconShield, run: c.OpenMCPSettingsPage},
-		cmdItem{kind: "指令", title: "一键导入 MCP 到 Agent", subtitle: "自动写入 Claude / Codex / Cursor / Windsurf 等客户端配置", icon: theme.IconShield, run: c.OpenMCPClientImportPage},
-		cmdItem{kind: "指令", title: "账号与云端同步", subtitle: "Sync", hint: "Sync", run: c.OpenSyncSettingsPage},
-		cmdItem{kind: "指令", title: "立即云端同步", subtitle: "Sync", hint: "Sync", run: c.SyncNowAsync},
+		cmdItem{kind: trUI("指令"), title: trUI("打开 MCP 与审计"), subtitle: trUI("管理本地 MCP 服务、权限与操作审计"), icon: theme.IconShield, run: c.OpenMCPSettingsPage},
+		cmdItem{kind: trUI("指令"), title: trUI("一键导入 MCP 到 Agent"), subtitle: trUI("自动写入 Claude / Codex / Cursor / Windsurf 等客户端配置"), icon: theme.IconShield, run: c.OpenMCPClientImportPage},
+		cmdItem{kind: trUI("指令"), title: trUI("账号与云端同步"), subtitle: "Sync", hint: "Sync", run: c.OpenSyncSettingsPage},
+		cmdItem{kind: trUI("指令"), title: trUI("立即云端同步"), subtitle: "Sync", hint: "Sync", run: c.SyncNowAsync},
 	)
 	if c.SyncSettings.ConflictCount > 0 {
-		sys = append(sys, cmdItem{kind: "指令", title: "处理同步冲突", subtitle: "Sync", hint: "Sync", run: c.OpenSyncConflictsModal})
+		sys = append(sys, cmdItem{kind: trUI("指令"), title: trUI("处理同步冲突"), subtitle: "Sync", hint: "Sync", run: c.OpenSyncConflictsModal})
 	}
 	for _, it := range sys {
+		it.hint = c.shortcut(it.hint)
 		if match(it.kind, it.title, it.subtitle) {
 			out = append(out, it)
 		}
@@ -246,7 +261,7 @@ func (c *Controller) renderCommandPaletteModal(u *ui.Context, p theme.Palette) {
 				Children(func() {
 					ui.Icon(u, theme.IconSearch).FontSize(14.5).TextColor(p.TextSecondary)
 					ui.TextInputBase(u.Key("ws-cp-in"), &c.CmdPaletteQuery).
-						Placeholder("搜索主机（@）、转发（:）或指令（>）").
+						Placeholder(trUI("搜索主机（@）、转发（:）或指令（>）")).
 						PlaceholderColor(p.TextMuted).Grow(1).AutoFocus().
 						OnTextKey(func(k ui.TextKey) bool {
 							switch k.Key {
@@ -273,7 +288,7 @@ func (c *Controller) renderCommandPaletteModal(u *ui.Context, p theme.Palette) {
 							}
 							return false
 						})
-					if closeButton(u, p, "command-close", "关闭搜索", 28).Clicked() {
+					if closeButton(u, p, "command-close", trUI("关闭搜索"), 28).Clicked() {
 						c.CmdPaletteOpen = false
 						c.CmdPaletteQuery = ""
 					}
@@ -283,7 +298,7 @@ func (c *Controller) renderCommandPaletteModal(u *ui.Context, p theme.Palette) {
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).AlignItems(ui.Center).
 				Children(func() {
 					tags := []string{"", "@", ":", ">"}
-					labels := []string{"全部", "@ 主机", ": 转发", "> 指令"}
+					labels := []string{trUI("全部"), trUI("@ 主机"), trUI(": 转发"), trUI("> 指令")}
 					actIdx := 0
 					tr := strings.TrimSpace(c.CmdPaletteQuery)
 					for i, tg := range tags {
@@ -326,7 +341,7 @@ func (c *Controller) renderCommandPaletteModal(u *ui.Context, p theme.Palette) {
 							})
 							if it.hint != "" {
 								hCol := p.TextMuted
-								if it.hint == "运行中" {
+								if it.hint == trUI("运行中") {
 									hCol = p.Live
 								}
 								ui.Text(u, it.hint).Font(theme.ContextMono(u)).FontSize(11).TextColor(hCol)
@@ -349,6 +364,15 @@ func (c *Controller) renderCommandPaletteModal(u *ui.Context, p theme.Palette) {
 
 // --- New / Edit Host Modal (Concise Labels + Async Handshake Spinner) ---
 
+// An empty group uses the translated placeholder; storage supplies the
+// same built-in group ID in either language.
+func hostFormGroup(name string) string {
+	if desktopEnglish.Load() && name == "默认分组" {
+		return ""
+	}
+	return name
+}
+
 func (c *Controller) OpenNewHostModal() {
 	defKey := ""
 	if len(c.SSHKeys) > 0 {
@@ -360,13 +384,14 @@ func (c *Controller) OpenNewHostModal() {
 	}
 	c.HostForm = HostFormState{
 		FolderID:      c.ActiveFolderID,
-		Group:         "默认分组",
+		Group:         hostFormGroup("默认分组"),
 		Port:          "22",
 		User:          "root",
 		AuthTypeIdx:   authIdx,
 		SelectedKeyID: defKey,
 		KeepAlive:     true,
 	}
+
 	c.HostModalOpen = true
 }
 
@@ -381,7 +406,7 @@ func (c *Controller) OpenEditHostModal(cn core.Connection) {
 		EditingID:     cn.ID,
 		FolderID:      cn.FolderID,
 		Name:          cn.Name,
-		Group:         cn.GroupName,
+		Group:         hostFormGroup(cn.GroupName),
 		TagsInput:     strings.Join(cn.Tags, ", "),
 		Favorite:      cn.Favorite,
 		Host:          cn.Host,
@@ -395,14 +420,16 @@ func (c *Controller) OpenEditHostModal(cn core.Connection) {
 		KeepAlive:     cn.KeepAliveSec > 0,
 		LegacyCrypto:  cn.AllowLegacyCrypto,
 		AllowMCP:      cn.AllowMCP,
+		MonitorOff:    !cn.MonitorEnabled,
 	}
+
 	c.HostModalOpen = true
 }
 
 func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
-	heading := "新建主机"
+	heading := trUI("新建主机")
 	if c.HostForm.EditingID != "" {
-		heading = "编辑主机"
+		heading = trUI("编辑主机")
 	}
 
 	busy := c.HostForm.Saving || c.HostForm.Testing
@@ -417,7 +444,7 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
 					ui.Text(u, heading).FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					xBtn := closeButton(u, p, "hf-x", "关闭主机设置", 28).Disabled(busy)
+					xBtn := closeButton(u, p, "hf-x", trUI("关闭主机设置"), 28).Disabled(busy)
 					if xBtn.Clicked() {
 						c.HostModalOpen = false
 					}
@@ -425,9 +452,9 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 
 			ui.Row(u).Padding(12, 20, 4, 20).Children(func() {
 				renderSegmentedPills(u, p, "ws-hf-tab", []string{
-					"连接",
-					"跳板与代理",
-					"高级",
+					trUI("连接"),
+					trUI("跳板与代理"),
+					trUI("高级"),
 				}, c.HostForm.Tab, func(idx int) {
 					if !busy {
 						c.HostForm.Tab = idx
@@ -442,10 +469,10 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 					case 0:
 						ui.Row(u).Gap(12).FillWidth().Children(func() {
 							ui.Column(u).Grow(2).Children(func() {
-								renderFormInputRow(u, p, "hf-name", "名称", "prod-api-01", &c.HostForm.Name, true)
+								renderFormInputRow(u, p, "hf-name", trUI("名称"), "prod-api-01", &c.HostForm.Name, true)
 							})
 							ui.Column(u).Grow(1).Children(func() {
-								renderFormInputRow(u, p, "hf-grp", "分组", "默认分组", &c.HostForm.Group, false)
+								renderFormInputRow(u, p, "hf-grp", trUI("分组"), trUI("默认分组"), &c.HostForm.Group, false)
 							})
 						})
 						compact := compactWorkspace(u)
@@ -457,25 +484,25 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 								c.renderHostAddressInput(u, p)
 							}
 							ui.Column(u).Width(88).Children(func() {
-								renderFormInputRow(u, p, "hf-port", "端口", "22", &c.HostForm.Port, true)
+								renderFormInputRow(u, p, "hf-port", trUI("端口"), "22", &c.HostForm.Port, true)
 							})
 							user := ui.Column(u).Width(120)
 							if compact {
 								user.Grow(1)
 							}
 							user.Children(func() {
-								renderFormInputRow(u, p, "hf-user", "用户名", "root", &c.HostForm.User, true)
+								renderFormInputRow(u, p, "hf-user", trUI("用户名"), "root", &c.HostForm.User, true)
 							})
 						})
 						ui.Column(u).Gap(5).FillWidth().Children(func() {
-							ui.Text(u, "认证方式").FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
-							renderSegmentedPills(u, p, "hf-auth", []string{"SSH 密钥", "密码", "SSH Agent"}, c.HostForm.AuthTypeIdx, func(idx int) {
+							ui.Text(u, trUI("认证方式")).FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
+							renderSegmentedPills(u, p, "hf-auth", []string{trUI("SSH 密钥"), trUI("密码"), "SSH Agent"}, c.HostForm.AuthTypeIdx, func(idx int) {
 								c.HostForm.AuthTypeIdx = idx
 							})
 						})
 
 						if c.HostForm.AuthTypeIdx == 0 {
-							keyLabel := "未选择密钥（点击创建或导入）"
+							keyLabel := trUI("未选择密钥（点击创建或导入）")
 							for _, k := range c.SSHKeys {
 								if k.ID == c.HostForm.SelectedKeyID {
 									keyLabel = k.Name + " (" + k.Algorithm + ")"
@@ -487,7 +514,7 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 							kBtn.Children(func() {
 								ui.Icon(u, theme.IconKey).FontSize(13).TextColor(p.TextSecondary).MarginRight(8)
 								ui.Text(u, keyLabel).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextPrimary).Grow(1).SingleLine()
-								ui.Text(u, "切换 ▾").FontSize(11.5).TextColor(p.TextSecondary)
+								ui.Text(u, trUI("切换 ▾")).FontSize(11.5).TextColor(p.TextSecondary)
 							})
 							if kBtn.Clicked() {
 								if len(c.SSHKeys) == 0 {
@@ -505,19 +532,19 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 								}
 							}
 						} else if c.HostForm.AuthTypeIdx == 1 {
-							ph := "输入登录密码"
+							ph := trUI("输入登录密码")
 							for _, conn := range c.Connections {
 								if conn.ID == c.HostForm.EditingID && conn.CredentialSecretID != "" {
-									ph = "留空保留已保存密码"
+									ph = trUI("留空保留已保存密码")
 									break
 								}
 							}
-							renderCredentialInput(u, p, "hf-pw", "密码", ph, &c.HostForm.PasswordInput)
+							renderCredentialInput(u, p, "hf-pw", trUI("密码"), ph, &c.HostForm.PasswordInput)
 						}
 
 					case 1:
-						renderFormInputRow(u, p, "hf-jump", "跳板链 ProxyJump", "bastion 或 user@ip:22", &c.HostForm.JumpHost, true)
-						prxLabel := "直连（无前置代理）"
+						renderFormInputRow(u, p, "hf-jump", trUI("跳板链 ProxyJump"), trUI("bastion 或 user@ip:22"), &c.HostForm.JumpHost, true)
+						prxLabel := trUI("直连（无前置代理）")
 						for _, prx := range c.Proxies {
 							if prx.ID == c.HostForm.ProxyID {
 								prxLabel = fmt.Sprintf("%s (%s://%s:%d)", prx.Name, prx.Protocol, prx.Host, prx.Port)
@@ -529,7 +556,7 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 						pBtn.Children(func() {
 							ui.Icon(u, theme.IconRoute).FontSize(13).TextColor(p.TextSecondary).MarginRight(8)
 							ui.Text(u, prxLabel).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextPrimary).Grow(1).SingleLine()
-							ui.Text(u, "切换 ▾").FontSize(11.5).TextColor(p.TextSecondary)
+							ui.Text(u, trUI("切换 ▾")).FontSize(11.5).TextColor(p.TextSecondary)
 						})
 						if pBtn.Clicked() {
 							if len(c.Proxies) == 0 {
@@ -554,23 +581,24 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 					case 2:
 						ui.Row(u).Gap(12).FillWidth().Children(func() {
 							ui.Column(u).Grow(1).Children(func() {
-								renderFormInputRow(u, p, "hf-dir", "初始目录", "/etc/nginx", &c.HostForm.InitialDir, true)
+								renderFormInputRow(u, p, "hf-dir", trUI("初始目录"), "/etc/nginx", &c.HostForm.InitialDir, true)
 							})
 							ui.Column(u).Grow(1).Children(func() {
-								renderFormInputRow(u, p, "hf-tags", "标签", "k8s, gateway", &c.HostForm.TagsInput, true)
+								renderFormInputRow(u, p, "hf-tags", trUI("标签"), "k8s, gateway", &c.HostForm.TagsInput, true)
 							})
 						})
-						renderCredentialInput(u, p, "hf-totp", "TOTP 密钥", "Base32 或 otpauth://", &c.HostForm.TOTPSeedInput)
-						renderPrefSwitchCompact(u, p, "hf-fav", "置顶收藏", c.HostForm.Favorite, func() {
+						renderCredentialInput(u, p, "hf-totp", trUI("TOTP 密钥"), trUI("Base32 或 otpauth://"), &c.HostForm.TOTPSeedInput)
+						renderPrefSwitchCompact(u, p, "hf-fav", trUI("置顶收藏"), c.HostForm.Favorite, func() {
 							c.HostForm.Favorite = !c.HostForm.Favorite
 						})
-						renderPrefSwitchCompact(u, p, "hf-keepalive", "SSH 保活", c.HostForm.KeepAlive, func() {
+						renderPrefSwitchCompact(u, p, "hf-monitor", trUI("自动采集性能数据"), !c.HostForm.MonitorOff, func() { c.HostForm.MonitorOff = !c.HostForm.MonitorOff })
+						renderPrefSwitchCompact(u, p, "hf-keepalive", trUI("SSH 保活"), c.HostForm.KeepAlive, func() {
 							c.HostForm.KeepAlive = !c.HostForm.KeepAlive
 						})
-						renderPrefSwitchCompact(u, p, "hf-legacy", "兼容旧版加密算法 (ssh-rsa)", c.HostForm.LegacyCrypto, func() {
+						renderPrefSwitchCompact(u, p, "hf-legacy", trUI("兼容旧版加密算法 (ssh-rsa)"), c.HostForm.LegacyCrypto, func() {
 							c.HostForm.LegacyCrypto = !c.HostForm.LegacyCrypto
 						})
-						renderPrefSwitchCompact(u, p, "hf-allow-mcp", "允许 MCP 访问此会话", c.HostForm.AllowMCP, func() {
+						renderPrefSwitchCompact(u, p, "hf-allow-mcp", trUI("允许 MCP 访问此会话"), c.HostForm.AllowMCP, func() {
 							c.HostForm.AllowMCP = !c.HostForm.AllowMCP
 						})
 					}
@@ -588,19 +616,19 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(controlSize(u, 52)+8).Padding(0, 14).Gap(6).
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
-					test := "测试连接"
+					test := trUI("测试连接")
 					if c.HostForm.Testing {
-						test = "测试中…"
+						test = trUI("测试中…")
 					}
 					if assetAction(u, p, "hf-test", test, false, false, busy).Clicked() {
 						c.runHostFormAction(true, false)
 					}
-					if assetAction(u, p, "hf-save-conn", "保存并连接", false, false, busy).Clicked() {
+					if assetAction(u, p, "hf-save-conn", trUI("保存并连接"), false, false, busy).Clicked() {
 						c.runHostFormAction(false, true)
 					}
-					save := "保存"
+					save := trUI("保存")
 					if c.HostForm.Saving {
-						save = "保存中…"
+						save = trUI("保存中…")
 					}
 					if assetAction(u, p, "hf-save", save, true, false, busy).Clicked() {
 						c.runHostFormAction(false, false)
@@ -629,34 +657,34 @@ func (c *Controller) renderPendingHostKeyModal(u *ui.Context, p theme.Palette) {
 				Children(func() {
 					ic := theme.IconShield
 					col := p.Live
-					heading := "确认主机指纹"
+					heading := trUI("确认主机指纹")
 					if pr.Mismatch {
 						ic = theme.IconAlert
 						col = p.Vermilion
-						heading = "警告 · 主机指纹变更"
+						heading = trUI("警告 · 主机指纹变更")
 					}
 					ui.Icon(u, ic).FontSize(15).TextColor(col).MarginRight(8)
 					ui.Text(u, heading).FontSize(14).FontWeight(600).TextColor(col).Grow(1)
-					if closeButton(u, p, "phk-x", "取消连接", 28).Clicked() {
+					if closeButton(u, p, "phk-x", trUI("取消连接"), 28).Clicked() {
 						open = false
 					}
 				})
 
 			if pr.Mismatch {
 				ui.Column(u).Padding(16, 20).Gap(11).FillWidth().Children(func() {
-					ui.Text(u, vault.RedactDisplay(pr.HostPort, c.PrivacyMask)+" 返回的公钥与本地记录不符：").FontSize(12).TextColor(p.TextSecondary)
+					ui.Text(u, vault.RedactDisplay(pr.HostPort, c.PrivacyMask)+trUI(" 返回的公钥与本地记录不符：")).FontSize(12).TextColor(p.TextSecondary)
 					ui.Column(u).Padding(10, 14).Gap(2).Radius(8).Background(p.SubSheet).Children(func() {
-						ui.Text(u, "原指纹").FontSize(11).TextColor(p.TextMuted)
+						ui.Text(u, trUI("原指纹")).FontSize(11).TextColor(p.TextMuted)
 						ui.Text(u, pr.OldFingerprint).Font(theme.ContextMono(u)).FontSize(12).TextColor(p.TextPrimary)
 					})
 					ui.Column(u).Padding(10, 14).Gap(2).Radius(8).Background(p.VermilionSoft).Border(1, p.Vermilion).Children(func() {
-						ui.Text(u, "新指纹").FontSize(11).FontWeight(600).TextColor(p.Vermilion)
+						ui.Text(u, trUI("新指纹")).FontSize(11).FontWeight(600).TextColor(p.Vermilion)
 						ui.Text(u, pr.Fingerprint).Font(theme.ContextMono(u)).FontSize(12).FontWeight(600).TextColor(p.Vermilion)
 					})
 					ackRow := applyPressMicro(ui.ButtonBase(u.Key("phk-ack")).Padding(6, 8).Gap(8).Radius(7).FillWidth().AlignItems(ui.Center))
 					ackRow.Children(func() {
 						renderCheckSquare(u, p, dlg.RiskAck, p.Vermilion)
-						ui.Text(u, "确认服务器已重装或轮换密钥，覆盖旧指纹").FontSize(11.5).TextColor(p.TextPrimary)
+						ui.Text(u, trUI("确认服务器已重装或轮换密钥，覆盖旧指纹")).FontSize(11.5).TextColor(p.TextPrimary)
 					})
 					if ackRow.Clicked() {
 						dlg.RiskAck = !dlg.RiskAck
@@ -677,7 +705,7 @@ func (c *Controller) renderPendingHostKeyModal(u *ui.Context, p theme.Palette) {
 							if dlg.RiskAck {
 								fg = ui.Hex("#FFFFFF")
 							}
-							ui.Text(u, "更新并连接").FontSize(12).FontWeight(600).TextColor(fg)
+							ui.Text(u, trUI("更新并连接")).FontSize(12).FontWeight(600).TextColor(fg)
 						})
 						if updBtn.Clicked() && dlg.RiskAck {
 							c.PendingHostKey = nil
@@ -685,7 +713,7 @@ func (c *Controller) renderPendingHostKeyModal(u *ui.Context, p theme.Palette) {
 						}
 
 						abortBtn := applyPressMicro(ui.ButtonBase(u.Key("phk-abort")).Height(32).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center).AutoFocus())
-						abortBtn.Children(func() { ui.Text(u, "断开").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
+						abortBtn.Children(func() { ui.Text(u, trUI("断开")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 						if abortBtn.Clicked() {
 							c.PendingHostKey = nil
 							dlg.DecisionCh <- mewossh.HostKeyReject
@@ -704,21 +732,21 @@ func (c *Controller) renderPendingHostKeyModal(u *ui.Context, p theme.Palette) {
 					BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 					Children(func() {
 						cBtn := applyPressMicro(ui.ButtonBase(u.Key("phk-cancel")).Height(32).Padding(0, 13).Radius(7).AlignItems(ui.Center))
-						cBtn.Children(func() { ui.Text(u, "取消").FontSize(12).TextColor(p.TextSecondary) })
+						cBtn.Children(func() { ui.Text(u, trUI("取消")).FontSize(12).TextColor(p.TextSecondary) })
 						if cBtn.Clicked() {
 							c.PendingHostKey = nil
 							dlg.DecisionCh <- mewossh.HostKeyReject
 						}
 
 						onceBtn := applyPressMicro(ui.ButtonBase(u.Key("phk-once")).Height(32).Padding(0, 13).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
-						onceBtn.Children(func() { ui.Text(u, "仅本次").FontSize(12).TextColor(p.TextPrimary) })
+						onceBtn.Children(func() { ui.Text(u, trUI("仅本次")).FontSize(12).TextColor(p.TextPrimary) })
 						if onceBtn.Clicked() {
 							c.PendingHostKey = nil
 							dlg.DecisionCh <- mewossh.HostKeyTrustOnce
 						}
 
 						okBtn := applyPressMicro(ui.ButtonBase(u.Key("phk-trust")).Height(32).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center).AutoFocus())
-						okBtn.Children(func() { ui.Text(u, "信任并连接").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
+						okBtn.Children(func() { ui.Text(u, trUI("信任并连接")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 						if okBtn.Clicked() {
 							c.PendingHostKey = nil
 							dlg.DecisionCh <- mewossh.HostKeyTrustPersist
@@ -746,9 +774,9 @@ func (c *Controller) renderPendingAuthModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(46).Padding(0, 20).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
-					ui.Text(u, "身份验证 · "+vault.RedactDisplay(dlg.HostLabel, c.PrivacyMask)).
+					ui.Text(u, trUI("身份验证 · ")+vault.RedactDisplay(dlg.HostLabel, c.PrivacyMask)).
 						FontSize(14).FontWeight(600).TextColor(p.TextPrimary).Grow(1).SingleLine()
-					if closeButton(u, p, "pauth-x", "取消身份验证", 28).Clicked() {
+					if closeButton(u, p, "pauth-x", trUI("取消身份验证"), 28).Clicked() {
 						open = false
 					}
 				})
@@ -762,7 +790,7 @@ func (c *Controller) renderPendingAuthModal(u *ui.Context, p theme.Palette) {
 					svRow := applyPressMicro(ui.ButtonBase(u.Key("pauth-save")).Padding(6, 8).Gap(8).Radius(6).AlignItems(ui.Center))
 					svRow.Children(func() {
 						renderCheckSquare(u, p, dlg.SaveToVault, p.Live)
-						ui.Text(u, "保存至本地保险箱").FontSize(11.5).TextColor(p.TextSecondary)
+						ui.Text(u, trUI("保存至本地保险箱")).FontSize(11.5).TextColor(p.TextSecondary)
 					})
 					if svRow.Clicked() {
 						dlg.SaveToVault = !dlg.SaveToVault
@@ -773,13 +801,13 @@ func (c *Controller) renderPendingAuthModal(u *ui.Context, p theme.Palette) {
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
 					cBtn := applyPressMicro(ui.ButtonBase(u.Key("pauth-c")).Height(31).Padding(0, 13).Radius(7).AlignItems(ui.Center))
-					cBtn.Children(func() { ui.Text(u, "取消").FontSize(12).TextColor(p.TextSecondary) })
+					cBtn.Children(func() { ui.Text(u, trUI("取消")).FontSize(12).TextColor(p.TextSecondary) })
 					if cBtn.Clicked() {
 						c.PendingAuth = nil
 						dlg.ReplyCh <- authReply{ok: false}
 					}
 					okBtn := applyPressMicro(ui.ButtonBase(u.Key("pauth-ok")).Height(31).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
-					okBtn.Children(func() { ui.Text(u, "确定").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
+					okBtn.Children(func() { ui.Text(u, trUI("确定")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 					if okBtn.Clicked() {
 						val := dlg.InputValue
 						if dlg.SaveToVault && dlg.ConnID != "" && val != "" {
@@ -812,8 +840,8 @@ func (c *Controller) renderConflictModal(u *ui.Context, p theme.Palette) {
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
 					ui.Icon(u, theme.IconAlert).FontSize(14.5).TextColor(p.Vermilion).MarginRight(8)
-					ui.Text(u, "文件重名冲突").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					if closeButton(u, p, "conflict-x", "取消冲突处理", 28).Clicked() {
+					ui.Text(u, trUI("文件重名冲突")).FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
+					if closeButton(u, p, "conflict-x", trUI("取消冲突处理"), 28).Clicked() {
 						open = false
 					}
 				})
@@ -822,12 +850,12 @@ func (c *Controller) renderConflictModal(u *ui.Context, p theme.Palette) {
 				ui.Text(u, pr.RelPath).Font(theme.ContextMono(u)).FontSize(12.5).FontWeight(600).TextColor(p.TextPrimary)
 				ui.Row(u).Gap(10).FillWidth().Children(func() {
 					ui.Column(u).Grow(1).Padding(10, 12).Gap(3).Radius(8).Background(p.SubSheet).Children(func() {
-						ui.Text(u, "本机").FontSize(11).TextColor(p.TextMuted)
+						ui.Text(u, trUI("本机")).FontSize(11).TextColor(p.TextMuted)
 						ui.Text(u, mewosftp.FormatIECBytes(pr.LocalSize)).Font(theme.ContextMono(u)).FontSize(12).TextColor(p.TextPrimary)
 						ui.Text(u, pr.LocalMTime.Format("01-02 15:04")).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextSecondary)
 					})
 					ui.Column(u).Grow(1).Padding(10, 12).Gap(3).Radius(8).Background(p.SubSheet).Children(func() {
-						ui.Text(u, "远端").FontSize(11).TextColor(p.TextMuted)
+						ui.Text(u, trUI("远端")).FontSize(11).TextColor(p.TextMuted)
 						ui.Text(u, mewosftp.FormatIECBytes(pr.RemoteSize)).Font(theme.ContextMono(u)).FontSize(12).TextColor(p.TextPrimary)
 						ui.Text(u, pr.RemoteMTime.Format("01-02 15:04")).Font(theme.ContextMono(u)).FontSize(10.5).TextColor(p.TextSecondary)
 					})
@@ -836,7 +864,7 @@ func (c *Controller) renderConflictModal(u *ui.Context, p theme.Palette) {
 				allRow := applyPressMicro(ui.ButtonBase(u.Key("cf-apply-all")).Padding(6, 8).Gap(8).Radius(6).AlignItems(ui.Center))
 				allRow.Children(func() {
 					renderCheckSquare(u, p, dlg.ApplyToAll, p.Live)
-					ui.Text(u, "应用到后续同名冲突").FontSize(11.5).TextColor(p.TextSecondary)
+					ui.Text(u, trUI("应用到后续同名冲突")).FontSize(11.5).TextColor(p.TextSecondary)
 				})
 				if allRow.Clicked() {
 					dlg.ApplyToAll = !dlg.ApplyToAll
@@ -853,25 +881,25 @@ func (c *Controller) renderConflictModal(u *ui.Context, p theme.Palette) {
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
 					skipB := applyPressMicro(ui.ButtonBase(u.Key("cf-skip")).Height(31).Padding(0, 12).Radius(7).Border(1, p.BorderSubtle).AlignItems(ui.Center))
-					skipB.Children(func() { ui.Text(u, "跳过").FontSize(12).TextColor(p.TextSecondary) })
+					skipB.Children(func() { ui.Text(u, trUI("跳过")).FontSize(12).TextColor(p.TextSecondary) })
 					if skipB.Clicked() {
 						reply(mewosftp.ConflictSkip)
 					}
 
 					renB := applyPressMicro(ui.ButtonBase(u.Key("cf-rename")).Height(31).Padding(0, 12).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
-					renB.Children(func() { ui.Text(u, "重命名").FontSize(12).TextColor(p.TextPrimary) })
+					renB.Children(func() { ui.Text(u, trUI("重命名")).FontSize(12).TextColor(p.TextPrimary) })
 					if renB.Clicked() {
 						reply(mewosftp.ConflictRename)
 					}
 
 					resB := applyPressMicro(ui.ButtonBase(u.Key("cf-resume")).Height(31).Padding(0, 12).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
-					resB.Children(func() { ui.Text(u, "续传").FontSize(12).TextColor(p.Live) })
+					resB.Children(func() { ui.Text(u, trUI("续传")).FontSize(12).TextColor(p.Live) })
 					if resB.Clicked() {
 						reply(mewosftp.ConflictResume)
 					}
 
 					owB := applyPressMicro(ui.ButtonBase(u.Key("cf-overwrite")).Height(31).Padding(0, 15).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
-					owB.Children(func() { ui.Text(u, "覆盖").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
+					owB.Children(func() { ui.Text(u, trUI("覆盖")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 					if owB.Clicked() {
 						reply(mewosftp.ConflictOverwrite)
 					}
@@ -898,14 +926,14 @@ func (c *Controller) renderMultilinePasteModal(u *ui.Context, p theme.Palette) {
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
 					col := p.TextPrimary
-					title := fmt.Sprintf("确认多行粘贴 (%d 行)", dlg.LineCount)
+					title := fmt.Sprintf(trUI("确认多行粘贴 (%d 行)"), dlg.LineCount)
 					if dlg.Dangerous {
 						col = p.Vermilion
-						title = fmt.Sprintf("高危命令预警 (%d 行)", dlg.LineCount)
+						title = fmt.Sprintf(trUI("高危命令预警 (%d 行)"), dlg.LineCount)
 					}
 					ui.Icon(u, theme.IconAlert).FontSize(14.5).TextColor(col).MarginRight(8)
 					ui.Text(u, title).FontSize(14.5).FontWeight(600).TextColor(col).Grow(1)
-					if closeButton(u, p, "paste-x", "取消粘贴", 28).Clicked() {
+					if closeButton(u, p, "paste-x", trUI("取消粘贴"), 28).Clicked() {
 						open = false
 					}
 				})
@@ -928,13 +956,13 @@ func (c *Controller) renderMultilinePasteModal(u *ui.Context, p theme.Palette) {
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
 					cBtn := applyPressMicro(ui.ButtonBase(u.Key("mlp-cancel")).Height(31).Padding(0, 13).Radius(7).AlignItems(ui.Center))
-					cBtn.Children(func() { ui.Text(u, "取消").FontSize(12).TextColor(p.TextSecondary) })
+					cBtn.Children(func() { ui.Text(u, trUI("取消")).FontSize(12).TextColor(p.TextSecondary) })
 					if cBtn.Clicked() {
 						c.PendingPaste = nil
 					}
 
 					stripBtn := applyPressMicro(ui.ButtonBase(u.Key("mlp-strip")).Height(31).Padding(0, 13).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
-					stripBtn.Children(func() { ui.Text(u, "去除末尾换行").FontSize(12).TextColor(p.TextPrimary) })
+					stripBtn.Children(func() { ui.Text(u, trUI("去除末尾换行")).FontSize(12).TextColor(p.TextPrimary) })
 					if stripBtn.Clicked() {
 						clean := strings.TrimRight(dlg.RawText, "\r\n")
 						term := dlg.Term
@@ -945,7 +973,7 @@ func (c *Controller) renderMultilinePasteModal(u *ui.Context, p theme.Palette) {
 					}
 
 					rawBtn := applyPressMicro(ui.ButtonBase(u.Key("mlp-raw")).Height(31).Padding(0, 15).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
-					rawBtn.Children(func() { ui.Text(u, "原样粘贴").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
+					rawBtn.Children(func() { ui.Text(u, trUI("原样粘贴")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 					if rawBtn.Clicked() {
 						txt := dlg.RawText
 						term := dlg.Term
@@ -975,7 +1003,7 @@ func renderCloseGuardModal(u *ui.Context, p theme.Palette, guard **PendingCloseG
 				Children(func() {
 					ui.Icon(u, theme.IconAlert).FontSize(14.5).TextColor(p.Vermilion).MarginRight(8)
 					ui.Text(u, dlg.Title).FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					if closeButton(u, p, "close-guard-x", "取消关闭操作", 28).Clicked() {
+					if closeButton(u, p, "close-guard-x", trUI("取消关闭操作"), 28).Clicked() {
 						open = false
 					}
 				})
@@ -986,7 +1014,7 @@ func renderCloseGuardModal(u *ui.Context, p theme.Palette, guard **PendingCloseG
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
 					cBtn := applyPressMicro(ui.ButtonBase(u.Key("cg-cancel")).Height(31).Padding(0, 14).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center).AutoFocus())
-					cBtn.Children(func() { ui.Text(u, "取消").FontSize(12).TextColor(p.TextPrimary) })
+					cBtn.Children(func() { ui.Text(u, trUI("取消")).FontSize(12).TextColor(p.TextPrimary) })
 					if cBtn.Clicked() {
 						*guard = nil
 					}
@@ -1016,8 +1044,8 @@ func (c *Controller) renderSSHConfigImportModal(u *ui.Context, p theme.Palette) 
 			ui.Row(u).Height(46).Padding(0, 20).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
-					ui.Text(u, "导入 ~/.ssh/config").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					xBtn := closeButton(u, p, "ws-imp-x", "关闭 SSH 配置导入", 28)
+					ui.Text(u, trUI("导入 ~/.ssh/config")).FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
+					xBtn := closeButton(u, p, "ws-imp-x", trUI("关闭 SSH 配置导入"), 28)
 					if xBtn.Clicked() {
 						c.ImportModalOpen = false
 					}
@@ -1027,7 +1055,7 @@ func (c *Controller) renderSSHConfigImportModal(u *ui.Context, p theme.Palette) 
 				ui.Text(u, c.ImportSourcePath).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.TextMuted)
 				if len(c.ImportList) == 0 {
 					ui.Row(u).Padding(18).Radius(8).Background(p.SubSheet).Justify(ui.Center).Children(func() {
-						ui.Text(u, "未发现可导入主机").FontSize(12).TextColor(p.TextMuted)
+						ui.Text(u, trUI("未发现可导入主机")).FontSize(12).TextColor(p.TextMuted)
 					})
 				} else {
 					ui.Scroll(u).MaxHeight(260).FillWidth().Children(func() {
@@ -1056,55 +1084,70 @@ func (c *Controller) renderSSHConfigImportModal(u *ui.Context, p theme.Palette) 
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
 					cBtn := applyPressMicro(ui.ButtonBase(u.Key("ws-imp-c")).Height(31).Padding(0, 13).Radius(7).AlignItems(ui.Center))
-					cBtn.Children(func() { ui.Text(u, "关闭").FontSize(12).TextColor(p.TextSecondary) })
+					cBtn.Children(func() { ui.Text(u, trUI("关闭")).FontSize(12).TextColor(p.TextSecondary) })
 					if cBtn.Clicked() {
 						c.ImportModalOpen = false
 					}
 
 					if len(c.ImportList) > 0 {
 						okBtn := applyPressMicro(ui.ButtonBase(u.Key("ws-imp-ok")).Height(31).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
-						okBtn.Children(func() { ui.Text(u, "导入所选").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
+						okBtn.Children(func() { ui.Text(u, trUI("导入所选")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 						if okBtn.Clicked() {
-							ctx := context.Background()
-							added, updated := 0, 0
-							for _, cand := range c.ImportList {
-								if !cand.Selected {
-									continue
-								}
-								h := cand.Host
-								var keyID string
-								if h.IdentityFile != "" {
-									if raw, err := os.ReadFile(h.IdentityFile); err == nil {
-										keyID = c.ImportPrivateKeyBytes(h.Alias+"-key", raw, nil)
-									}
-								}
-								auth := core.AuthAgent
-								if keyID != "" {
-									auth = core.AuthKey
-								}
-								_, isNew, err := c.Store.UpsertImportedConnection(ctx, core.Connection{
-									FolderID:     c.ActiveFolderID,
-									GroupName:    "SSH Config",
-									Name:         h.Alias,
-									Host:         h.HostName,
-									Port:         h.Port,
-									Username:     h.User,
-									AuthType:     auth,
-									KeyID:        keyID,
-									JumpChain:    h.ProxyJump,
-									KeepAliveSec: 15,
-								})
-								if err == nil {
-									if isNew {
-										added++
-									} else {
-										updated++
-									}
-								}
-							}
-							c.ReloadAllFromDB(ctx)
+							candidates, folderID := slices.Clone(c.ImportList), c.ActiveFolderID
 							c.ImportModalOpen = false
-							c.PushToast(ToastSuccess, fmt.Sprintf("导入完成：新增 %d，更新 %d", added, updated))
+							tid := c.PushToast(ToastLoading, trUI("正在导入主机…"))
+							go func() {
+								ctx := context.Background()
+								added, updated := 0, 0
+								for _, cand := range candidates {
+									if !cand.Selected {
+										continue
+									}
+									h := cand.Host
+									var keyID string
+									if h.IdentityFile != "" {
+										if raw, err := os.ReadFile(h.IdentityFile); err == nil {
+											keyID = c.ImportPrivateKeyBytes(h.Alias+"-key", raw, nil)
+											clear(raw)
+										}
+									}
+									auth := core.AuthAgent
+									if keyID != "" {
+										auth = core.AuthKey
+									}
+									_, isNew, err := c.Store.UpsertImportedConnection(ctx, core.Connection{
+										FolderID:       folderID,
+										GroupName:      "SSH Config",
+										Name:           h.Alias,
+										Host:           h.HostName,
+										Port:           h.Port,
+										Username:       h.User,
+										AuthType:       auth,
+										KeyID:          keyID,
+										JumpChain:      h.ProxyJump,
+										KeepAliveSec:   15,
+										MonitorEnabled: true,
+									})
+									if err == nil {
+										if isNew {
+											added++
+										} else {
+											updated++
+										}
+									}
+								}
+								rows, err := c.Store.ListConnections(ctx)
+								c.PostUI(func() {
+									if err != nil {
+										c.FinishToast(tid, ToastError, trUI("刷新主机列表失败"))
+										return
+									}
+									c.applyHostCatalog(rows, c.SSHKeys)
+									c.RefreshTrayMenu()
+									c.FinishToast(tid, ToastSuccess, fmt.Sprintf(trUI("导入完成：新增 %d，更新 %d"), added, updated))
+								})
+							}()
+
 						}
 					}
 				})
@@ -1117,7 +1160,7 @@ func (c *Controller) renderHostAddressInput(u *ui.Context, p theme.Palette) {
 	paste := ui.Local(field, "paste", func() string { return "" })
 	field.Children(func() {
 		form := &c.HostForm
-		in := renderFormInputRow(u, p, "host-addr", "主机地址", "IP、域名，或粘贴 ssh user@host -p 2222", &form.Host, true).
+		in := renderFormInputRow(u, p, "host-addr", trUI("主机地址"), trUI("IP、域名，或粘贴 ssh user@host -p 2222"), &form.Host, true).
 			OnPaste(func(raw string) bool { return form.splitHostAddressPaste(raw, paste) })
 		// MyGo applies paste before constructing the input. Replace the
 		// complete address through the editor so it keeps the parsed host.
@@ -1158,7 +1201,7 @@ func (c *Controller) importPrivateKeyInGroup(name, groupID string, raw []byte, p
 					Name:             name,
 					GroupID:          groupID,
 					PendingFileBytes: pending,
-					ErrorMsg:         "请输入私钥解密口令",
+					ErrorMsg:         trUI("请输入私钥解密口令"),
 				}
 			})
 			return ""
@@ -1168,7 +1211,7 @@ func (c *Controller) importPrivateKeyInGroup(name, groupID string, raw []byte, p
 			if c.KeyModal.Open {
 				c.KeyModal.ErrorMsg = err.Error()
 			}
-			c.PushToast(ToastError, "导入失败: "+err.Error())
+			c.PushToast(ToastError, trUI("导入失败: ")+err.Error())
 		})
 		return ""
 	}
@@ -1186,7 +1229,7 @@ func (c *Controller) importPrivateKeyInGroup(name, groupID string, raw []byte, p
 	if err != nil {
 		c.PostUI(func() {
 			c.KeyModal.Busy = false
-			c.KeyModal.ErrorMsg = "保存私钥失败：" + vault.SanitizeLogText(err.Error())
+			c.KeyModal.ErrorMsg = trUI("保存私钥失败：") + vault.SanitizeLogText(err.Error())
 			c.PushToast(ToastError, c.KeyModal.ErrorMsg)
 		})
 		return ""
@@ -1194,9 +1237,8 @@ func (c *Controller) importPrivateKeyInGroup(name, groupID string, raw []byte, p
 	c.PostUI(func() {
 		clear(c.KeyModal.PendingFileBytes)
 		c.KeyModal = KeyModalState{}
-		c.ReloadAllFromDB(ctx)
-		c.selectManagedKey(saved.ID)
-		msg := fmt.Sprintf("已导入密钥：%s (%s)", saved.Name, saved.Algorithm)
+		c.addManagedKeys(saved)
+		msg := fmt.Sprintf(trUI("已导入密钥：%s (%s)"), saved.Name, saved.Algorithm)
 		c.KeyDropIsError = false
 		c.KeyDropStatus = msg
 		c.PushToast(ToastSuccess, msg)
@@ -1215,15 +1257,15 @@ func (c *Controller) renderKeyModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(46).Padding(0, 20).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
-					ui.Text(u, "管理 SSH 密钥").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					xBtn := closeButton(u, p, "ws-kg-x", "关闭密钥管理", 28).Disabled(c.KeyModal.Busy)
+					ui.Text(u, trUI("管理 SSH 密钥")).FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
+					xBtn := closeButton(u, p, "ws-kg-x", trUI("关闭密钥管理"), 28).Disabled(c.KeyModal.Busy)
 					if xBtn.Clicked() && !c.KeyModal.Busy {
 						c.KeyModal.Open = false
 					}
 				})
 
 			ui.Row(u).Padding(12, 20, 4, 20).Children(func() {
-				renderSegmentedPills(u, p, "km-mode", []string{"生成密钥", "导入私钥"}, c.KeyModal.ModeIdx, func(idx int) {
+				renderSegmentedPills(u, p, "km-mode", []string{trUI("生成密钥"), trUI("导入私钥")}, c.KeyModal.ModeIdx, func(idx int) {
 					if c.KeyModal.Busy {
 						return
 					}
@@ -1234,33 +1276,33 @@ func (c *Controller) renderKeyModal(u *ui.Context, p theme.Palette) {
 
 			ui.Column(u.Key(fmt.Sprintf("km-body-%d", c.KeyModal.ModeIdx))).Padding(14, 20).Gap(12).FillWidth().
 				Transition(theme.TransPage(0)).Children(func() {
-				renderFormInputRow(u, p, "ws-kg-name", "名称", "mewossh-ed25519", &c.KeyModal.Name, true)
+				renderFormInputRow(u, p, "ws-kg-name", trUI("名称"), "mewossh-ed25519", &c.KeyModal.Name, true)
 				if len(c.SSHKeyGroups) > 0 {
-					renderAssetSelect(u, p, "ws-kg-group", "分组", "未分组", &c.KeyModal.GroupID, c.keyGroupChoices(false), c.KeyModal.Busy)
+					renderAssetSelect(u, p, "ws-kg-group", trUI("分组"), trUI("未分组"), &c.KeyModal.GroupID, c.keyGroupChoices(false), c.KeyModal.Busy)
 				}
 				if c.KeyModal.ModeIdx == 0 {
 					ui.Column(u).Gap(5).Children(func() {
-						ui.Text(u, "算法").FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
+						ui.Text(u, trUI("算法")).FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
 						renderSegmentedPills(u, p, "ws-kg-algo", []string{"Ed25519", "ECDSA P-256", "RSA 4096"}, c.KeyModal.AlgoIdx, func(idx int) {
 							c.KeyModal.AlgoIdx = idx
 						})
 					})
-					renderKeyPassphrase(u, p, "ws-kg-pass", "保护口令（可选）", "无口令留空", &c.KeyModal.Passphrase)
+					renderKeyPassphrase(u, p, "ws-kg-pass", trUI("保护口令（可选）"), trUI("无口令留空"), &c.KeyModal.Passphrase)
 				} else {
 					if len(c.KeyModal.PendingFileBytes) > 0 {
-						ui.Text(u, fmt.Sprintf("已选择私钥文件 (%d B)", len(c.KeyModal.PendingFileBytes))).
+						ui.Text(u, fmt.Sprintf(trUI("已选择私钥文件 (%d B)"), len(c.KeyModal.PendingFileBytes))).
 							FontSize(12).TextColor(p.Live)
 					} else {
 						c.renderKeyDropZone(u, p, "modal-key-drop")
 						ui.Column(u).Gap(5).FillWidth().Children(func() {
-							ui.Text(u, "私钥文本").FontSize(11.5).TextColor(p.TextSecondary)
+							ui.Text(u, trUI("私钥文本")).FontSize(11.5).TextColor(p.TextSecondary)
 							ui.TextAreaBase(u.Key("ws-kg-raw"), &c.KeyModal.RawKeyText).
 								Height(86).FillWidth().Padding(8, 10).Radius(8).Border(1, p.BorderStrong).
 								Background(p.SubSheet).Font(theme.ContextMono(u)).FontSize(12).
-								Placeholder("粘贴 OpenSSH、PEM 或 PuTTY .ppk 私钥")
+								Placeholder(trUI("粘贴 OpenSSH、PEM 或 PuTTY .ppk 私钥"))
 						})
 					}
-					renderKeyPassphrase(u, p, "ws-kg-imppass", "私钥口令", "填写原私钥口令，未加密可留空", &c.KeyModal.Passphrase)
+					renderKeyPassphrase(u, p, "ws-kg-imppass", trUI("私钥口令"), trUI("填写原私钥口令，未加密可留空"), &c.KeyModal.Passphrase)
 				}
 				if c.KeyModal.ErrorMsg != "" {
 					ui.Text(u, c.KeyModal.ErrorMsg).FontSize(11.5).TextColor(p.Vermilion)
@@ -1272,9 +1314,9 @@ func (c *Controller) renderKeyModal(u *ui.Context, p theme.Palette) {
 				Children(func() {
 					okBtn := applyPressMicro(ui.ButtonBase(u.Key("ws-kg-go")).Height(31).Padding(0, 16).Gap(6).Radius(7).
 						Background(p.InvertBg).AlignItems(ui.Center).Disabled(c.KeyModal.Busy))
-					lb := "生成"
+					lb := trUI("生成")
 					if c.KeyModal.ModeIdx == 1 {
-						lb = "导入"
+						lb = trUI("导入")
 					}
 					okBtn.Children(func() {
 						if c.KeyModal.Busy {
@@ -1326,15 +1368,14 @@ func (c *Controller) renderKeyModal(u *ui.Context, p theme.Palette) {
 							if err != nil {
 								c.PostUI(func() {
 									c.KeyModal.Busy = false
-									c.KeyModal.ErrorMsg = "保存密钥失败：" + vault.SanitizeLogText(err.Error())
+									c.KeyModal.ErrorMsg = trUI("保存密钥失败：") + vault.SanitizeLogText(err.Error())
 								})
 								return
 							}
 							c.PostUI(func() {
 								c.KeyModal = KeyModalState{}
-								c.ReloadAllFromDB(ctx)
-								c.selectManagedKey(saved.ID)
-								c.PushToast(ToastSuccess, "已生成密钥："+name)
+								c.addManagedKeys(saved)
+								c.PushToast(ToastSuccess, trUI("已生成密钥：")+name)
 							})
 						}()
 					}
@@ -1369,39 +1410,39 @@ func (c *Controller) renderProxyModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(46).Padding(0, 20).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
-					ui.Text(u, "出站代理").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					xBtn := closeButton(u, p, "prx-x", "关闭代理设置", 28).Disabled(d.Busy)
+					ui.Text(u, trUI("出站代理")).FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
+					xBtn := closeButton(u, p, "prx-x", trUI("关闭代理设置"), 28).Disabled(d.Busy)
 					if xBtn.Clicked() {
 						c.ProxyModal.Open = false
 					}
 				})
 			renderDialogBody(u, "proxy-fields", 104, func() {
 				ui.Column(u).Disabled(d.Busy).Padding(14, 20).Gap(11).FillWidth().Children(func() {
-					renderFormInputRow(u, p, "prx-name", "名称", "Corp-SOCKS5", &c.ProxyModal.Name, true)
+					renderFormInputRow(u, p, "prx-name", trUI("名称"), "Corp-SOCKS5", &c.ProxyModal.Name, true)
 					renderSegmentedPills(u, p, "prx-proto", []string{"SOCKS5", "HTTP CONNECT"}, c.ProxyModal.ProtoIdx, func(idx int) {
 						c.ProxyModal.ProtoIdx = idx
 					})
 					ui.Row(u).Gap(10).FillWidth().Children(func() {
 						ui.Column(u).Grow(2).Children(func() {
-							renderFormInputRow(u, p, "prx-host", "代理地址", "127.0.0.1", &c.ProxyModal.Host, true)
+							renderFormInputRow(u, p, "prx-host", trUI("代理地址"), "127.0.0.1", &c.ProxyModal.Host, true)
 						})
 						ui.Column(u).Width(96).Children(func() {
-							renderFormInputRow(u, p, "prx-port", "端口", "7890", &c.ProxyModal.Port, true)
+							renderFormInputRow(u, p, "prx-port", trUI("端口"), "7890", &c.ProxyModal.Port, true)
 						})
 					})
 					ui.Row(u).Gap(10).FillWidth().Children(func() {
 						ui.Column(u).Grow(1).Children(func() {
-							renderFormInputRow(u, p, "prx-user", "用户名 (可选)", "", &c.ProxyModal.Username, true)
+							renderFormInputRow(u, p, "prx-user", trUI("用户名 (可选)"), "", &c.ProxyModal.Username, true)
 						})
 						ui.Column(u).Grow(1).Children(func() {
-							ph := "输入代理密码"
+							ph := trUI("输入代理密码")
 							for _, proxy := range c.Proxies {
 								if proxy.ID == d.EditingID && proxy.PasswordSecretID != "" {
-									ph = "留空保留原密码"
+									ph = trUI("留空保留原密码")
 									break
 								}
 							}
-							renderCredentialInput(u, p, "prx-pass", "密码（可选）", ph, &d.Password)
+							renderCredentialInput(u, p, "prx-pass", trUI("密码（可选）"), ph, &d.Password)
 						})
 					})
 				})
@@ -1412,16 +1453,16 @@ func (c *Controller) renderProxyModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(55).Padding(0, 16).
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
-					label := "保存"
+					label := trUI("保存")
 					if d.Busy {
-						label = "保存中…"
+						label = trUI("保存中…")
 					}
 					if assetAction(u, p, "prx-save", label, true, false, d.Busy).Clicked() {
 						c.saveProxyDraft()
 					}
 				})
 		})
-	}, "出站代理")
+	}, trUI("出站代理"))
 	if !d.Open {
 		*d = ProxyDraft{}
 	}
@@ -1433,33 +1474,44 @@ func (c *Controller) renderFolderModal(u *ui.Context, p theme.Palette) {
 	renderModalShell(u, p, &c.FolderModal.Open, 380, func() {
 		ui.Column(u).FillWidth().Children(func() {
 			ui.Row(u).Height(44).Padding(0, 20).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
-				ui.Text(u, "新建文件夹").FontSize(14).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-				if closeButton(u, p, "folder-x", "取消新建文件夹", 28).Clicked() {
+				ui.Text(u, trUI("新建文件夹")).FontSize(14).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
+				if closeButton(u, p, "folder-x", trUI("取消新建文件夹"), 28).Clicked() {
 					c.FolderModal.Open = false
 				}
 			})
 			ui.Column(u).Padding(14, 20).FillWidth().Children(func() {
-				renderFormInputRow(u, p, "fld-in-name", "名称", "生产集群", &c.FolderModal.Name, false)
+				renderFormInputRow(u, p, "fld-in-name", trUI("名称"), trUI("生产集群"), &c.FolderModal.Name, false)
 			})
 			ui.Row(u).Height(48).Padding(0, 20).Gap(10).BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 				cB := applyPressMicro(ui.ButtonBase(u.Key("fld-c")).Height(30).Padding(0, 12).Radius(6).AlignItems(ui.Center))
-				cB.Children(func() { ui.Text(u, "取消").FontSize(12).TextColor(p.TextSecondary) })
+				cB.Children(func() { ui.Text(u, trUI("取消")).FontSize(12).TextColor(p.TextSecondary) })
 				if cB.Clicked() {
 					c.FolderModal.Open = false
 				}
 				okB := applyPressMicro(ui.ButtonBase(u.Key("fld-ok")).Height(30).Padding(0, 15).Radius(6).Background(p.InvertBg).AlignItems(ui.Center))
-				okB.Children(func() { ui.Text(u, "创建").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
+				okB.Children(func() { ui.Text(u, trUI("创建")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 				if okB.Clicked() && strings.TrimSpace(c.FolderModal.Name) != "" {
-					saved, err := c.Store.SaveFolder(context.Background(), core.Folder{
-						ParentID: c.FolderModal.ParentID,
-						Name:     strings.TrimSpace(c.FolderModal.Name),
-					})
-					if err == nil {
-						c.ReloadAllFromDB(context.Background())
-						c.ActiveFolderID = saved.ID
-						c.FolderModal.Open = false
-						c.PushToast(ToastSuccess, "已创建文件夹："+saved.Name)
-					}
+					draft := core.Folder{ParentID: c.FolderModal.ParentID, Name: strings.TrimSpace(c.FolderModal.Name)}
+					c.FolderModal.Open = false
+					tid := c.PushToast(ToastLoading, trUI("正在创建文件夹…"))
+					go func() {
+						saved, err := c.Store.SaveFolder(context.Background(), draft)
+						c.PostUI(func() {
+							if err != nil {
+								c.FinishToast(tid, ToastError, trUI("创建文件夹失败：")+vault.SanitizeLogText(err.Error()))
+								return
+							}
+							at := slices.IndexFunc(c.Folders, func(f core.Folder) bool {
+								return f.SortOrder > saved.SortOrder || f.SortOrder == saved.SortOrder && f.CreatedAt > saved.CreatedAt
+							})
+							if at < 0 {
+								at = len(c.Folders)
+							}
+							c.Folders = slices.Insert(c.Folders, at, saved)
+							c.ActiveFolderID = saved.ID
+							c.FinishToast(tid, ToastSuccess, trUI("已创建文件夹：")+saved.Name)
+						})
+					}()
 				}
 			})
 		})
@@ -1475,8 +1527,8 @@ func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
 	renderModalShell(u, p, open, 440, func() {
 		ui.Column(u).FillWidth().Children(func() {
 			ui.Row(u).Height(46).Padding(0, 20).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
-				ui.Text(u, "加密备份 (.mwb)").FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-				xBtn := closeButton(u, p, "mwb-x", "关闭加密备份", 28).Disabled(c.BackupModal.Busy)
+				ui.Text(u, trUI("加密备份 (.mwb)")).FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
+				xBtn := closeButton(u, p, "mwb-x", trUI("关闭加密备份"), 28).Disabled(c.BackupModal.Busy)
 				if xBtn.Clicked() {
 					c.BackupModal.Open = false
 				}
@@ -1486,13 +1538,13 @@ func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
 				if c.BackupModal.IsImport {
 					modeIdx = 1
 				}
-				renderSegmentedPills(u, p, "mwb-mode", []string{"导出备份", "恢复备份"}, modeIdx, func(idx int) {
+				renderSegmentedPills(u, p, "mwb-mode", []string{trUI("导出备份"), trUI("恢复备份")}, modeIdx, func(idx int) {
 					c.BackupModal.IsImport = idx == 1
 					c.BackupModal.StatusMsg = ""
 				})
 			})
 			ui.Column(u).Padding(14, 20).Gap(11).FillWidth().Children(func() {
-				renderCredentialInput(u, p, "mwb-pw", "备份加密口令", "至少 4 位", &c.BackupModal.Passphrase)
+				renderCredentialInput(u, p, "mwb-pw", trUI("备份加密口令"), trUI("至少 4 位"), &c.BackupModal.Passphrase)
 				if c.BackupModal.StatusMsg != "" {
 					col := p.Live
 					if c.BackupModal.IsErr {
@@ -1504,9 +1556,9 @@ func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(50).Padding(0, 20).Gap(10).BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 				goBtn := applyPressMicro(ui.ButtonBase(u.Key("mwb-go")).Height(31).Padding(0, 16).Gap(6).Radius(7).
 					Background(p.InvertBg).AlignItems(ui.Center).Disabled(c.BackupModal.Busy))
-				lb := "导出…"
+				lb := trUI("导出…")
 				if c.BackupModal.IsImport {
-					lb = "选择备份文件…"
+					lb = trUI("选择备份文件…")
 				}
 				goBtn.Children(func() {
 					if c.BackupModal.Busy {
@@ -1530,7 +1582,7 @@ func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
 							dlDir, _ := mygo.App.Path(mygo.PathDownloads)
 							dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 								Parent:      win,
-								Title:       "保存加密备份",
+								Title:       trUI("保存加密备份"),
 								DefaultPath: filepath.Join(dlDir, fmt.Sprintf("mewossh-backup-%s.mwb", time.Now().Format("20060102"))),
 							})
 							if err != nil || dest == "" {
@@ -1546,7 +1598,7 @@ func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
 								} else {
 									c.BackupModal.Open = false
 									c.BackupModal.Passphrase = ""
-									c.PushToast(ToastSuccess, "已导出备份："+filepath.Base(dest))
+									c.PushToast(ToastSuccess, trUI("已导出备份：")+filepath.Base(dest))
 								}
 							})
 							return
@@ -1554,7 +1606,7 @@ func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
 
 						paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 							Parent: win,
-							Title:  "选择 .mwb 备份文件",
+							Title:  trUI("选择 .mwb 备份文件"),
 						})
 						if err != nil || len(paths) == 0 {
 							c.PostUI(func() { c.BackupModal.Busy = false })
@@ -1566,6 +1618,10 @@ func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
 							return
 						}
 						stats, iErr := backup.ImportBundle(ctx, c.Store, c.Vault, raw, pw)
+						var catalog workspaceCatalog
+						if iErr == nil {
+							catalog, iErr = c.readWorkspaceCatalog(ctx)
+						}
 						c.PostUI(func() {
 							c.BackupModal.Busy = false
 							if iErr != nil {
@@ -1573,10 +1629,10 @@ func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
 								c.BackupModal.StatusMsg = iErr.Error()
 								return
 							}
-							c.ReloadAllFromDB(ctx)
+							c.applyWorkspaceCatalog(catalog)
 							c.BackupModal.Open = false
 							c.BackupModal.Passphrase = ""
-							c.PushToast(ToastSuccess, fmt.Sprintf("已恢复 %d 台主机、%d 把密钥", stats.Connections, stats.SSHKeys))
+							c.PushToast(ToastSuccess, fmt.Sprintf(trUI("已恢复 %d 台主机、%d 把密钥"), stats.Connections, stats.SSHKeys))
 						})
 					}()
 				}
@@ -1587,13 +1643,13 @@ func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
 
 func (c *Controller) renderSFTPPromptModal(u *ui.Context, p theme.Palette) {
 	st := c.SFTPPromptModal
-	heading, action := "新建文件夹", "创建"
+	heading, action := trUI("新建文件夹"), trUI("创建")
 	if st.Kind == "touch" {
-		heading = "新建文件"
+		heading = trUI("新建文件")
 	} else if st.Kind == "rename" {
-		heading, action = "重命名", "保存"
+		heading, action = trUI("重命名"), trUI("保存")
 	} else if st.Kind == "delete" {
-		heading, action = "删除远端项目", "删除"
+		heading, action = trUI("删除远端项目"), trUI("删除")
 	}
 	renderModalShell(u, p, &st.Open, 420, func() {
 		ui.Column(u).FillWidth().Children(func() {
@@ -1607,15 +1663,15 @@ func (c *Controller) renderSFTPPromptModal(u *ui.Context, p theme.Palette) {
 				}
 				ui.Icon(u, icon).Size(16, 16).FontSize(16).TextColor(p.Accent)
 				ui.Text(u, heading).FontSize(14).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-				if closeButton(u, p, "sftp-prompt-close", "关闭", 28).Clicked() {
+				if closeButton(u, p, "sftp-prompt-close", trUI("关闭"), 28).Clicked() {
 					st.Open = false
 				}
 			})
 			ui.Column(u).Padding(15, 18).Gap(8).FillWidth().Children(func() {
 				dir := vault.RedactDisplay(st.Dir, c.PrivacyMask)
-				scope := "本机"
+				scope := trUI("本机")
 				if st.IsRemote {
-					scope = "远端"
+					scope = trUI("远端")
 				}
 				ui.Row(u).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
 					ui.Text(u, scope).FontSize(11).FontWeight(600).TextColor(p.Accent)
@@ -1623,14 +1679,14 @@ func (c *Controller) renderSFTPPromptModal(u *ui.Context, p theme.Palette) {
 						Grow(1).MinWidth(0).SingleLine().TruncateMiddle().Tooltip(dir)
 				})
 				if st.Kind == "delete" {
-					ui.Text(u, "确认删除「"+vault.RedactDisplay(st.InputName, c.PrivacyMask)+"」？").FillWidth().
+					ui.Text(u, trUI("确认删除「")+vault.RedactDisplay(st.InputName, c.PrivacyMask)+"」？").FillWidth().
 						FontSize(12.5).FontWeight(500).TextColor(p.TextPrimary)
 					if st.Error != "" {
 						ui.Text(u, st.Error).FillWidth().FontSize(11.5).TextColor(p.Vermilion)
 					}
 					return
 				}
-				ui.Text(u, "名称").FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
+				ui.Text(u, trUI("名称")).FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary)
 				border := p.BorderStrong
 				if st.Error != "" {
 					border = p.Vermilion
@@ -1638,7 +1694,7 @@ func (c *Controller) renderSFTPPromptModal(u *ui.Context, p theme.Palette) {
 				ui.Row(u).Height(controlSize(u, 35)).Padding(0, 10).Radius(8).Background(p.SubSheet).
 					Border(1, border).AlignItems(ui.Center).Children(func() {
 					ui.TextInputBase(u.Key("sftp-pr-in"), &st.InputName).Font(theme.ContextMono(u)).FontSize(12).
-						Label("名称").Placeholder("输入名称").PlaceholderColor(p.TextMuted).AutoFocus().Grow(1).Disabled(st.Busy).
+						Label(trUI("名称")).Placeholder(trUI("输入名称")).PlaceholderColor(p.TextMuted).AutoFocus().Grow(1).Disabled(st.Busy).
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Key == ui.KeyEnter {
 								c.submitSFTPPrompt(st)
@@ -1658,7 +1714,7 @@ func (c *Controller) renderSFTPPromptModal(u *ui.Context, p theme.Palette) {
 				if cancel.Hovered() {
 					cancel.Background(p.Hover)
 				}
-				cancel.Children(func() { ui.Text(u, "取消").FontSize(12).TextColor(p.TextSecondary) })
+				cancel.Children(func() { ui.Text(u, trUI("取消")).FontSize(12).TextColor(p.TextSecondary) })
 				if cancel.Clicked() {
 					st.Open = false
 				}
@@ -1734,15 +1790,15 @@ func (c *Controller) renderChmodModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(46).Padding(0, 20).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
 				Children(func() {
-					ui.Text(u, "权限 · "+c.ChmodModal.Name).Font(theme.ContextMono(u)).FontSize(13.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
-					xBtn := closeButton(u, p, "ws-chm-x", "关闭文件权限设置", 28)
+					ui.Text(u, trUI("权限 · ")+c.ChmodModal.Name).Font(theme.ContextMono(u)).FontSize(13.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
+					xBtn := closeButton(u, p, "ws-chm-x", trUI("关闭文件权限设置"), 28)
 					if xBtn.Clicked() {
 						c.ChmodModal.Open = false
 					}
 				})
 
 			ui.Column(u).Padding(14, 20).Gap(9).FillWidth().Children(func() {
-				roles := []string{"所有者", "所属组", "其他"}
+				roles := []string{trUI("所有者"), trUI("所属组"), trUI("其他")}
 				perms := []string{"r", "w", "x"}
 				for rIdx, role := range roles {
 					r := rIdx
@@ -1765,7 +1821,7 @@ func (c *Controller) renderChmodModal(u *ui.Context, p theme.Palette) {
 				}
 
 				ui.Row(u).Height(36).Padding(0, 12).Radius(8).Background(p.SubSheet).AlignItems(ui.Center).Children(func() {
-					ui.Text(u, "预览").FontSize(11.5).TextColor(p.TextMuted).Grow(1)
+					ui.Text(u, trUI("预览")).FontSize(11.5).TextColor(p.TextMuted).Grow(1)
 					ui.Text(u, fmt.Sprintf("%04o · %s", oct, sym)).Font(theme.ContextMono(u)).FontSize(12.5).FontWeight(600).TextColor(p.Live)
 				})
 			})
@@ -1774,7 +1830,7 @@ func (c *Controller) renderChmodModal(u *ui.Context, p theme.Palette) {
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
 					okBtn := applyPressMicro(ui.ButtonBase(u.Key("ws-chm-apply")).Height(31).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
-					okBtn.Children(func() { ui.Text(u, "应用").FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
+					okBtn.Children(func() { ui.Text(u, trUI("应用")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 					if okBtn.Clicked() {
 						tab := c.ChmodModal.Tab
 						remotePath := c.ChmodModal.Path
@@ -1782,15 +1838,15 @@ func (c *Controller) renderChmodModal(u *ui.Context, p theme.Palette) {
 						c.ChmodModal.Open = false
 						if tab != nil && tab.SFTPSvc != nil {
 							svc := tab.SFTPSvc
-							tid := c.PushToast(ToastLoading, "正在更新权限…")
+							tid := c.PushToast(ToastLoading, trUI("正在更新权限…"))
 							go func() {
 								err := svc.ChmodRemote(remotePath, mode)
 								c.PostTabUI(tab, func() {
 									if err != nil {
-										c.FinishToast(tid, ToastError, "权限更新失败："+vault.RedactDisplay(err.Error(), c.PrivacyMask))
+										c.FinishToast(tid, ToastError, trUI("权限更新失败：")+vault.RedactDisplay(err.Error(), c.PrivacyMask))
 										return
 									}
-									c.FinishToast(tid, ToastSuccess, fmt.Sprintf("权限已更新为 %04o", oct))
+									c.FinishToast(tid, ToastSuccess, fmt.Sprintf(trUI("权限已更新为 %04o"), oct))
 									if tab.RemoteCWD == path.Dir(remotePath) && !tab.remoteFilePane.loading {
 										c.readSFTPDirectory(tab, tab.RemoteCWD, true, false)
 									}

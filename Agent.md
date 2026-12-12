@@ -9,7 +9,7 @@ This guide defines the architecture, invariants, build/test commands, and UI rul
 - **Application**: **MewoSSH** — a native desktop SSH + SFTP remote workbench with zero WebView/Electron overhead.
 - **Framework**: [`github.com/egoist/mygo`](https://github.com/egoist/mygo) (`v0.11.1`), pure Go (`CGO_ENABLED=0`), GPU-accelerated rendering (Direct3D 11 on Windows, Metal on macOS).
 - **Terminal & Editor**: `mygo/plugins/terminal` (`libghostty-vt`), `mygo/ui/editor` (code editor & diff view).
-- **Persistence & Security**: `mygo/plugins/sqlite` (SQLite schema v4), `internal/vault` (Envelope encryption: AES-256-GCM DEK + Windows DPAPI / Argon2id master password KEK), `internal/backup` (`.mwb` encrypted asset bundles).
+- **Persistence & Security**: `mygo/plugins/sqlite` (SQLite schema v5), `internal/vault` (Envelope encryption: AES-256-GCM DEK + Windows DPAPI / Argon2id master password KEK), `internal/backup` (`.mwb` encrypted asset bundles).
 - **Protocols & Telemetry**: `golang.org/x/crypto/ssh` (multi-hop ProxyJump, SOCKS5/HTTP proxy, OpenSSH Named Pipe / Unix Agent, PuTTY `.ppk` v2/v3, TOTP, TOFU/MITM verification), `github.com/pkg/sftp` (recursive directory transfer with `.mewopart` resume & conflict resolution), `internal/tunnel` (`-L`/`-R`/`-D`), `internal/monitor` (agentless POSIX SSH probe + pure-Go Win32/POSIX local telemetry).
 
 ---
@@ -25,13 +25,14 @@ This guide defines the architecture, invariants, build/test commands, and UI rul
 | `internal/vault/` | `EnvelopeVault` (DEK/KEK wrapping, idle auto-lock, exponential backoff), Windows DPAPI KEK, display redaction & log sanitization. |
 | `internal/storage/` | SQLite store, automatic pre-migration backup (`.bak.vN`), CRUD repositories, key groups and reference guards, workspace snapshots and sync tracking. |
 | `internal/backup/` | `.mwb` Argon2id + AES-256-GCM encrypted backup export and cross-vault re-encryption restore. |
-| `internal/sync/` | End-to-end encrypted delta sync, conflict resolution and snapshots over MewoCloud, S3 and WebDAV. The desktop workflow starts in Settings → 云端同步. |
+| `internal/sync/` | End-to-end encrypted delta sync, conflict resolution and snapshots over MewoCloud, S3 and WebDAV. The desktop workflow starts in Settings → 数据与同步 → 云端同步. |
 | `internal/ssh/` | Multi-hop dialer (`DialChain`), proxy dialer, host key TOFU/MITM verifier, PTY stream wrapper, keygen & `.ppk` parser, TOTP with `< 2s` window rollover guard, Windows Named Pipe / Unix SSH Agent. |
-| `internal/sftp/` | SFTP service, recursive directory tree transfer (32-depth + symlink-loop guard), pause/resume/cancel, conflict actions, POSIX quoting. |
+| `internal/sftp/` | SFTP browser, dedicated interruptible transfer channels (`channel.go`), prefix-verified resume (`transfer.go`), bounded UTF-8 log following (`tail.go`), streaming directory tree transfer (32-depth + symlink-loop guard), pause/resume/cancel, conflict actions, POSIX quoting. |
+| `internal/filesearch/` | Bounded SFTP traversal shared by desktop and CLI/MCP. Keep CLI secret filtering before matching and its first-hit-per-file JSON contract. Desktop shows each matching line. |
 | `internal/tunnel/` | Port forwarding lifecycle (`-L`, `-R`, `-D` SOCKS5) with active connection & throughput counters. |
 | `internal/monitor/` | Remote SSH POSIX telemetry poller (`poller.go`) and zero-CGO local host telemetry (`local_windows.go`, `local_other.go`). |
 | `internal/ui/theme/` | Visual tokens (`tokens.go`: 「曜石与原铝悬浮画板台」 Dark/Light palettes, SVG icons, font stacks) and unified motion presets (`motion.go`). |
-| `internal/ui/workspace/` | Main desktop workbench: controller, host workflows and dialogs, `responsive.go` (compact workbench), `settings.go`, `telemetry_views.go`, SFTP actions and toolbar, split panes, terminal hooks, tray and detached windows. |
+| `internal/ui/workspace/` | Main desktop workbench: controller, host workflows and dialogs, `responsive.go` (compact workbench), `settings.go` (six pages, search and acknowledged saves), `telemetry_views.go` and `history_charts.go`, `session_recovery.go` (SSH reconnect / pane geometry), `library.go` (named layouts and saved paths), `shortcuts.go`, `locale.go` / `locale_en.go`, SFTP actions and `remote_search.go`, transfer queue (`transfer_actions.go`) and toolbar, split panes, terminal hooks, tray and detached windows. |
 | `docs/PRODUCT_AND_UI_PLAN.md` | Full product planning, feature catalog, UI specification, and engineering blueprint. |
 
 ---
@@ -59,6 +60,8 @@ go build -tags=mygo_nowebview -ldflags="-s -w -H=windowsgui" -o "bin\mewossh.exe
 $env:CGO_ENABLED="0"
 go build -ldflags="-H=windowsgui" -o "bin\mewossh-gallery.exe" ./cmd/ui-gallery
 
+# Keep temporary -overlay Go sources outside the module or use a .txt suffix: go test ./... includes bin/.
+# Use --smoke-language en for English and --smoke-scene settings-general for language and reconnect controls.
 # Capture native desktop and compact layouts. Without --data-dir, smoke runs use disposable profiles.
 .\scripts\start.ps1 --local-shell --smoke-scene terminal --smoke-shot "$env:TEMP\mewossh-terminal.png"
 .\scripts\start.ps1 --local-shell --smoke-size 420x760 --smoke-scene settings --smoke-shot "$env:TEMP\mewossh-settings-compact.png"
@@ -86,6 +89,8 @@ go build -ldflags="-H=windowsgui" -o "bin\mewossh-gallery.exe" ./cmd/ui-gallery
 - Keep each session's telemetry sampling state in its monitor worker. Protect shared transfer and connection state with `Controller.TransfersMu` and `Controller.standaloneMu`.
 
 ### Layout, Copy & Sidebar Contract
+- Use `trUI` on desktop-owned copy and keep `locale_en.go` in sync. Compare raw protocol values, apply privacy masking, then localize for display. Keep user-entered values and command output intact.
+- Bind desktop actions via `c.bind` and derive hints with `c.shortcut`; the default chord is the stable action identifier.
 - Keep main views concise; move secondary help explanations into `?` popovers (`renderHelpPopoverBtn`).
 - Do **not** add placeholder or dead navigation entries to the sidebar.
 - **Hub sidebar**: Pin the `状态` card (`保险箱` / `密钥` / `活跃隧道`) at the bottom-left (`hub-bottom-status`).

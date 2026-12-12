@@ -47,7 +47,7 @@ func newTunnelDraft(rule core.PortForwardRule) TunnelDraft {
 		BindAddr: rule.BindAddr, BindPort: strconv.Itoa(rule.BindPort), TargetHost: rule.TargetHost,
 		TargetPort: strconv.Itoa(rule.TargetPort), AutoStart: rule.AutoStart, Standalone: rule.Standalone}
 	if rule.ID == "" {
-		d.Name, d.BindAddr, d.BindPort, d.TargetHost, d.TargetPort = "本地转发", "127.0.0.1", "15432", "127.0.0.1", "5432"
+		d.Name, d.BindAddr, d.BindPort, d.TargetHost, d.TargetPort = trUI("本地转发"), "127.0.0.1", "15432", "127.0.0.1", "5432"
 	}
 	if d.BindAddr == "" {
 		d.BindAddr = "127.0.0.1"
@@ -87,31 +87,31 @@ func (d TunnelDraft) rule() (core.PortForwardRule, error) {
 	r := core.PortForwardRule{ID: d.EditingID, ConnectionID: d.ConnectionID, Name: strings.TrimSpace(d.Name),
 		AutoStart: d.AutoStart, Standalone: d.Standalone}
 	if r.Name == "" {
-		return r, errors.New("请输入规则名称")
+		return r, errors.New(trUI("请输入规则名称"))
 	}
 	if d.KindIdx < 0 || d.KindIdx >= len(forwardKinds) {
-		return r, errors.New("请选择转发类型")
+		return r, errors.New(trUI("请选择转发类型"))
 	}
 	r.Kind = forwardKinds[d.KindIdx]
 	if r.ConnectionID == "" {
-		return r, errors.New("请选择 SSH 主机")
+		return r, errors.New(trUI("请选择 SSH 主机"))
 	}
 	var ok bool
 	if r.BindAddr, ok = forwardHost(d.BindAddr); !ok {
-		return r, errors.New("请输入有效的监听地址")
+		return r, errors.New(trUI("请输入有效的监听地址"))
 	}
 	port, err := strconv.Atoi(strings.TrimSpace(d.BindPort))
 	if err != nil || port < 0 || port > 65535 {
-		return r, errors.New("监听端口应为 0–65535")
+		return r, errors.New(trUI("监听端口应为 0–65535"))
 	}
 	r.BindPort = port
 	if r.Kind != "D" {
 		if r.TargetHost, ok = forwardHost(d.TargetHost); !ok {
-			return r, errors.New("请输入有效的目标地址")
+			return r, errors.New(trUI("请输入有效的目标地址"))
 		}
 		port, err = strconv.Atoi(strings.TrimSpace(d.TargetPort))
 		if err != nil || port < 1 || port > 65535 {
-			return r, errors.New("目标端口应为 1–65535")
+			return r, errors.New(trUI("目标端口应为 1–65535"))
 		}
 		r.TargetPort = port
 	}
@@ -147,17 +147,17 @@ func (c *Controller) renderNewTunnelModal(u *ui.Context, p theme.Palette) {
 		busyOpen := true
 		open = &busyOpen
 	}
-	label := "新建转发规则"
+	label := trUI("新建转发规则")
 	if d.Removing {
-		label = "删除转发规则"
+		label = trUI("删除转发规则")
 	} else if d.EditingID != "" {
-		label = "编辑转发规则"
+		label = trUI("编辑转发规则")
 	}
 	renderModalShell(u.Key("tunnel-dialog"), p, open, 476, func() {
 		ui.Column(u).FillWidth().Children(func() {
-			action := "保存"
+			action := trUI("保存")
 			if d.Removing {
-				action = "删除规则"
+				action = trUI("删除规则")
 			}
 			close := func() { d.Open = false }
 			renderAssetDialogHeader(u, p, "tun-x", label, d.Busy, close)
@@ -168,13 +168,13 @@ func (c *Controller) renderNewTunnelModal(u *ui.Context, p theme.Palette) {
 			renderDialogBody(u, "tunnel-form-body", reserved, func() {
 				ui.Column(u).Padding(14, 16).Gap(10).FillWidth().Disabled(d.Busy).Children(func() {
 					if d.Removing {
-						ui.Text(u, "删除「"+vault.RedactDisplay(d.Name, c.PrivacyMask)+"」？").FontSize(12.5).TextColor(p.TextPrimary)
+						ui.Text(u, trUI("删除「")+vault.RedactDisplay(d.Name, c.PrivacyMask)+"」？").FontSize(12.5).TextColor(p.TextPrimary)
 					} else {
 						if d.EditingID == "" {
 							renderTunnelPresets(u, p, d)
 						}
-						renderFormInputRow(u, p, "tun-name", "名称", "例如：数据库转发", &d.Name, false)
-						renderSegmentedPills(u, p, "tun-kind", []string{"-L 本地", "-D SOCKS5", "-R 远端"}, d.KindIdx, func(idx int) {
+						renderFormInputRow(u, p, "tun-name", trUI("名称"), trUI("例如：数据库转发"), &d.Name, false)
+						renderSegmentedPills(u, p, "tun-kind", []string{trUI("-L 本地"), "-D SOCKS5", trUI("-R 远端")}, d.KindIdx, func(idx int) {
 							if !d.Busy {
 								d.KindIdx, d.ErrorMsg = idx, ""
 							}
@@ -183,34 +183,34 @@ func (c *Controller) renderNewTunnelModal(u *ui.Context, p theme.Palette) {
 						for _, conn := range c.Connections {
 							choices = append(choices, assetChoice{conn.ID, c.displayConnectionName(conn) + " · " + c.maskEndpoint(conn.Username, conn.Host, conn.Port)})
 						}
-						fallback := "选择 SSH 主机"
+						fallback := trUI("选择 SSH 主机")
 						if len(choices) == 0 {
-							fallback = "暂无已保存主机"
+							fallback = trUI("暂无已保存主机")
 						} else if d.ConnectionID != "" {
-							fallback = "原主机已移除"
+							fallback = trUI("原主机已移除")
 						}
-						renderAssetSelect(u, p, "tun-conn-pick", "SSH 主机", fallback, &d.ConnectionID, choices, d.Busy)
+						renderAssetSelect(u, p, "tun-conn-pick", trUI("SSH 主机"), fallback, &d.ConnectionID, choices, d.Busy)
 						if c.PrivacyMask {
 							ui.Row(u).Justify(ui.End).FillWidth().Children(func() {
-								label := "显示配置地址"
+								label := trUI("显示配置地址")
 								if d.RevealAddresses {
-									label = "隐藏配置地址"
+									label = trUI("隐藏配置地址")
 								}
 								if assetAction(u, p, "tun-reveal-addresses", label, false, false, d.Busy).Clicked() {
 									d.RevealAddresses = !d.RevealAddresses
 								}
 							})
 						}
-						bind, dest := "本机监听地址", "远端目标地址"
+						bind, dest := trUI("本机监听地址"), trUI("远端目标地址")
 						if d.KindIdx == 2 {
-							bind, dest = "SSH 服务端监听地址", "本机目标地址"
+							bind, dest = trUI("SSH 服务端监听地址"), trUI("本机目标地址")
 						}
 						ui.Row(u).Gap(10).FillWidth().Children(func() {
 							ui.Column(u).Grow(1).Children(func() {
 								renderForwardHostInput(u, p, "tun-baddr", bind, &d.BindAddr, c.PrivacyMask && !d.RevealAddresses)
 							})
 							ui.Column(u).Width(116).Children(func() {
-								renderFormInputRow(u, p, "tun-bport", "监听端口", "0 为自动分配", &d.BindPort, true)
+								renderFormInputRow(u, p, "tun-bport", trUI("监听端口"), trUI("0 为自动分配"), &d.BindPort, true)
 							})
 						})
 						if d.KindIdx != 1 {
@@ -219,16 +219,16 @@ func (c *Controller) renderNewTunnelModal(u *ui.Context, p theme.Palette) {
 									renderForwardHostInput(u, p, "tun-thost", dest, &d.TargetHost, c.PrivacyMask && !d.RevealAddresses)
 								})
 								ui.Column(u).Width(116).Children(func() {
-									renderFormInputRow(u, p, "tun-tport", "目标端口", "5432", &d.TargetPort, true)
+									renderFormInputRow(u, p, "tun-tport", trUI("目标端口"), "5432", &d.TargetPort, true)
 								})
 							})
 						}
-						renderPrefSwitchCompact(u, p, "tun-auto", "随主机连接自动开启", d.AutoStart, func() {
+						renderPrefSwitchCompact(u, p, "tun-auto", trUI("随主机连接自动开启"), d.AutoStart, func() {
 							if !d.Busy {
 								d.AutoStart = !d.AutoStart
 							}
 						})
-						renderPrefSwitchCompact(u, p, "tun-independent", "使用独立 SSH 连接", d.Standalone, func() {
+						renderPrefSwitchCompact(u, p, "tun-independent", trUI("使用独立 SSH 连接"), d.Standalone, func() {
 							if !d.Busy {
 								d.Standalone = !d.Standalone
 							}
@@ -242,7 +242,7 @@ func (c *Controller) renderNewTunnelModal(u *ui.Context, p theme.Palette) {
 			}
 			renderTaskFooter(u, p, func() {
 				ui.Box(u).Grow(1)
-				if assetAction(u, p, "tun-cancel", "取消", false, false, d.Busy).Clicked() {
+				if assetAction(u, p, "tun-cancel", trUI("取消"), false, false, d.Busy).Clicked() {
 					close()
 				}
 				if assetAction(u, p, "tun-save", action, !d.Removing, d.Removing, d.Busy).Clicked() {
@@ -272,11 +272,11 @@ func (c *Controller) saveTunnelDraft() {
 		return
 	}
 	if draft.Removing && draft.EditingID == "" {
-		c.TunnelModal.ErrorMsg = "请选择要删除的规则"
+		c.TunnelModal.ErrorMsg = trUI("请选择要删除的规则")
 		return
 	}
 	if draft.EditingID != "" && (c.ConnectingTunnels[draft.EditingID] || (!draft.Removing && c.Tunnels.Stats(draft.EditingID).Active)) {
-		c.TunnelModal.ErrorMsg = "请先停止转发"
+		c.TunnelModal.ErrorMsg = trUI("请先停止转发")
 		return
 	}
 	var rule core.PortForwardRule
@@ -287,7 +287,7 @@ func (c *Controller) saveTunnelDraft() {
 			return
 		}
 		if _, ok := c.forwardingHost(rule.ConnectionID); !ok {
-			c.TunnelModal.ErrorMsg = "请选择有效的 SSH 主机"
+			c.TunnelModal.ErrorMsg = trUI("请选择有效的 SSH 主机")
 			return
 		}
 	}
@@ -295,13 +295,13 @@ func (c *Controller) saveTunnelDraft() {
 	go func() {
 		ctx := context.Background()
 		var err error
-		message, failure := "已保存转发规则", "保存转发规则失败"
+		message, failure := trUI("已保存转发规则"), trUI("保存转发规则失败")
 		if draft.Removing {
 			err = c.Store.DeletePortForward(ctx, draft.EditingID)
 			if err == nil {
 				c.stopTunnel(draft.EditingID)
 			}
-			message, failure = "已删除转发规则", "删除转发规则失败"
+			message, failure = trUI("已删除转发规则"), trUI("删除转发规则失败")
 		} else {
 			_, err = c.Store.SavePortForward(ctx, rule)
 		}
@@ -321,7 +321,7 @@ func (c *Controller) saveTunnelDraft() {
 			}
 			c.TunnelModal.Open = false
 			if reloadErr != nil {
-				c.PushToast(ToastError, message+"，列表刷新失败")
+				c.PushToast(ToastError, message+trUI("，列表刷新失败"))
 				return
 			}
 			c.ForwardRules = rules
@@ -345,7 +345,7 @@ func (c *Controller) ToggleTunnelRule(rule core.PortForwardRule) {
 		c.stopTunnel(rule.ID)
 		c.PostUI(func() {
 			delete(c.ConnectingTunnels, rule.ID)
-			c.PushToast(ToastInfo, "已停止转发："+rule.Name)
+			c.PushToast(ToastInfo, trUI("已停止转发：")+rule.Name)
 			c.RefreshTrayMenu()
 		})
 	}()
@@ -368,7 +368,7 @@ func (c *Controller) startTunnelRule(rule core.PortForwardRule) {
 	}
 	target, ok := c.forwardingHost(rule.ConnectionID)
 	if !ok {
-		c.PushToast(ToastError, "请选择有效的 SSH 主机")
+		c.PushToast(ToastError, trUI("请选择有效的 SSH 主机"))
 		return
 	}
 	var client *gossh.Client
@@ -383,7 +383,7 @@ func (c *Controller) startTunnelRule(rule core.PortForwardRule) {
 	// The snapshots keep an in-flight connection independent of edits to saved assets.
 	conns, keys, proxies := c.Connections, c.SSHKeys, c.Proxies
 	c.ConnectingTunnels[rule.ID] = true
-	toastID := c.PushToast(ToastLoading, "正在开启转发："+rule.Name)
+	toastID := c.PushToast(ToastLoading, trUI("正在开启转发：")+rule.Name)
 	go func() {
 		var standalone *mewossh.DialResult
 		var err error
@@ -421,13 +421,13 @@ func (c *Controller) startTunnelRule(rule core.PortForwardRule) {
 		c.PostUI(func() {
 			delete(c.ConnectingTunnels, rule.ID)
 			if err != nil {
-				message := "启动转发失败：" + vault.SanitizeLogText(err.Error())
+				message := trUI("启动转发失败：") + vault.SanitizeLogText(err.Error())
 				if c.PrivacyMask {
-					message = fmt.Sprintf("启动转发失败 · 监听端口 %d", rule.BindPort)
+					message = fmt.Sprintf(trUI("启动转发失败 · 监听端口 %d"), rule.BindPort)
 				}
 				c.FinishToast(toastID, ToastError, message)
 			} else {
-				c.FinishToast(toastID, ToastSuccess, "已开启转发："+rule.Name)
+				c.FinishToast(toastID, ToastSuccess, trUI("已开启转发：")+rule.Name)
 			}
 			c.RefreshTrayMenu()
 		})
@@ -473,16 +473,16 @@ func (c *Controller) renderForwardRow(u *ui.Context, p theme.Palette, pf core.Po
 	st := c.Tunnels.Stats(pf.ID)
 	busy := c.ConnectingTunnels[pf.ID]
 	route := c.forwardRoute(pf, st.BoundAddr)
-	status, statusInk := "已停止", p.TextMuted
+	status, statusInk := trUI("已停止"), p.TextMuted
 	if busy {
-		status, statusInk = "处理中…", p.Live
+		status, statusInk = trUI("处理中…"), p.Live
 	} else if st.LastError != "" {
 		status, statusInk = st.LastError, p.Vermilion
 		if c.PrivacyMask {
-			status = fmt.Sprintf("转发异常 · :%d", pf.BindPort)
+			status = fmt.Sprintf(trUI("转发异常 · :%d"), pf.BindPort)
 		}
 	} else if st.Active {
-		status = fmt.Sprintf("%d 连接 · %s/s · 累计 %s", st.ActiveConns, mewosftp.FormatIECBytes(st.BytesPerSec), mewosftp.FormatIECBytes(st.TotalBytes))
+		status = fmt.Sprintf(trUI("%d 连接 · %s/s · 累计 %s"), st.ActiveConns, mewosftp.FormatIECBytes(st.BytesPerSec), mewosftp.FormatIECBytes(st.TotalBytes))
 		statusInk = p.Live
 	}
 	ui.Row(u.Key("pf-row-"+pf.ID)).Padding(9, 12).Gap(8).Radius(9).FillWidth().AlignItems(ui.Center).
@@ -492,39 +492,39 @@ func (c *Controller) renderForwardRow(u *ui.Context, p theme.Palette, pf core.Po
 				ui.Text(u, "-"+pf.Kind).Font(theme.ContextMono(u)).FontSize(11).FontWeight(600).TextColor(p.Live)
 				ui.Text(u, vault.RedactDisplay(pf.Name, c.PrivacyMask)).Grow(1).MinWidth(0).FontSize(13).FontWeight(600).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
 				if pf.AutoStart {
-					ui.Text(u, "自动").FontSize(10.5).TextColor(p.TextSecondary)
+					ui.Text(u, trUI("自动")).FontSize(10.5).TextColor(p.TextSecondary)
 				}
 				if pf.Standalone {
-					ui.Text(u, "独立").FontSize(10.5).TextColor(p.TextSecondary)
+					ui.Text(u, trUI("独立")).FontSize(10.5).TextColor(p.TextSecondary)
 				}
 			})
 			host, ok := c.forwardingHost(pf.ConnectionID)
 			if ok {
 				route = c.displayConnectionName(host) + " · " + route
 			} else {
-				route = "未绑定主机 · " + route
+				route = trUI("未绑定主机 · ") + route
 			}
 			ui.Text(u, route).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.TextSecondary).
 				FillWidth().MinWidth(0).SingleLine().Ellipsis("…").Tooltip(route)
 		})
 		ui.Text(u, status).Width(160).MinWidth(0).FontSize(11).TextColor(statusInk).SingleLine().Ellipsis("…").Tooltip(status)
 		if st.BoundAddr != "" {
-			if assetAction(u, p, "pf-copy-"+pf.ID, "复制监听地址", false, false, false).Clicked() {
+			if assetAction(u, p, "pf-copy-"+pf.ID, trUI("复制监听地址"), false, false, false).Clicked() {
 				u.Services().WriteClipboard(st.BoundAddr)
-				c.PushToast(ToastSuccess, "已复制监听地址")
+				c.PushToast(ToastSuccess, trUI("已复制监听地址"))
 			}
 		}
 		if !st.Active && !busy {
-			if assetAction(u, p, "pf-edit-"+pf.ID, "编辑", false, false, false).Clicked() {
+			if assetAction(u, p, "pf-edit-"+pf.ID, trUI("编辑"), false, false, false).Clicked() {
 				c.TunnelModal = newTunnelDraft(pf)
 			}
-			if assetAction(u, p, "pf-rm-"+pf.ID, "删除", false, true, false).Clicked() {
+			if assetAction(u, p, "pf-rm-"+pf.ID, trUI("删除"), false, true, false).Clicked() {
 				c.TunnelModal = TunnelDraft{Open: true, Removing: true, EditingID: pf.ID, Name: pf.Name}
 			}
 		}
-		label := "启动 " + pf.Name
+		label := trUI("启动 ") + pf.Name
 		if st.Active {
-			label = "停止 " + pf.Name
+			label = trUI("停止 ") + pf.Name
 		}
 		sw := ui.ButtonBase(u.Key("pf-sw-" + pf.ID)).Label(label).Tooltip(label).Padding(3).Radius(12).Disabled(busy)
 		hovered, pressed := sw.Hovered(), sw.Pressed()
@@ -549,14 +549,14 @@ func (c *Controller) forwardRoute(rule core.PortForwardRule, bound string) strin
 		p, _ := strconv.Atoi(port)
 		listener = displayNetworkEndpoint(host, p, c.PrivacyMask)
 	} else if rule.BindPort == 0 {
-		listener += ":自动端口"
+		listener += trUI(":自动端口")
 	}
 	if rule.Kind == "D" {
 		return listener + " → SOCKS5"
 	}
 	target := displayNetworkEndpoint(rule.TargetHost, rule.TargetPort, c.PrivacyMask)
 	if rule.Kind == "R" {
-		return "远端 " + listener + " → 本机 " + target
+		return trUI("远端 ") + listener + trUI(" → 本机 ") + target
 	}
-	return "本机 " + listener + " → 远端 " + target
+	return trUI("本机 ") + listener + trUI(" → 远端 ") + target
 }

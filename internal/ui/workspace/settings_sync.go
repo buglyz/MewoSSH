@@ -167,27 +167,27 @@ func renderSyncSettingsSections(u *ui.Context, sp settingsPalette, st *SyncSetti
 		backend == SyncBackendS3 && st.S3HasSecret ||
 		backend == SyncBackendWebDAV && st.WebDAVConfigured
 	if sections.has(1) {
-		renderSettingsSection(u, sp, "02", "云端同步", func() {
-			label, ink := "未连接", sp.TextMuted
+		renderSettingsSection(u, sp, theme.IconRefresh, trUI("云端同步"), func() {
+			label, ink := trUI("未连接"), sp.TextMuted
 			switch {
 			case st.Syncing:
-				label, ink = "正在同步…", sp.Accent
+				label, ink = trUI("正在同步…"), sp.Accent
 			case st.ConflictCount > 0:
-				label, ink = fmt.Sprintf("待合并 %d 项差异", st.ConflictCount), sp.Warning
+				label, ink = fmt.Sprintf(trUI("待合并 %d 项差异"), st.ConflictCount), sp.Warning
 			case st.HasRemoteUpdate:
-				label, ink = fmt.Sprintf("云端新版本 #%d", st.RemoteServerRev), sp.Warning
+				label, ink = fmt.Sprintf(trUI("云端新版本 #%d"), st.RemoteServerRev), sp.Warning
 			case st.PendingChanges > 0 && configured:
-				label, ink = fmt.Sprintf("本地有 %d 项变更", st.PendingChanges), sp.Accent
+				label, ink = fmt.Sprintf(trUI("本地有 %d 项变更"), st.PendingChanges), sp.Accent
 			case configured && st.RemoteStatusKnown && st.RemoteServerRev == st.ServerRev:
-				label, ink = fmt.Sprintf("版本 #%d · 已是最新", st.ServerRev), sp.Success
+				label, ink = fmt.Sprintf(trUI("版本 #%d · 已是最新"), st.ServerRev), sp.Success
 			case st.CheckingStatus:
-				label, ink = "正在核对版本…", sp.Accent
+				label, ink = trUI("正在核对版本…"), sp.Accent
 			case configured:
-				label = "待核对版本"
+				label = trUI("待核对版本")
 			}
 			renderSettingsPill(u, sp, label, ink)
 		}, func() {
-			renderSettingsRow(u, sp, "同步引擎", "", nil, true, func() {
+			renderSettingsRow(u, sp, trUI("同步引擎"), "", nil, true, func() {
 				var selectBackend func(int)
 				if !busy && cb.OnChangeBackend != nil {
 					selectBackend = func(i int) {
@@ -196,8 +196,8 @@ func renderSyncSettingsSections(u *ui.Context, sp settingsPalette, st *SyncSetti
 						}
 					}
 				}
-				renderSettingsFlatSegmented(u, sp, "sync-backend", []string{"关闭", "MewoCloud", "S3 / R2 / OSS", "WebDAV"},
-					active, false, selectBackend)
+				renderSettingsFlatSegmented(u, sp, "sync-backend", []string{offLabel(), "MewoCloud", "S3 / R2 / OSS", "WebDAV"},
+					active, compactWorkspace(u), selectBackend)
 			})
 			switch backend {
 			case SyncBackendOff, SyncBackendMewoCloud:
@@ -211,8 +211,8 @@ func renderSyncSettingsSections(u *ui.Context, sp settingsPalette, st *SyncSetti
 			}
 			renderSyncFeedback(u, sp, st, cb.PrivacyMask)
 			if st.Associated && cb.OnDetach != nil && (st.needsDetach || backend == SyncBackendOff) {
-				renderSettingsRow(u, sp, "同步关联", "", nil, false, func() {
-					if settingsButton(u, sp, "sync-detach", "解除同步关联…", settingsDanger, nil, false, busy).Clicked() {
+				renderSettingsRow(u, sp, trUI("同步关联"), "", nil, false, func() {
+					if settingsButton(u, sp, "sync-detach", trUI("解除同步关联…"), settingsDanger, nil, false, busy).Clicked() {
 						cb.OnDetach()
 					}
 				})
@@ -233,7 +233,7 @@ func renderSyncSettingsSections(u *ui.Context, sp settingsPalette, st *SyncSetti
 func renderSyncCloudAccount(u *ui.Context, sp settingsPalette, st *SyncSettingsState, cb SyncSettingsCallbacks, busy bool) {
 	var badge func()
 	if st.SignedIn {
-		account := "已登录"
+		account := trUI("已登录")
 		if st.UserEmail != "" {
 			account = syncDisplayText(st.UserEmail, false)
 			if cb.PrivacyMask {
@@ -242,23 +242,23 @@ func renderSyncCloudAccount(u *ui.Context, sp settingsPalette, st *SyncSettingsS
 		}
 		badge = func() { renderSettingsPill(u, sp, account, sp.Accent).Tooltip(account) }
 	}
-	renderSettingsRow(u, sp, "MewoCloud 账号", "", badge, false, func() {
+	renderSettingsRow(u, sp, trUI("MewoCloud 账号"), "", badge, false, func() {
 		ui.Row(u).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 			if !st.SignedIn {
 				disabled := busy || cb.OnOpenAuth == nil
-				if settingsButton(u, sp, "sync-login", "登录账号", settingsPrimary, nil, false, disabled).Clicked() {
+				if settingsButton(u, sp, "sync-login", trUI("登录账号"), settingsPrimary, nil, false, disabled).Clicked() {
 					cb.OnOpenAuth(false)
 				}
-				if settingsButton(u, sp, "sync-register", "注册账号", settingsGhost, nil, false, disabled).Clicked() {
+				if settingsButton(u, sp, "sync-register", trUI("注册账号"), settingsGhost, nil, false, disabled).Clicked() {
 					cb.OnOpenAuth(true)
 				}
 				return
 			}
-			if settingsButton(u, sp, "sync-console", "打开网页控制台", settingsGhost, nil, false,
+			if settingsButton(u, sp, "sync-console", trUI("打开网页控制台"), settingsGhost, nil, false,
 				busy || cb.OnOpenWebConsole == nil).Clicked() {
 				cb.OnOpenWebConsole()
 			}
-			if settingsButton(u, sp, "sync-logout", "退出登录", settingsDanger, nil, st.BusyAuth,
+			if settingsButton(u, sp, "sync-logout", trUI("退出登录"), settingsDanger, nil, st.BusyAuth,
 				busy || cb.OnLogout == nil).Clicked() {
 				cb.OnLogout()
 			}
@@ -267,24 +267,24 @@ func renderSyncCloudAccount(u *ui.Context, sp settingsPalette, st *SyncSettingsS
 }
 
 func renderSyncS3(u *ui.Context, sp settingsPalette, st *SyncSettingsState, cb SyncSettingsCallbacks, busy bool) {
-	key, title := "sync-s3-path-style", "路径式寻址"
-	renderSettingsStackedRow(u, sp, "S3 兼容存储", "", false, func() {
+	key, title := "sync-s3-path-style", trUI("路径式寻址")
+	renderSettingsStackedRow(u, sp, trUI("S3 兼容存储"), "", false, func() {
 		ui.Column(u.Key("sync-s3")).FillWidth().Gap(12).Disabled(busy).DimDisabled(false).Children(func() {
 			endpoint, bucket := strings.TrimSpace(st.S3Endpoint), strings.TrimSpace(st.S3Bucket)
 			validEndpoint := endpoint == "" || validAIBaseURL(endpoint)
 			renderSyncPair(u, func() {
-				input := renderFlatSyncField(u, sp, "sync-s3-endpoint", "S3 端点", "", &st.S3Endpoint, true, cb.PrivacyMask, false)
+				input := renderFlatSyncField(u, sp, "sync-s3-endpoint", trUI("S3 端点"), "", &st.S3Endpoint, true, cb.PrivacyMask, false)
 				if !validEndpoint {
 					renderSyncURLError(u, sp, input)
 				}
 			}, func() {
-				renderFlatSyncField(u, sp, "sync-s3-bucket", "存储桶", "", &st.S3Bucket, true, cb.PrivacyMask, false)
+				renderFlatSyncField(u, sp, "sync-s3-bucket", trUI("存储桶"), "", &st.S3Bucket, true, cb.PrivacyMask, false)
 			})
 			renderSyncPair(u, func() {
-				renderFlatSyncField(u, sp, "sync-s3-region", "区域", "", &st.S3Region, true,
+				renderFlatSyncField(u, sp, "sync-s3-region", trUI("区域"), "", &st.S3Region, true,
 					syncDisplayText(st.S3Region, cb.PrivacyMask) != st.S3Region, false)
 			}, func() {
-				renderFlatSyncField(u, sp, "sync-s3-prefix", "对象前缀（可选）", "", &st.S3Prefix, true, cb.PrivacyMask, false)
+				renderFlatSyncField(u, sp, "sync-s3-prefix", trUI("对象前缀（可选）"), "", &st.S3Prefix, true, cb.PrivacyMask, false)
 			})
 			renderSyncPair(u, func() {
 				renderFlatSyncField(u, sp, "sync-s3-access-key", "Access Key ID", "", &st.S3AccessKey, true, cb.PrivacyMask, false)
@@ -295,7 +295,7 @@ func renderSyncS3(u *ui.Context, sp settingsPalette, st *SyncSettingsState, cb S
 				Row().AlignItems(ui.Center).Padding(0).Clicked() {
 				st.S3PathStyle = !st.S3PathStyle
 			}
-			if settingsButton(u, sp, "sync-save-s3", "保存 S3 配置", settingsPrimary, nil, false,
+			if settingsButton(u, sp, "sync-save-s3", trUI("保存 S3 配置"), settingsPrimary, nil, false,
 				!validEndpoint || bucket == "" || busy || cb.OnSaveS3Config == nil).AlignSelf(ui.End).Clicked() {
 				cb.OnSaveS3Config(endpoint, strings.TrimSpace(st.S3Region), bucket, strings.TrimSpace(st.S3Prefix),
 					strings.TrimSpace(st.S3AccessKey), st.takeSecret(&st.S3SecretInput), st.S3PathStyle)
@@ -305,20 +305,20 @@ func renderSyncS3(u *ui.Context, sp settingsPalette, st *SyncSettingsState, cb S
 }
 
 func renderSyncWebDAV(u *ui.Context, sp settingsPalette, st *SyncSettingsState, cb SyncSettingsCallbacks, busy bool) {
-	renderSettingsStackedRow(u, sp, "WebDAV 存储", "", false, func() {
+	renderSettingsStackedRow(u, sp, trUI("WebDAV 存储"), "", false, func() {
 		ui.Column(u.Key("sync-webdav")).FillWidth().Gap(12).Disabled(busy).DimDisabled(false).Children(func() {
 			endpoint := strings.TrimSpace(st.WebDAVURL)
 			validEndpoint := validAIBaseURL(endpoint)
-			input := renderFlatSyncField(u, sp, "sync-webdav-url", "WebDAV 地址", "", &st.WebDAVURL, true, cb.PrivacyMask, false)
+			input := renderFlatSyncField(u, sp, "sync-webdav-url", trUI("WebDAV 地址"), "", &st.WebDAVURL, true, cb.PrivacyMask, false)
 			if endpoint != "" && !validEndpoint {
 				renderSyncURLError(u, sp, input)
 			}
 			renderSyncPair(u, func() {
-				renderFlatSyncField(u, sp, "sync-webdav-user", "用户名", "", &st.WebDAVUser, false, cb.PrivacyMask, false)
+				renderFlatSyncField(u, sp, "sync-webdav-user", trUI("用户名"), "", &st.WebDAVUser, false, cb.PrivacyMask, false)
 			}, func() {
-				renderFlatSyncField(u, sp, st.secretKey("webdav-password"), "WebDAV 密码", "", &st.WebDAVPassInput, true, true, st.WebDAVHasPass)
+				renderFlatSyncField(u, sp, st.secretKey("webdav-password"), trUI("WebDAV 密码"), "", &st.WebDAVPassInput, true, true, st.WebDAVHasPass)
 			})
-			if settingsButton(u, sp, "sync-save-webdav", "保存 WebDAV 配置", settingsPrimary, nil, false,
+			if settingsButton(u, sp, "sync-save-webdav", trUI("保存 WebDAV 配置"), settingsPrimary, nil, false,
 				!validEndpoint || busy || cb.OnSaveWebDAVConfig == nil).AlignSelf(ui.End).Clicked() {
 				cb.OnSaveWebDAVConfig(endpoint, strings.TrimSpace(st.WebDAVUser), st.takeSecret(&st.WebDAVPassInput))
 			}
@@ -337,8 +337,8 @@ func renderFlatSyncField(u *ui.Context, sp settingsPalette, key, label, placehol
 		ui.Row(u).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
 			ui.Text(u, label).FontSize(12).FontWeight(500).TextColor(sp.TextSecondary)
 			if saved {
-				renderSettingsPill(u, sp, syncVaultBadge, sp.Success)
-				placeholder = "留空保留已保存凭据"
+				renderSettingsPill(u, sp, trUI(syncVaultBadge), sp.Success)
+				placeholder = trUI("留空保留已保存凭据")
 			}
 		})
 		input = ui.TextInputBase(u.Key(key), value).Label(label).Placeholder(placeholder).PlaceholderColor(sp.TextMuted).
@@ -369,7 +369,7 @@ func renderSyncPair(u *ui.Context, first, second func()) {
 }
 
 func renderSyncURLError(u *ui.Context, sp settingsPalette, input ui.Element) {
-	msg := ui.Text(u, "请输入 HTTP(S) 地址和路径").FontSize(12).TextColor(sp.Danger)
+	msg := ui.Text(u, trUI("请输入 HTTP(S) 地址和路径")).FontSize(12).TextColor(sp.Danger)
 	input.Border(1, sp.Danger).Invalid(true).ErrorMessage(msg)
 }
 
@@ -389,12 +389,12 @@ func renderSyncActivity(u *ui.Context, sp settingsPalette, st *SyncSettingsState
 	if at == "" {
 		at = "—"
 	}
-	desc := fmt.Sprintf("本地版本 #%d · 云端版本 %s · 更新时间 %s", st.ServerRev, remote, at)
-	renderSettingsRow(u, sp, "版本与同步状态", desc, nil, false, func() {
-		title := "立即同步"
+	desc := fmt.Sprintf(trUI("本地版本 #%d · 云端版本 %s · 更新时间 %s"), st.ServerRev, remote, at)
+	renderSettingsRow(u, sp, trUI("版本与同步状态"), desc, nil, false, func() {
+		title := trUI("立即同步")
 		style := settingsPrimary
 		if st.Syncing {
-			title = "正在同步…"
+			title = trUI("正在同步…")
 		} else if st.ConflictCount > 0 && cb.OnOpenConflicts != nil {
 			style = settingsNeutral
 		}
@@ -414,9 +414,9 @@ func renderSyncActivity(u *ui.Context, sp settingsPalette, st *SyncSettingsState
 			ui.Row(u).FillWidth().Wrap().Padding(8, 10).Gap(8).AlignItems(ui.Center).Radius(7).
 				Background(sp.Warning.Alpha(0.10)).Border(1, sp.Warning.Alpha(0.28)).Children(func() {
 				ui.Icon(u, theme.IconAlert).FontSize(15).TextColor(sp.Warning).Shrink(0)
-				ui.Text(u, "核对本地与云端差异").Grow(1).MinWidth(0).
+				ui.Text(u, trUI("核对本地与云端差异")).Grow(1).MinWidth(0).
 					FontSize(12).FontWeight(500).TextColor(sp.TextPrimary)
-				if settingsButton(u, sp, "sync-open-conflicts", "处理冲突", settingsPrimary, nil, false,
+				if settingsButton(u, sp, "sync-open-conflicts", trUI("处理冲突"), settingsPrimary, nil, false,
 					cb.OnOpenConflicts == nil).Height(28).Clicked() {
 					cb.OnOpenConflicts()
 				}
@@ -425,9 +425,9 @@ func renderSyncActivity(u *ui.Context, sp settingsPalette, st *SyncSettingsState
 	}
 	autoDesc := ""
 	if backend != SyncBackendMewoCloud && st.AutoSync && st.SyncIntervalSec > 0 {
-		autoDesc = fmt.Sprintf("每 %d 秒同步一次", st.SyncIntervalSec)
+		autoDesc = fmt.Sprintf(trUI("每 %d 秒同步一次"), st.SyncIntervalSec)
 	}
-	if renderSettingsSwitchRow(u, sp, "sync-auto", "自动同步", autoDesc, nil, st.AutoSync, false,
+	if renderSettingsSwitchRow(u, sp, "sync-auto", trUI("自动同步"), autoDesc, nil, st.AutoSync, false,
 		busy || !configured || cb.OnToggleAutoSync == nil).Clicked() {
 		cb.OnToggleAutoSync(!st.AutoSync)
 	}
@@ -458,9 +458,9 @@ var (
 )
 
 func renderSyncCloudDevices(u *ui.Context, sp settingsPalette, st *SyncSettingsState, cb SyncSettingsCallbacks, busy bool) {
-	renderSettingsSection(u, sp, "03", "授权设备", nil, func() {
+	renderSettingsSection(u, sp, theme.IconServer, trUI("授权设备"), nil, func() {
 		if len(st.Devices) == 0 {
-			renderSyncEmpty(u, sp, "暂无设备记录")
+			renderSyncEmpty(u, sp, trUI("暂无设备记录"))
 		}
 		for i, device := range st.Devices {
 			name := device.Name
@@ -468,7 +468,7 @@ func renderSyncCloudDevices(u *ui.Context, sp settingsPalette, st *SyncSettingsS
 				name = st.DeviceName
 			}
 			if name == "" {
-				name = "未命名设备"
+				name = trUI("未命名设备")
 			}
 			icon := settingsComputerIcon
 			if strings.EqualFold(device.OS, "web") {
@@ -477,8 +477,8 @@ func renderSyncCloudDevices(u *ui.Context, sp settingsPalette, st *SyncSettingsS
 			renderSyncInventoryRow(u, sp, fmt.Sprintf("device-%d:%s", i, device.ID), name,
 				[]string{device.OS, device.LastSeen}, icon, i == 0, cb.PrivacyMask, func() {
 					if device.Current {
-						renderSettingsPill(u, sp, "当前设备", sp.Accent).Shrink(0)
-					} else if settingsButton(u, sp, "revoke", "撤销授权", settingsDanger, nil, false,
+						renderSettingsPill(u, sp, trUI("当前设备"), sp.Accent).Shrink(0)
+					} else if settingsButton(u, sp, "revoke", trUI("撤销授权"), settingsDanger, nil, false,
 						busy || device.ID == "" || cb.OnRevokeDevice == nil).Height(28).Clicked() {
 						cb.OnRevokeDevice(device.ID)
 					}
@@ -495,13 +495,13 @@ func renderSyncSnapshots(u *ui.Context, sp settingsPalette, st *SyncSettingsStat
 				func(cloud SyncSnapshotView) bool { return cloud.ID == backup.CloudMirrorID })
 		})
 	}
-	renderSettingsSection(u, sp, "04", "历史快照", func() {
+	renderSettingsSection(u, sp, theme.IconArchive, trUI("历史快照"), func() {
 		if st.Backend != SyncBackendOff {
-			renderSettingsPill(u, sp, "自动同步快照（30 天）", sp.TextMuted)
+			renderSettingsPill(u, sp, trUI("自动同步快照（30 天）"), sp.TextMuted)
 		}
 	}, func() {
 		if len(st.Snapshots)+len(local) == 0 {
-			renderSyncEmpty(u, sp, "暂无快照")
+			renderSyncEmpty(u, sp, trUI("暂无快照"))
 		}
 		for _, snapshots := range []struct {
 			items []SyncSnapshotView
@@ -511,19 +511,19 @@ func renderSyncSnapshots(u *ui.Context, sp settingsPalette, st *SyncSettingsStat
 			for i, snapshot := range snapshots.items {
 				label := snapshot.Label
 				if label == "" {
-					label = "未命名快照"
+					label = trUI("未命名快照")
 				}
 				var fields []string
 				if snapshots.local {
-					fields = append(fields, "仅本机")
+					fields = append(fields, trUI("仅本机"))
 				}
 				if snapshot.ServerRev > 0 {
-					fields = append(fields, fmt.Sprintf("版本 %d", snapshot.ServerRev))
+					fields = append(fields, fmt.Sprintf(trUI("版本 %d"), snapshot.ServerRev))
 				}
-				fields = append(fields, fmt.Sprintf("%d 项", snapshot.EntityCount), snapshot.SizeText, snapshot.CreatedAt)
+				fields = append(fields, fmt.Sprintf(trUI("%d 项"), snapshot.EntityCount), snapshot.SizeText, snapshot.CreatedAt)
 				renderSyncInventoryRow(u, sp, fmt.Sprintf("snapshot-%t-%d:%s", snapshots.local, i, snapshot.ID),
 					label, fields, nil, i == 0 && (snapshots.local || len(local) == 0), cb.PrivacyMask, func() {
-						if settingsButton(u, sp, "restore", "回滚", settingsGhost, nil, false,
+						if settingsButton(u, sp, "restore", trUI("回滚"), settingsGhost, nil, false,
 							!snapshots.ready || busy || snapshot.ID == "" || cb.OnRestoreSnapshot == nil).Height(28).Clicked() {
 							cb.OnRestoreSnapshot(snapshot.ID)
 						}

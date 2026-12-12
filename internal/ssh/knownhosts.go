@@ -41,8 +41,9 @@ type inflightCheck struct {
 
 // HostKeyVerifier enforces strict TOFU & MITM key-mismatch blocking with singleflight coalescing.
 type HostKeyVerifier struct {
-	store    *storage.Store
-	onPrompt HostKeyPromptFunc
+	store       *storage.Store
+	onPrompt    HostKeyPromptFunc
+	OnPersisted func(core.KnownHostRecord) // installed before the first dial
 
 	mu       sync.Mutex
 	inflight map[string]*inflightCheck
@@ -132,7 +133,7 @@ func (v *HostKeyVerifier) verifyOnce(parentCtx context.Context, hostPort, keyTyp
 				return errors.New("用户已阻断异常变更的主机指纹握手")
 			}
 			if dec == HostKeyTrustPersist {
-				return v.store.UpsertKnownHost(ctx, core.KnownHostRecord{
+				return v.persist(ctx, core.KnownHostRecord{
 					HostPort:          hostPort,
 					KeyType:           keyType,
 					FingerprintSHA256: fp,
@@ -161,12 +162,24 @@ func (v *HostKeyVerifier) verifyOnce(parentCtx context.Context, hostPort, keyTyp
 		return errors.New("已取消首次连接主机指纹授权")
 	}
 	if dec == HostKeyTrustPersist && v.store != nil {
-		return v.store.UpsertKnownHost(ctx, core.KnownHostRecord{
+		return v.persist(ctx, core.KnownHostRecord{
 			HostPort:          hostPort,
 			KeyType:           keyType,
 			FingerprintSHA256: fp,
 			PublicKeyBase64:   pubB64,
 		})
+	}
+	return nil
+}
+
+func (v *HostKeyVerifier) persist(ctx context.Context, record core.KnownHostRecord) error {
+	if err := v.store.UpsertKnownHost(ctx, record); err != nil {
+		return err
+	}
+	if v.OnPersisted != nil {
+		if saved, ok, err := v.store.GetKnownHost(ctx, record.HostPort); err == nil && ok {
+			v.OnPersisted(saved)
+		}
 	}
 	return nil
 }

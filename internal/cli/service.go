@@ -21,6 +21,7 @@ import (
 
 	"mewossh/internal/ai/safety"
 	"mewossh/internal/core"
+	"mewossh/internal/filesearch"
 	"mewossh/internal/monitor"
 	mewosftp "mewossh/internal/sftp"
 	mewossh "mewossh/internal/ssh"
@@ -41,8 +42,7 @@ const (
 	defaultAuditLimit = 50
 
 	MaxWriteTextBytes = 4 << 20
-	maxSearchText     = 256 << 10
-	maxSearchSnippet  = 256
+	maxSearchText     = filesearch.MaxText
 )
 
 type AuditEvent struct {
@@ -1151,20 +1151,8 @@ type SearchRemoteFilesRequest struct {
 	CaseSensitive   bool   `json:"case_sensitive"`
 }
 
-type RemoteSearchMatch struct {
-	Path    string `json:"path"`
-	Name    string `json:"name"`
-	IsDir   bool   `json:"is_dir"`
-	Size    int64  `json:"size"`
-	Line    int    `json:"line,omitempty"`
-	Snippet string `json:"snippet,omitempty"`
-}
-
-type SearchRemoteFilesResult struct {
-	Root      string              `json:"root"`
-	Matches   []RemoteSearchMatch `json:"matches"`
-	Truncated bool                `json:"truncated"`
-}
+type RemoteSearchMatch = filesearch.Match
+type SearchRemoteFilesResult = filesearch.Result
 
 func (s *Service) SearchRemoteFiles(ctx context.Context, req SearchRemoteFilesRequest) (result SearchRemoteFilesResult, err error) {
 	op := newOperation(req.Source, "search_remote_files", "搜索远端文件")
@@ -1172,128 +1160,24 @@ func (s *Service) SearchRemoteFiles(ctx context.Context, req SearchRemoteFilesRe
 	if err := validateRemotePath(req.RemotePath); err != nil {
 		return result, err
 	}
-	if req.MaxDepth < 0 || req.MaxResults < 0 {
-		return result, errors.New("搜索深度和结果上限须为非负整数")
+	plan, err := filesearch.New(filesearch.Options{
+		NamePattern: req.NamePattern, ContentQuery: req.ContentQuery, CaseSensitive: req.CaseSensitive,
+		MaxDepth: req.MaxDepth, MaxResults: req.MaxResults,
+	})
+	if err != nil {
+		return result, err
 	}
-	fold := func(value string) string {
-		if req.CaseSensitive {
-			return value
-		}
-		return strings.ToLower(value)
-	}
-	pattern, query := fold(req.NamePattern), fold(req.ContentQuery)
-	glob := strings.ContainsAny(pattern, "*?[\\")
-	if glob {
-		if _, err := path.Match(pattern, ""); err != nil {
-			return result, errors.New("文件名通配模式无效")
-		}
-	}
-	nameMatches := func(name string) bool {
-		name = fold(name)
-		if glob {
-			matched, _ := path.Match(pattern, name)
-			return matched
-		}
-		return strings.Contains(name, pattern)
-	}
-	maxDepth, maxResults := bounded(req.MaxDepth, 4, 8), bounded(req.MaxResults, 100, 500)
 	ctx, cancel := context.WithTimeout(ctx, defaultTimeoutSec*time.Second)
 	defer cancel()
 	err = s.withSFTP(ctx, op, req.SessionRef, req.OnlyMCP, req.AllowSavedCreds, nil, func(ftp *mewosftp.Service) error {
-		root := path.Clean(req.RemotePath)
-		info, err := ftp.LstatRemote(root)
-		if err != nil {
-			return err
-		}
-		result = SearchRemoteFilesResult{Root: op.safeText(root), Matches: []RemoteSearchMatch{}}
 		redactLines := op.secretReplacer(true)
-		full := false
-		var visit func(string, os.FileInfo, int) error
-		visit = func(remote string, info os.FileInfo, depth int) error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			name := op.safeText(info.Name())
-			if (depth > 0 || !info.IsDir()) && nameMatches(name) {
-				match := RemoteSearchMatch{
-					Path: op.safeText(remote), Name: name, IsDir: info.IsDir(), Size: info.Size(),
-				}
-				if query != "" && info.Mode().IsRegular() && info.Size() <= maxSearchText {
-					text, err := ftp.ReadSmallRemoteText(remote, maxSearchText)
-					switch {
-					case err == nil:
-						visible := vault.SanitizeLogText(redactLines.Replace(text))
-						folded := fold(visible)
-						if index := strings.Index(folded, query); index >= 0 {
-							match.Line, match.Snippet = searchSnippet(visible, folded[:index])
-						}
-					case errors.Is(err, mewosftp.ErrNotRegular), errors.Is(err, mewosftp.ErrBinaryFile),
-						errors.Is(err, mewosftp.ErrFileTooLarge), errors.Is(err, os.ErrNotExist):
-						// The file is not searchable text, or vanished after listing.
-					default:
-						return err
-					}
-				}
-				if query == "" || match.Line > 0 {
-					if len(result.Matches) == maxResults {
-						full, result.Truncated = true, true
-						return nil
-					}
-					result.Matches = append(result.Matches, match)
-				}
-			}
-			if !info.IsDir() {
-				return nil
-			}
-			if depth == maxDepth {
-				result.Truncated = true
-				return nil
-			}
-			children, err := ftp.ReadRemoteDir(ctx, remote)
-			if err != nil {
-				return err
-			}
-			slices.SortFunc(children, func(a, b os.FileInfo) int { return strings.Compare(a.Name(), b.Name()) })
-			for _, child := range children {
-				name := child.Name()
-				if name == "." || name == ".." || path.Base(name) != name || validateRemotePath(name) != nil {
-					continue
-				}
-				if err := visit(path.Join(remote, name), child, depth+1); err != nil || full {
-					return err
-				}
-			}
-			return nil
-		}
-		return visit(root, info, 0)
+		var searchErr error
+		result, searchErr = plan.Run(ctx, ftp, req.RemotePath, filesearch.View{
+			Name: op.safeText, Text: func(text string) string { return vault.SanitizeLogText(redactLines.Replace(text)) },
+		})
+		return searchErr
 	})
 	return result, err
-}
-
-func searchSnippet(text, prefix string) (int, string) {
-	line := strings.Count(prefix, "\n") + 1
-	column := utf8.RuneCountInString(prefix[strings.LastIndexByte(prefix, '\n')+1:])
-	n := 0
-	for snippet := range strings.Lines(text) {
-		n++
-		if n == line {
-			snippet = strings.TrimRight(snippet, "\r\n")
-			clean, _ := safety.SanitizeContext(snippet, false)
-			start := 0
-			// Keep some context even if the match is far into a long line.
-			if cutoff := column - maxSearchSnippet/8; cutoff > 0 && len(clean) > maxSearchSnippet {
-				for offset := range clean {
-					if cutoff == 0 {
-						start = offset
-						break
-					}
-					cutoff--
-				}
-			}
-			return line, cutUTF8(clean[start:], min(maxSearchSnippet, len(clean)-start))
-		}
-	}
-	return line, ""
 }
 
 type TestConnectionRequest struct {

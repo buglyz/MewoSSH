@@ -60,13 +60,13 @@ func (c *Controller) OpenSyncConflictsModal() {
 		if c.SyncSettings.ConflictCount > 0 && !c.SyncSettings.SyncUnlocked {
 			switch {
 			case c.Vault != nil && c.Vault.IsLocked():
-				c.SyncConflict.ErrorMsg = "请先解锁保险箱"
+				c.SyncConflict.ErrorMsg = trUI("请先解锁保险箱")
 			case c.SyncSettings.Backend == SyncBackendOff:
-				c.SyncConflict.ErrorMsg = "请先启用原同步后端"
+				c.SyncConflict.ErrorMsg = trUI("请先启用原同步后端")
 			case c.SyncSettings.Backend == SyncBackendMewoCloud && !c.SyncSettings.SignedIn:
-				c.SyncConflict.ErrorMsg = "请先登录 MewoCloud"
+				c.SyncConflict.ErrorMsg = trUI("请先登录 MewoCloud")
 			default:
-				c.SyncConflict.ErrorMsg = "请先在「数据与同步」中重试同步"
+				c.SyncConflict.ErrorMsg = trUI("请先在「数据与同步」中重试同步")
 			}
 		}
 	}
@@ -166,17 +166,17 @@ func syncActionError(err error) string {
 	}
 	switch {
 	case errors.Is(err, vault.ErrVaultLocked):
-		return "请先解锁保险箱"
+		return trUI("请先解锁保险箱")
 	case errors.Is(err, mewosync.ErrSyncKeyLocked):
-		return "本机缺少原同步凭据，请在已同步的设备上继续使用"
+		return trUI("本机缺少原同步凭据，请在已同步的设备上继续使用")
 	case errors.Is(err, mewosync.ErrUnauthorized):
-		return "MewoCloud 登录已失效，请重新登录"
+		return trUI("MewoCloud 登录已失效，请重新登录")
 	case errors.Is(err, context.DeadlineExceeded):
-		return "同步请求超时，请重试"
+		return trUI("同步请求超时，请重试")
 	case err != nil && strings.HasPrefix(err.Error(), "sync: "):
 		return vault.SanitizeLogText(strings.TrimPrefix(err.Error(), "sync: "))
 	default:
-		return "同步操作失败，请重试"
+		return trUI("同步操作失败，请重试")
 	}
 }
 
@@ -211,7 +211,7 @@ func (c *Controller) SetSyncBackend(choice SyncBackendChoice) {
 	if cfg.DeviceID == "" && (choice == SyncBackendS3 || choice == SyncBackendWebDAV) {
 		cfg.DeviceID = storage.NewID("dev")
 	}
-	c.runSyncJob(syncJobActivity, "正在切换同步后端…", "已切换同步后端", true,
+	c.runSyncJob(syncJobActivity, trUI("正在切换同步后端…"), trUI("已切换同步后端"), true,
 		func(ctx context.Context) (func(), error) { return c.saveSyncTarget(ctx, cfg, "", "") })
 }
 
@@ -221,11 +221,11 @@ func (c *Controller) SetSyncAutoSync(enabled bool) {
 	}
 	cfg := c.syncCfg
 	cfg.AutoSync = enabled
-	msg := "已关闭自动同步"
+	msg := trUI("已关闭自动同步")
 	if enabled {
-		msg = "已开启自动同步"
+		msg = trUI("已开启自动同步")
 	}
-	c.runSyncJob(syncJobActivity, "正在保存同步设置…", msg, !enabled, func(ctx context.Context) (func(), error) {
+	c.runSyncJob(syncJobActivity, trUI("正在保存同步设置…"), msg, !enabled, func(ctx context.Context) (func(), error) {
 		if err := c.Store.SetPreference(ctx, mewosync.ConfigPreferenceKey, cfg); err != nil {
 			return nil, err
 		}
@@ -240,12 +240,12 @@ func (c *Controller) requestDetachSync() {
 	if !c.syncCanStart() || !c.SyncSettings.Associated {
 		return
 	}
-	c.PendingCloseGuard = &PendingCloseGuardDialog{Title: "解除同步关联？",
-		Message:      "本机和远端的记录均会保留。下次开启同步时会重新比对记录。",
-		ConfirmLabel: "解除关联", OnConfirm: func() {
+	c.PendingCloseGuard = &PendingCloseGuardDialog{Title: trUI("解除同步关联？"),
+		Message:      trUI("本机和远端的记录均会保留。下次开启同步时会重新比对记录。"),
+		ConfirmLabel: trUI("解除关联"), OnConfirm: func() {
 			cfg := c.syncCfg
 			cfg.Backend = mewosync.BackendOff
-			c.runSyncJob(syncJobActivity, "正在解除同步关联…", "已解除同步关联", true, func(ctx context.Context) (func(), error) {
+			c.runSyncJob(syncJobActivity, trUI("正在解除同步关联…"), trUI("已解除同步关联"), true, func(ctx context.Context) (func(), error) {
 				if err := c.Store.ResetSyncTracking(ctx); err != nil {
 					if errors.Is(err, storage.ErrSyncConflictsPending) {
 						err = mewosync.ErrPendingConflicts
@@ -275,11 +275,11 @@ func syncWebURL(server, web string) string {
 func (c *Controller) cloudLoginProblem(server, web string) error {
 	switch {
 	case !c.syncCanStart() || c.SyncSettings.SignedIn:
-		return errors.New("sync: 请等待当前操作完成")
+		return errors.New(trUI("sync: 请等待当前操作完成"))
 	case c.Vault.IsLocked():
 		return vault.ErrVaultLocked
 	case !validAIBaseURL(server) || !validAIBaseURL(syncWebURL(server, web)):
-		return errors.New("sync: MewoCloud 连接配置无效")
+		return errors.New(trUI("sync: MewoCloud 连接配置无效"))
 	case !c.syncDestinationAllowed(SyncBackendMewoCloud) ||
 		c.syncBinding == SyncBackendMewoCloud && normalizeSyncServer(c.syncCfg.MewoCloud.Endpoint) != server:
 		return mewosync.ErrDestinationChanged
@@ -324,7 +324,7 @@ func (c *Controller) startMewoCloudBrowserLogin(server, web string, open func(st
 }
 
 func (c *Controller) openSyncBrowser(target, pendingState string, open func(string) error) {
-	toast := c.PushToast(ToastLoading, "正在打开浏览器…")
+	toast := c.PushToast(ToastLoading, trUI("正在打开浏览器…"))
 	// MyGo dispatches its platform shell call to the native main thread.
 	// Don't make profile shutdown wait on that dispatch.
 	go func() {
@@ -342,13 +342,13 @@ func (c *Controller) openSyncBrowser(target, pendingState string, open func(stri
 					c.pendingPKCE = syncPKCE{}
 				}
 				if pendingState != "" && c.IsAuthModalOpen() {
-					c.SyncSettings.AuthModal.ServerError = "无法打开浏览器，请使用邮箱登录"
+					c.SyncSettings.AuthModal.ServerError = trUI("无法打开浏览器，请使用邮箱登录")
 					c.DismissToast(toast)
 				} else {
-					c.syncFailure(toast, errors.New("sync: 打开浏览器失败"))
+					c.syncFailure(toast, errors.New(trUI("sync: 打开浏览器失败")))
 				}
 			} else if pendingState != "" {
-				c.FinishToast(toast, ToastInfo, "请在浏览器完成授权")
+				c.FinishToast(toast, ToastInfo, trUI("请在浏览器完成授权"))
 			} else {
 				c.DismissToast(toast)
 			}
@@ -376,11 +376,11 @@ func (c *Controller) HandleDeepLinkURL(rawURL string) {
 		}
 		if time.Now().After(p.expires) {
 			c.pendingPKCE = syncPKCE{}
-			c.syncFailure("", errors.New("sync: 浏览器授权已过期，请重新登录"))
+			c.syncFailure("", errors.New(trUI("sync: 浏览器授权已过期，请重新登录")))
 			return
 		}
 		if subtle.ConstantTimeCompare([]byte(query.Get("state")), []byte(p.state)) != 1 {
-			c.syncFailure("", errors.New("sync: 浏览器授权状态不匹配，请返回原授权页面"))
+			c.syncFailure("", errors.New(trUI("sync: 浏览器授权状态不匹配，请返回原授权页面")))
 			return
 		}
 		fromModal := c.IsAuthModalOpen()
@@ -393,7 +393,7 @@ func (c *Controller) HandleDeepLinkURL(rawURL string) {
 		if !fromModal {
 			c.OpenSyncSettingsPage()
 		}
-		c.runMewoCloudAuth(p.serverURL, p.webURL, "", "已登录", fromModal,
+		c.runMewoCloudAuth(p.serverURL, p.webURL, "", trUI("已登录"), fromModal,
 			func(ctx context.Context, cloud *mewosync.MewoCloudProvider) (mewosync.AuthSession, error) {
 				return cloud.ExchangeDesktopCode(ctx, query.Get("code"), p.verifier, p.deviceName, runtime.GOOS)
 			})
@@ -416,9 +416,9 @@ func (c *Controller) directMewoCloudAuth(server, email, password, name string, r
 	}
 	c.pendingPKCE = syncPKCE{}
 	device := c.SyncSettings.DeviceName
-	success := "已登录"
+	success := trUI("已登录")
 	if register {
-		success = "注册成功，已自动登录"
+		success = trUI("注册成功，已自动登录")
 	}
 	c.runMewoCloudAuth(server, "", password, success, fromModal, func(ctx context.Context, cloud *mewosync.MewoCloudProvider) (mewosync.AuthSession, error) {
 		if register {
@@ -433,22 +433,22 @@ func cloudAuthError(err error) string {
 	if errors.As(err, &status) {
 		switch status.StatusCode {
 		case http.StatusConflict:
-			return "该邮箱已注册，请直接登录"
+			return trUI("该邮箱已注册，请直接登录")
 		case http.StatusUnauthorized:
-			return "邮箱或密码错误"
+			return trUI("邮箱或密码错误")
 		case http.StatusBadRequest:
-			return "邮箱或密码格式有误"
+			return trUI("邮箱或密码格式有误")
 		default:
-			return "登录服务暂不可用，请稍后重试"
+			return trUI("登录服务暂不可用，请稍后重试")
 		}
 	}
 	switch {
 	case errors.Is(err, vault.ErrVaultLocked), errors.Is(err, mewosync.ErrDestinationChanged):
 		return syncActionError(err)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, mewosync.ErrRemoteUnavailable):
-		return "无法连接云端服务，请稍后重试"
+		return trUI("无法连接云端服务，请稍后重试")
 	default:
-		return "登录未完成，请稍后重试"
+		return trUI("登录未完成，请稍后重试")
 	}
 }
 
@@ -469,7 +469,7 @@ func (c *Controller) runMewoCloudAuth(server, web, accountPassword, success stri
 	st := &c.SyncSettings.AuthModal
 	loadingToast := ""
 	if !fromModal {
-		loadingToast = c.PushToast(ToastLoading, "正在连接 MewoCloud…")
+		loadingToast = c.PushToast(ToastLoading, trUI("正在连接 MewoCloud…"))
 	}
 	started := c.runSyncJob(syncJobAuth, "", "", true, func(ctx context.Context) (func(), error) {
 		fail := func(err error) (func(), error) {
@@ -623,7 +623,7 @@ func (c *Controller) prepareSyncKey(ctx context.Context, cfg mewosync.SyncConfig
 		if state.Backend != string(mewosync.BackendOff) {
 			// A missing envelope on a previously bound target is data loss,
 			// not a new destination. Never replace it with another DEK.
-			return false, false, errors.New("sync: 远端同步凭据缺失，请检查原同步服务")
+			return false, false, errors.New(trUI("sync: 远端同步凭据缺失，请检查原同步服务"))
 		}
 		if saved == "" {
 			saved = candidate
@@ -679,7 +679,7 @@ func (c *Controller) MewoCloudLogoutAsync() {
 	old := cfg.MewoCloud
 	cfg.MewoCloud.AccessTokenSecretID, cfg.MewoCloud.RefreshTokenSecretID = "", ""
 	cfg.MewoCloud.UserEmail, cfg.MewoCloud.DeviceID = "", ""
-	c.runSyncJob(syncJobAuth, "正在退出 MewoCloud…", "已退出 MewoCloud", true, func(ctx context.Context) (func(), error) {
+	c.runSyncJob(syncJobAuth, trUI("正在退出 MewoCloud…"), trUI("已退出 MewoCloud"), true, func(ctx context.Context) (func(), error) {
 		if err := cloud.Logout(ctx); err != nil && !errors.Is(err, mewosync.ErrUnauthorized) {
 			return nil, err
 		}
@@ -691,7 +691,7 @@ func (c *Controller) MewoCloudLogoutAsync() {
 func (c *Controller) OpenMewoCloudWebConsole() {
 	target := syncWebURL(c.syncCfg.MewoCloud.Endpoint, c.syncCfg.MewoCloud.WebURL)
 	if !validAIBaseURL(target) {
-		c.syncFailure("", errors.New("sync: 无法打开 MewoCloud 控制台"))
+		c.syncFailure("", errors.New(trUI("sync: 无法打开 MewoCloud 控制台")))
 		return
 	}
 	c.openSyncBrowser(target+"/console", "", mygo.Shell.OpenExternal)
@@ -736,12 +736,12 @@ func (c *Controller) SaveS3SyncConfigAsync(endpoint, region, bucket, prefix, acc
 		next.SecretID = old.SecretID
 	}
 	if secretKey == "" && next.SecretID == "" {
-		c.syncFailure("", errors.New("sync: 请输入 S3 Secret Access Key"))
+		c.syncFailure("", errors.New(trUI("sync: 请输入 S3 Secret Access Key")))
 		return
 	}
 	cfg := c.syncCfg
 	cfg.Backend, cfg.S3 = mewosync.BackendS3, next
-	c.saveSyncObjectConfig(cfg, next.SecretID, old.SecretID, core.SecretSyncS3Secret, secretKey, "已保存 S3 配置")
+	c.saveSyncObjectConfig(cfg, next.SecretID, old.SecretID, core.SecretSyncS3Secret, secretKey, trUI("已保存 S3 配置"))
 }
 
 func (c *Controller) SaveWebDAVSyncConfigAsync(endpoint, user, password string) {
@@ -752,7 +752,7 @@ func (c *Controller) SaveWebDAVSyncConfigAsync(endpoint, user, password string) 
 	old := c.syncCfg.WebDAV
 	next := mewosync.WebDAVConfig{Endpoint: strings.TrimRight(strings.TrimSpace(endpoint), "/"), Username: strings.TrimSpace(user), Prefix: old.Prefix}
 	if !validAIBaseURL(next.Endpoint) {
-		c.syncFailure("", errors.New("sync: 请输入有效的 WebDAV 地址"))
+		c.syncFailure("", errors.New(trUI("sync: 请输入有效的 WebDAV 地址")))
 		return
 	}
 	if !c.syncDestinationAllowed(SyncBackendWebDAV) || c.syncBinding == SyncBackendWebDAV &&
@@ -765,7 +765,7 @@ func (c *Controller) SaveWebDAVSyncConfigAsync(endpoint, user, password string) 
 	}
 	cfg := c.syncCfg
 	cfg.Backend, cfg.WebDAV = mewosync.BackendWebDAV, next
-	c.saveSyncObjectConfig(cfg, next.SecretID, old.SecretID, core.SecretSyncWebDAVPass, password, "已保存 WebDAV 配置")
+	c.saveSyncObjectConfig(cfg, next.SecretID, old.SecretID, core.SecretSyncWebDAVPass, password, trUI("已保存 WebDAV 配置"))
 }
 
 func (c *Controller) saveSyncObjectConfig(cfg mewosync.SyncConfig, secretID, oldID string, kind core.SecretKind, value, success string) {
@@ -777,7 +777,7 @@ func (c *Controller) saveSyncObjectConfig(cfg mewosync.SyncConfig, secretID, old
 		cfg.DeviceID = storage.NewID("dev")
 	}
 	c.pendingPKCE = syncPKCE{}
-	c.runSyncJob(syncJobActivity, "正在保存同步配置…", success, true, func(ctx context.Context) (func(), error) {
+	c.runSyncJob(syncJobActivity, trUI("正在保存同步配置…"), success, true, func(ctx context.Context) (func(), error) {
 		id := secretID
 		if value != "" {
 			var err error
@@ -805,19 +805,19 @@ func (c *Controller) saveSyncObjectConfig(cfg mewosync.SyncConfig, secretID, old
 
 // These actions allow an existing installation to reopen a legacy envelope.
 func (c *Controller) UnlockSyncPassphraseAsync(passphrase string) {
-	c.runEngineAction(syncJobUnlock, "正在准备同步…", "同步已就绪", false, true,
+	c.runEngineAction(syncJobUnlock, trUI("正在准备同步…"), trUI("同步已就绪"), false, true,
 		func(ctx context.Context, e *mewosync.Engine) error { return e.UnlockWithPassphrase(ctx, passphrase) })
 }
 
 func (c *Controller) UnlockSyncRecoveryAsync(recoveryKey string) {
-	c.runEngineAction(syncJobUnlock, "正在准备同步…", "同步已就绪", false, true,
+	c.runEngineAction(syncJobUnlock, trUI("正在准备同步…"), trUI("同步已就绪"), false, true,
 		func(ctx context.Context, e *mewosync.Engine) error { return e.UnlockWithRecoveryKey(ctx, recoveryKey) })
 }
 
 func (c *Controller) SyncNowAsync() { c.syncNow(false) }
 
 func (c *Controller) syncNow(automatic bool) {
-	loading, success := "正在同步…", "同步完成"
+	loading, success := trUI("正在同步…"), trUI("同步完成")
 	if automatic {
 		loading, success = "", ""
 	}
@@ -847,9 +847,9 @@ func (c *Controller) requestRestoreSyncSnapshot(id string) {
 	if id == "" || !c.syncCanStart() {
 		return
 	}
-	c.PendingCloseGuard = &PendingCloseGuardDialog{Title: "恢复快照？",
-		Message:      "快照中的记录将写回此设备。快照创建之后新增的记录会保留。",
-		ConfirmLabel: "恢复快照", OnConfirm: func() { c.RestoreSyncSnapshotAsync(id) }}
+	c.PendingCloseGuard = &PendingCloseGuardDialog{Title: trUI("恢复快照？"),
+		Message:      trUI("快照中的记录将写回此设备。快照创建之后新增的记录会保留。"),
+		ConfirmLabel: trUI("恢复快照"), OnConfirm: func() { c.RestoreSyncSnapshotAsync(id) }}
 }
 
 func (c *Controller) RestoreSyncSnapshotAsync(id string) {
@@ -869,13 +869,13 @@ func (c *Controller) RestoreSyncSnapshotAsync(id string) {
 			c.syncFailure("", vault.ErrVaultLocked)
 			return
 		}
-		c.runSyncEngineJob(syncJobActivity, "正在恢复保护快照…", "已恢复保护快照", true, false,
+		c.runSyncEngineJob(syncJobActivity, trUI("正在恢复保护快照…"), trUI("已恢复保护快照"), true, false,
 			func(ctx context.Context, e *mewosync.Engine) (*mewosync.SyncResult, error) {
 				return nil, e.RestoreSnapshot(ctx, id)
 			})
 		return
 	}
-	c.runEngineAction(syncJobActivity, "正在恢复加密快照…", "已恢复快照", true, false,
+	c.runEngineAction(syncJobActivity, trUI("正在恢复加密快照…"), trUI("已恢复快照"), true, false,
 		func(ctx context.Context, e *mewosync.Engine) error { return e.RestoreSnapshot(ctx, id) })
 }
 
@@ -884,7 +884,7 @@ func (c *Controller) RevokeSyncDeviceAsync(id string) {
 	if !ok || id == "" || id == cloud.Session().DeviceID {
 		return
 	}
-	c.runEngineAction(syncJobActivity, "正在撤销设备授权…", "已撤销设备授权", false, true,
+	c.runEngineAction(syncJobActivity, trUI("正在撤销设备授权…"), trUI("已撤销设备授权"), false, true,
 		func(ctx context.Context, _ *mewosync.Engine) error { return cloud.RevokeDevice(ctx, id) })
 }
 
@@ -909,8 +909,8 @@ func (c *Controller) requestResolveAllSyncConflicts(action string) {
 			return
 		}
 		c.PendingCloseGuard = &PendingCloseGuardDialog{
-			Title: "采用全部云端版本？", ConfirmLabel: "以云端为准",
-			Message:   fmt.Sprintf("将先保存保护快照，再采用这 %d 项差异的云端版本。", len(c.SyncConflict.Items)),
+			Title: trUI("采用全部云端版本？"), ConfirmLabel: trUI("以云端为准"),
+			Message:   fmt.Sprintf(trUI("将先保存保护快照，再采用这 %d 项差异的云端版本。"), len(c.SyncConflict.Items)),
 			OnConfirm: func() { c.ResolveAllSyncConflictsAsync(action) },
 		}
 		return
@@ -933,7 +933,7 @@ func (c *Controller) resolveSyncConflictsAsync(busyID string, resolve func(conte
 	if !c.requireSyncEngine() {
 		return
 	}
-	if c.runSyncEngineJob(syncJobConflict, "正在合并差异…", "已合并当前差异", true, true,
+	if c.runSyncEngineJob(syncJobConflict, trUI("正在合并差异…"), trUI("已合并当前差异"), true, true,
 		func(ctx context.Context, e *mewosync.Engine) (*mewosync.SyncResult, error) {
 			if err := resolve(ctx, e); err != nil {
 				return nil, err
@@ -942,9 +942,9 @@ func (c *Controller) resolveSyncConflictsAsync(busyID string, resolve func(conte
 			if err != nil || len(remaining) != 0 {
 				return nil, err
 			}
-			res, err := e.SyncWithSnapshot(ctx, "合并同步 · "+syncDate(time.Now()))
+			res, err := e.SyncWithSnapshot(ctx, trUI("合并同步 · ")+syncDate(time.Now()))
 			if err != nil {
-				err = fmt.Errorf("sync: 差异已合并，同步未完成：%w", err)
+				err = fmt.Errorf(trUI("sync: 差异已合并，同步未完成：%w"), err)
 			}
 			return &res, err
 		}) {
@@ -963,7 +963,7 @@ func (c *Controller) requireSyncEngine() bool {
 	if c.syncRemote == nil {
 		err := mewosync.ErrSyncDisabled
 		if c.syncCfg.Backend != mewosync.BackendOff {
-			err = errors.New("sync: 请先登录或保存同步后端配置")
+			err = errors.New(trUI("sync: 请先登录或保存同步后端配置"))
 		}
 		c.syncFailure("", err)
 		return false
@@ -1034,15 +1034,15 @@ func (c *Controller) runSyncEngineJob(kind syncJobKind, loading, success string,
 				c.SyncSettings.SnapshotNotice = result.SnapshotSkippedReason
 				switch {
 				case result.ConflictCount > 0:
-					toastKind, success = ToastInfo, fmt.Sprintf("发现 %d 项数据差异，请核对并合并", result.ConflictCount)
+					toastKind, success = ToastInfo, fmt.Sprintf(trUI("发现 %d 项数据差异，请核对并合并"), result.ConflictCount)
 					if kind == syncJobOnce && loading != "" {
 						c.OpenSyncConflictsModal()
 					}
 				case result.SnapshotCreated:
-					c.SyncSettings.SnapshotNotice = fmt.Sprintf("已同步至版本 #%d 并自动创建快照", result.ServerRevAfter)
-					success = "同步完成并已自动创建快照"
+					c.SyncSettings.SnapshotNotice = fmt.Sprintf(trUI("已同步至版本 #%d 并自动创建快照"), result.ServerRevAfter)
+					success = trUI("同步完成并已自动创建快照")
 				case result.SnapshotSkippedReason != "":
-					toastKind, success = ToastInfo, "同步完成 · "+result.SnapshotSkippedReason
+					toastKind, success = ToastInfo, trUI("同步完成 · ")+result.SnapshotSkippedReason
 				}
 			}
 		}, err
@@ -1088,27 +1088,27 @@ func (c *Controller) clearSyncVaultView() {
 	c.SyncSettings.LocalSnapshotReady = false
 	c.SyncConflict.Items = nil
 	if c.SyncConflict.Open {
-		c.SyncConflict.ErrorMsg = "请先解锁保险箱"
+		c.SyncConflict.ErrorMsg = trUI("请先解锁保险箱")
 	}
 }
 
 func (c *Controller) syncIndicator() (label string) {
 	switch {
 	case c.SyncSettings.ConflictCount > 0:
-		return fmt.Sprintf("云端同步 · %d 项冲突", c.SyncSettings.ConflictCount)
+		return fmt.Sprintf(trUI("云端同步 · %d 项冲突"), c.SyncSettings.ConflictCount)
 	case c.SyncSettings.Syncing:
-		return "云端同步 · 进行中"
+		return trUI("云端同步 · 进行中")
 	case c.SyncSettings.StatusIsError:
-		return "云端同步 · 需检查"
+		return trUI("云端同步 · 需检查")
 	case c.SyncSettings.Backend == SyncBackendMewoCloud && !c.SyncSettings.SignedIn:
-		return "云端同步 · 待登录"
+		return trUI("云端同步 · 待登录")
 	case c.SyncSettings.HasRemoteUpdate:
-		return fmt.Sprintf("云端同步 · 新版本 #%d", c.SyncSettings.RemoteServerRev)
+		return fmt.Sprintf(trUI("云端同步 · 新版本 #%d"), c.SyncSettings.RemoteServerRev)
 	case c.SyncSettings.PendingChanges > 0:
-		return fmt.Sprintf("云端同步 · %d 项待同步", c.SyncSettings.PendingChanges)
+		return fmt.Sprintf(trUI("云端同步 · %d 项待同步"), c.SyncSettings.PendingChanges)
 	case c.SyncSettings.SyncUnlocked && c.SyncSettings.LastSyncText != "":
-		return "云端同步 · 已同步"
+		return trUI("云端同步 · 已同步")
 	default:
-		return "云端同步"
+		return trUI("云端同步")
 	}
 }

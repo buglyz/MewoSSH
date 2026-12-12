@@ -107,10 +107,10 @@ func (c *Controller) renderCompactTopBar(u *ui.Context, p theme.Palette, navOpen
 	const brandSize, brandGap, titleSize, utilityCount = 20, 3, 13, 4
 	title, ink := "MewoSSH", p.TextPrimary
 	if c.ActiveSession() == nil && c.HubSection > 0 && c.HubSection < len(workbenchDestinations) {
-		title = workbenchDestinations[c.HubSection].name
+		title = trUI(workbenchDestinations[c.HubSection].name)
 	}
 	if c.PrivacyMask {
-		title, ink = "已脱敏 · "+title, p.Vermilion
+		title, ink = trUI("已脱敏 · ")+title, p.Vermilion
 	}
 	w, _ := u.Size()
 	contentWidth := w - bar.Left - bar.Right - 2*inset - (utilityCount+1)*gap
@@ -125,9 +125,9 @@ func (c *Controller) renderCompactTopBar(u *ui.Context, p theme.Palette, navOpen
 	showTitle := titleRoom >= wordmarkWidth
 	if c.PrivacyMask && !showTitle {
 		// Keep the existing privacy indicator readable even if the product name has to yield.
-		privacyWidth, _ := u.MeasureText(0, ui.Span{Text: "已脱敏", Size: titleSize, Weight: 600})
+		privacyWidth, _ := u.MeasureText(0, ui.Span{Text: trUI("已脱敏"), Size: titleSize, Weight: 600})
 		if titleRoom >= privacyWidth {
-			title, showTitle = "已脱敏", true
+			title, showTitle = trUI("已脱敏"), true
 		}
 	}
 	button := func(key, label string, icon *ui.SVG, selected bool, width float32) ui.Element {
@@ -139,7 +139,7 @@ func (c *Controller) renderCompactTopBar(u *ui.Context, p theme.Palette, navOpen
 		topbar.DragWindow()
 	}
 	return topbar.Children(func() {
-		menu := button("compact-nav", "导航", theme.IconSidebar, *navOpen, buttonSize).
+		menu := button("compact-nav", trUI("导航"), theme.IconSidebar, *navOpen, buttonSize).
 			HasPopup(ui.PopupDialog).Expanded(*navOpen)
 		if menu.Clicked() {
 			*navOpen = !*navOpen
@@ -158,16 +158,16 @@ func (c *Controller) renderCompactTopBar(u *ui.Context, p theme.Palette, navOpen
 			}
 		})
 		running, _ := c.transferSummary()
-		xfers := button("compact-transfers", "传输队列", theme.IconTransfer, c.ShowTransfers || running > 0, utilityWidth)
+		xfers := button("compact-transfers", trUI("传输队列"), theme.IconTransfer, c.ShowTransfers || running > 0, utilityWidth)
 		if xfers.Clicked() {
 			c.ShowTransfers = !c.ShowTransfers
 		}
 		c.renderAnchoredTransferPopover(u, p, xfers)
-		if button("compact-top-settings", "设置", theme.IconSettings, c.SettingsOpen, utilityWidth).Clicked() {
+		if button("compact-top-settings", trUI("设置"), theme.IconSettings, c.SettingsOpen, utilityWidth).Clicked() {
 			c.OpenSettingsFromTopBar()
 		}
-		if button("compact-command", "搜索", theme.IconSearch, c.CmdPaletteOpen, utilityWidth).
-			Radius(7).Border(1, p.BorderSubtle).Tooltip("搜索 (Ctrl+K)").Clicked() {
+		if button("compact-command", trUI("搜索"), theme.IconSearch, c.CmdPaletteOpen, utilityWidth).
+			Radius(7).Border(1, p.BorderSubtle).Tooltip(c.shortcutHint(trUI("搜索 (Ctrl+K)"), "Ctrl+K")).Clicked() {
 			c.CmdPaletteOpen, c.CmdPaletteCursor = true, 0
 		}
 		c.renderTopAccount(u, p, utilityWidth, buttonSize)
@@ -180,8 +180,8 @@ func (c *Controller) renderCompactNavigation(u *ui.Context, p theme.Palette, ope
 		ui.Column(u).FillWidth().Children(func() {
 			ui.Row(u).Height(56).Padding(0, 10, 0, 16).Gap(8).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
-				ui.Text(u, "工作台").Grow(1).FontSize(15).FontWeight(600).TextColor(p.TextPrimary)
-				if closeButton(u, p, "compact-nav-close", "关闭导航", 28).Clicked() {
+				ui.Text(u, trUI("工作台")).Grow(1).FontSize(15).FontWeight(600).TextColor(p.TextPrimary)
+				if closeButton(u, p, "compact-nav-close", trUI("关闭导航"), 28).Clicked() {
 					closeNav()
 				}
 			})
@@ -189,7 +189,7 @@ func (c *Controller) renderCompactNavigation(u *ui.Context, p theme.Palette, ope
 				ui.Column(u).FillWidth().Padding(10, 12, 12, 12).Gap(4).Children(func() {
 					active := c.FocusedSession()
 					for i, screen := range workbenchDestinations {
-						renderBraunTrayNavRow(u, p, fmt.Sprintf("compact-hub-%d", i), screen.icon, screen.name, "", active == nil && c.HubSection == i, func() {
+						renderBraunTrayNavRow(u, p, fmt.Sprintf("compact-hub-%d", i), screen.icon, trUI(screen.name), "", active == nil && c.HubSection == i, func() {
 							c.SwitchActiveTab(0)
 							c.SwitchHubSection(i)
 							closeNav()
@@ -206,7 +206,7 @@ func (c *Controller) renderCompactNavigation(u *ui.Context, p theme.Palette, ope
 						}
 					}
 					ui.Row(u).FillWidth().MarginTop(6).PaddingLeft(8).Children(func() {
-						ui.Text(u, "会话").FontSize(11.5).TextColor(p.TextMuted).FontWeight(600)
+						ui.Text(u, trUI("会话")).FontSize(11.5).TextColor(p.TextMuted).FontWeight(600)
 					})
 					for i, tab := range c.Sessions {
 						tabIdx := i + 1
@@ -218,9 +218,9 @@ func (c *Controller) renderCompactNavigation(u *ui.Context, p theme.Palette, ope
 								if c.BroadcastMode {
 									selected = tab.InBroadcast
 									if selected {
-										badge = "已选"
+										badge = trUI("已选")
 									} else {
-										badge = "未选"
+										badge = trUI("未选")
 									}
 								}
 								renderBraunTrayNavRow(u, p, "compact-switch-"+tab.ID, theme.IconTerminal, name, badge, selected, func() {
@@ -232,13 +232,13 @@ func (c *Controller) renderCompactNavigation(u *ui.Context, p theme.Palette, ope
 									closeNav()
 								})
 							})
-							closeButton(u, p, "compact-end-"+tab.ID, "关闭会话 "+name, 28).OnClick(func() {
+							closeButton(u, p, "compact-end-"+tab.ID, trUI("关闭会话 ")+name, 28).OnClick(func() {
 								closeNav()
 								c.RequestCloseTab(c.sessionTabIndex(tab))
 							})
 						})
 					}
-					renderBraunTrayNavRow(u, p, "compact-local", theme.IconPlus, "新建本机终端", "", false, func() {
+					renderBraunTrayNavRow(u, p, "compact-local", theme.IconPlus, trUI("新建本机终端"), "", false, func() {
 						closeNav()
 						c.OpenLocalShellTab()
 					})
@@ -251,7 +251,7 @@ func (c *Controller) renderCompactNavigation(u *ui.Context, p theme.Palette, ope
 				})
 			})
 		})
-	}, "工作台导航")
+	}, trUI("工作台导航"))
 }
 
 func (c *Controller) renderCompactSessionHeader(u *ui.Context, p theme.Palette, tab *SessionTab, inDetachedWin bool) {
@@ -279,7 +279,7 @@ func (c *Controller) renderCompactSessionHeader(u *ui.Context, p theme.Palette, 
 		ui.Row(u).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Column(u).Grow(1).MinWidth(0).Children(func() { c.renderSessionModes(u, p, tab) })
 			if c.StageMode == 0 {
-				find := splitIconButton(u, p, "compact-term-find", "查找终端 (Ctrl+F)", theme.IconSearch).Selected(c.TermFindOpen)
+				find := splitIconButton(u, p, "compact-term-find", c.shortcutHint(trUI("查找终端 (Ctrl+F)"), "Ctrl+F"), theme.IconSearch).Selected(c.TermFindOpen)
 				if c.TermFindOpen {
 					find.Background(p.RowSelect)
 				}
@@ -301,7 +301,7 @@ func (c *Controller) renderCompactHostRow(u *ui.Context, p theme.Palette, bg ui.
 		Radius(9).Background(bg).Border(1, p.BorderSubtle).AlignItems(ui.Center)
 	open := ui.Local(card, "host-actions", func() bool { return false })
 	card.Children(func() {
-		connect := ui.ButtonBase(u.Key("compact-connect-"+cn.ID)).Label("连接主机 "+name).Background(ui.Transparent).
+		connect := ui.ButtonBase(u.Key("compact-connect-"+cn.ID)).Label(trUI("连接主机 ")+name).Background(ui.Transparent).
 			AccessSelected(selected).Grow(1).MinWidth(0).MinHeight(compactControlSize).Padding(5, 8).
 			Gap(8).Radius(7).AlignItems(ui.Center).FocusRingColor(p.Accent)
 		switch {
@@ -331,7 +331,7 @@ func (c *Controller) renderCompactHostRow(u *ui.Context, p theme.Palette, bg ui.
 		c.renderHostNewConnectionButton(u, p, cn, idx, name, size, size)
 		menu := ui.MenuBase(u.Key("compact-host-menu-"+cn.ID), open)
 		trigger := applyPressMicro(menu.Trigger.Size(compactControlSize, compactControlSize).Shrink(0).
-			Label("主机操作 " + name).Radius(7).AlignItems(ui.Center).Justify(ui.Center))
+			Label(trUI("主机操作 ") + name).Radius(7).AlignItems(ui.Center).Justify(ui.Center))
 		if trigger.Hovered() || trigger.Pressed() || *open {
 			trigger.Background(p.Hover)
 		}

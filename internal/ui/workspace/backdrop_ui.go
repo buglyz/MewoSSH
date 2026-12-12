@@ -320,20 +320,20 @@ func (c *Controller) chooseWallpaper() {
 	go func() {
 		// v0.11.1 calls the native OpenFile UI through Dialog.Open.
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent: win, Title: "选择壁纸",
-			Filters: []mygo.FileFilter{{Name: "图片", Extensions: []string{"png", "jpg", "jpeg", "webp", "gif"}}},
+			Parent: win, Title: trUI("选择壁纸"),
+			Filters: []mygo.FileFilter{{Name: trUI("图片"), Extensions: []string{"png", "jpg", "jpeg", "webp", "gif"}}},
 		})
 		if err != nil || len(paths) == 0 {
 			c.PostUI(func() {
 				c.wallpaperImporting = false
 				if err != nil {
-					c.PushToast(ToastError, "打开图片选择器失败")
+					c.PushToast(ToastError, trUI("打开图片选择器失败"))
 				}
 			})
 			return
 		}
 		c.PostUI(func() {
-			tid := c.PushToast(ToastLoading, "正在导入壁纸…")
+			tid := c.PushToast(ToastLoading, trUI("正在导入壁纸…"))
 			go func() {
 				path, err := mgr.ImportFile(paths[0])
 				if err == nil {
@@ -345,13 +345,13 @@ func (c *Controller) chooseWallpaper() {
 					c.wallpaperImporting = false
 					if err != nil {
 						msg := vault.RedactDisplay(vault.SanitizeLogText(err.Error()), c.PrivacyMask)
-						c.FinishToast(tid, ToastError, "导入壁纸失败："+msg)
+						c.FinishToast(tid, ToastError, trUI("导入壁纸失败：")+msg)
 						return
 					}
 					cfg := c.backdropConfig()
 					cfg.WallpaperPath = path
 					c.SetBackdropConfig(cfg)
-					c.FinishToast(tid, ToastSuccess, "已导入壁纸")
+					c.FinishToast(tid, ToastSuccess, trUI("已导入壁纸"))
 				})
 			}()
 		})

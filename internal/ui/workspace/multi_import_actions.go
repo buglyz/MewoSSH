@@ -28,13 +28,13 @@ func (c *Controller) PickMultiImportSource(kind core.ImportSourceKind, pickDir b
 		return
 	}
 	c.MultiImport.picking = true
-	opts := mygo.OpenDialogOptions{Parent: c.Win, Title: "选择主机配置目录", Directory: pickDir}
+	opts := mygo.OpenDialogOptions{Parent: c.Win, Title: trUI("选择主机配置目录"), Directory: pickDir}
 	if !pickDir {
-		opts.Title = "选择主机配置文件"
+		opts.Title = trUI("选择主机配置文件")
 		opts.Filters = []mygo.FileFilter{
-			{Name: "主机配置文件", Extensions: []string{"mxtsessions", "ini", "yaml", "yml", "sessions", "csv", "json", "xsh", "reg", "config"}},
+			{Name: trUI("主机配置文件"), Extensions: []string{"mxtsessions", "ini", "yaml", "yml", "sessions", "csv", "json", "xsh", "reg", "config"}},
 			// OpenSSH's extensionless `config` also needs this filter.
-			{Name: "所有文件", Extensions: []string{"*"}},
+			{Name: trUI("所有文件"), Extensions: []string{"*"}},
 		}
 	}
 	go func() {
@@ -42,7 +42,7 @@ func (c *Controller) PickMultiImportSource(kind core.ImportSourceKind, pickDir b
 		c.PostUI(func() {
 			c.MultiImport.picking = false
 			if err != nil {
-				c.MultiImport.ErrorMsg = "打开文件选择器失败：" + err.Error()
+				c.MultiImport.ErrorMsg = trUI("打开文件选择器失败：") + err.Error()
 			} else if len(paths) > 0 {
 				c.ScanMultiImportPathAsync(paths[0], kind)
 			}
@@ -63,7 +63,7 @@ func (c *Controller) ScanMultiImportPathAsync(path string, kind core.ImportSourc
 		c.PostUI(func() {
 			if err != nil {
 				c.MultiImport.Scanning = false
-				c.MultiImport.ErrorMsg = "扫描失败：" + err.Error()
+				c.MultiImport.ErrorMsg = trUI("扫描失败：") + err.Error()
 				return
 			}
 			c.MultiImport.ApplyBatchResult(path, batch)
@@ -102,7 +102,7 @@ func (c *Controller) ScanLocalSSHConfigIntoMultiImport() {
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		c.MultiImport.ErrorMsg = "无法找到本机 SSH 配置目录"
+		c.MultiImport.ErrorMsg = trUI("无法找到本机 SSH 配置目录")
 		return
 	}
 	c.ScanMultiImportPathAsync(filepath.Join(home, ".ssh", "config"), core.ImportSourceSSHConfig)
@@ -152,9 +152,9 @@ func (c *Controller) ConfirmMultiImportAsync(selected []core.ImportedSession) {
 		}
 		conns, connErr := c.Store.ListConnections(ctx)
 		keys, keyErr := c.Store.ListSSHKeys(ctx)
-		summary := fmt.Sprintf("新增 %d / 更新 %d", added, updated)
+		summary := fmt.Sprintf(trUI("新增 %d / 更新 %d"), added, updated)
 		if skippedKeys > 0 {
-			summary += fmt.Sprintf(" · 跳过 %d 项私钥", skippedKeys)
+			summary += fmt.Sprintf(trUI(" · 跳过 %d 项私钥"), skippedKeys)
 		}
 		c.PostUI(func() {
 			c.MultiImport.Importing = false
@@ -169,10 +169,10 @@ func (c *Controller) ConfirmMultiImportAsync(selected []core.ImportedSession) {
 				c.RefreshTrayMenu()
 			}
 			if failed > 0 {
-				summary += fmt.Sprintf(" / 失败 %d", failed)
+				summary += fmt.Sprintf(trUI(" / 失败 %d"), failed)
 			}
 			if connErr != nil || keyErr != nil {
-				summary += " · 列表刷新失败"
+				summary += trUI(" · 列表刷新失败")
 			}
 			if failed > 0 || connErr != nil || keyErr != nil {
 				c.MultiImport.ErrorMsg = summary
@@ -180,7 +180,7 @@ func (c *Controller) ConfirmMultiImportAsync(selected []core.ImportedSession) {
 				return
 			}
 			c.MultiImport.Open = false
-			c.PushToast(ToastSuccess, "导入完成："+summary)
+			c.PushToast(ToastSuccess, trUI("导入完成：")+summary)
 		})
 	}()
 }

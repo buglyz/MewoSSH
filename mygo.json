@@ -1,11 +1,17 @@
 {
   "name": "MewoSSH",
   "identifier": "dev.mewossh.app",
-  "version": "2.0.6",
+  "version": "2.0.7",
   "main": "./cmd/mewossh",
   "icon": "assets/mewossh_icon.png",
   "urlSchemes": ["mewossh"],
   "resources": ["assets/fonts/licenses"],
+  "linux": {
+    "webview": false,
+    "command": "mewossh",
+    "comment": "SSH and SFTP workbench",
+    "categories": ["Network", "RemoteAccess"]
+  },
   "macos": {
     "minimumSystemVersion": "13.0"
   }

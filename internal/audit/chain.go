@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"mewossh/internal/vault"
@@ -40,15 +42,48 @@ type Entry struct {
 
 // Logger appends under a file lock shared by the desktop, CLI and MCP processes.
 type Logger struct {
-	path string
+	path     string
+	mu       sync.Mutex
+	verified verifiedPrefix
 }
 
 func NewLogger(path string) *Logger {
 	return &Logger{path: path}
 }
 
+// A process-local checkpoint is published only after the locked file was
+// verified and synced. Re-read every prefix byte before trusting it: length
+// or timestamps alone would allow an in-place edit to evade verification.
+type verifiedPrefix struct {
+	size   int64
+	digest []byte
+	count  int
+	last   string
+}
+
+func (l *Logger) verifyForAppend(f *os.File, h hash.Hash) (VerifyResult, string, error) {
+	start, last := 0, genesisHash
+	if cached := l.verified; cached.size > 0 {
+		n, err := io.CopyN(h, f, cached.size)
+		if err != nil && err != io.EOF {
+			return VerifyResult{}, "", err
+		}
+		if n == cached.size && bytes.Equal(h.Sum(nil), cached.digest) {
+			start, last = cached.count, cached.last
+		} else {
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				return VerifyResult{}, "", err
+			}
+			h.Reset()
+		}
+	}
+	return verifyFrom(io.TeeReader(f, h), start, last, nil)
+}
+
 // Append verifies and extends the chain while holding the same exclusive lock.
 func (l *Logger) Append(entry Entry) (Entry, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return Entry{}, err
@@ -57,14 +92,16 @@ func (l *Logger) Append(entry Entry) (Entry, error) {
 	if err := lockAuditFile(f, true); err != nil {
 		return Entry{}, err
 	}
-	result, lastHash, err := verify(f, nil)
+	prefix := sha256.New()
+	result, lastHash, err := l.verifyForAppend(f, prefix)
 	if err != nil {
 		return Entry{}, err
 	}
 	if !result.Valid {
 		return Entry{}, &chainIssue{result.BrokenAtSeq, result.Reason}
 	}
-	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+	size, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
 		return Entry{}, err
 	}
 
@@ -91,12 +128,15 @@ func (l *Logger) Append(entry Entry) (Entry, error) {
 		return Entry{}, err
 	}
 
-	if _, err := f.Write(append(line, '\n')); err != nil {
+	line = append(line, '\n')
+	if _, err := f.Write(line); err != nil {
 		return Entry{}, err
 	}
 	if err := f.Sync(); err != nil {
 		return Entry{}, err
 	}
+	_, _ = prefix.Write(line)
+	l.verified = verifiedPrefix{size: size + int64(len(line)), digest: prefix.Sum(nil), count: result.Count + 1, last: entry.Hash}
 	return entry, nil
 }
 
@@ -187,9 +227,12 @@ func VerifyAndQuery(path string, f QueryFilter) (VerifyResult, []Entry, error) {
 }
 
 func verify(r io.Reader, visit func(Entry) error) (VerifyResult, string, error) {
-	lastHash := genesisHash
-	var result VerifyResult
-	err := walkEntries(r, func(e Entry) error {
+	return verifyFrom(r, 0, genesisHash, visit)
+}
+
+func verifyFrom(r io.Reader, start int, lastHash string, visit func(Entry) error) (VerifyResult, string, error) {
+	result := VerifyResult{Count: start}
+	err := walkEntriesFrom(r, uint64(start)+1, func(e Entry) error {
 		seq := uint64(result.Count) + 1
 		if e.Seq != seq {
 			return &chainIssue{seq, "sequence discontinuity"}
@@ -247,8 +290,12 @@ func readAuditFile(path string, read func(io.Reader) error) error {
 }
 
 func walkEntries(r io.Reader, visit func(Entry) error) error {
-	reader := bufio.NewReader(r)
-	for seq := uint64(1); ; seq++ {
+	return walkEntriesFrom(r, 1, visit)
+}
+
+func walkEntriesFrom(r io.Reader, seq uint64, visit func(Entry) error) error {
+	reader := bufio.NewReaderSize(r, 64*1024)
+	for ; ; seq++ {
 		line, err := reader.ReadBytes('\n')
 		if err == io.EOF {
 			if len(line) != 0 {

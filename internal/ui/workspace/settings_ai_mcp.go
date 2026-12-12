@@ -95,12 +95,11 @@ func RenderMCPSettingsPage(u *ui.Context, p theme.Palette, st *MCPSettingsState,
 	if compactWorkspace(u) {
 		gap = 14
 	}
-	page := ui.Column(u.Key("settings-mcp")).FillWidth().MinWidth(0).Gap(gap)
+	page := ui.Column(u.Key("settings-mcp")).Label(trUI("MCP 与审计")).FillWidth().MinWidth(0).Gap(gap)
 	slide := ui.Local(page, "subtab-motion", func() settingsSlide { return settingsSlide{index: st.Subtab} })
 	page.Children(func() {
 		ui.Column(u).FillWidth().AlignItems(ui.Start).Gap(12).Children(func() {
-			renderSettingsPaneHeader(u, sp, "MCP 与审计", "向外部 Agent 客户端开放受控 SSH / SFTP 能力，支持一键导入配置与防篡改哈希链审计。", nil)
-			mcpSettingsSegments(u, sp, "mcp-settings-subtab", []string{"权限与主机", "一键接入", "工具与能力", "审计日志"}, st.Subtab, func(i int) {
+			mcpSettingsSegments(u, sp, "mcp-settings-subtab", []string{trUI("权限与主机"), trUI("一键接入"), trUI("工具与能力"), trUI("审计日志")}, st.Subtab, func(i int) {
 				if i == st.Subtab {
 					return
 				}
@@ -166,18 +165,18 @@ func mcpSettingsSegments(u *ui.Context, sp settingsPalette, key string, labels [
 func renderMCPSettingsPermissions(u *ui.Context, sp settingsPalette, st *MCPSettingsState, cb MCPSettingsCallbacks) {
 	next := st.Settings
 	disabled := st.BusySave || cb.OnUpdateSettings == nil
-	renderSettingsSection(u, sp, "01", "服务总开关", func() {
+	renderSettingsSection(u, sp, theme.IconZap, trUI("服务总开关"), func() {
 		ui.Row(u).AlignItems(ui.Center).Gap(8).Children(func() {
-			label, ink := "本地 MCP 未启用", sp.TextSecondary
+			label, ink := trUI("本地 MCP 未启用"), sp.TextSecondary
 			if st.BusySave {
-				label = "正在保存…"
+				label = trUI("正在保存…")
 			} else if next.Enabled {
-				label, ink = "本地 MCP 已启用", sp.Success
+				label, ink = trUI("本地 MCP 已启用"), sp.Success
 			}
 			renderSettingsPill(u, sp, label, ink)
-			testLabel := "自检服务"
+			testLabel := trUI("自检服务")
 			if st.SelfTestBusy {
-				testLabel = "自检中…"
+				testLabel = trUI("自检中…")
 			}
 			if settingsButton(u, sp, "mcp-self-test", testLabel, settingsNeutral, nil, st.SelfTestBusy,
 				cb.OnSelfTest == nil || st.BusySave || st.BusyHostID != "" || st.BusyAllHosts).Clicked() {
@@ -185,9 +184,9 @@ func renderMCPSettingsPermissions(u *ui.Context, sp settingsPalette, st *MCPSett
 			}
 		})
 	}, func() {
-		const label = "启用本地 MCP"
+		label := trUI("启用本地 MCP")
 		if mcpSwitchRow(u, sp, "mcp-enabled", label, next.Enabled, false, disabled, true, func() {
-			renderSettingsRowInfo(u, sp, label, "外部 Agent 通过本机 stdio 启动 MewoSSH 服务。", nil)
+			renderSettingsRowInfo(u, sp, label, trUI("允许本机 Agent 接入"), nil)
 		}).Clicked() {
 			next.Enabled = !next.Enabled
 			cb.OnUpdateSettings(next)
@@ -202,10 +201,10 @@ func renderMCPSettingsPermissions(u *ui.Context, sp settingsPalette, st *MCPSett
 		flag               *bool
 		danger             bool
 	}{
-		{"credentials", "允许使用已保存凭据", "使用凭据库中的认证信息自动连接主机", &next.AllowSavedCredentials, false},
-		{"exec", "允许执行远端 SSH 命令", "开放 run_command 远端 Shell 命令执行", &next.AllowExec, false},
-		{"files", "允许 SFTP 文件读写与传输", "开放远端文件写入、创建目录、重命名、删除与上传下载", &next.AllowFileTransfer, false},
-		{"sudo", "允许 sudo / 切换用户运行", "开放提权和指定用户身份执行", &next.AllowSudo, true},
+		{"credentials", trUI("允许使用已保存凭据"), trUI("使用凭据库中的认证信息自动连接主机"), &next.AllowSavedCredentials, false},
+		{"exec", trUI("允许执行远端 SSH 命令"), trUI("开放 run_command 远端 Shell 命令执行"), &next.AllowExec, false},
+		{"files", trUI("允许 SFTP 文件读写与传输"), trUI("开放远端文件写入、创建目录、重命名、删除与上传下载"), &next.AllowFileTransfer, false},
+		{"sudo", trUI("允许 sudo / 切换用户运行"), trUI("开放提权和指定用户身份执行"), &next.AllowSudo, true},
 	}
 	count := 0
 	for _, perm := range perms {
@@ -213,8 +212,8 @@ func renderMCPSettingsPermissions(u *ui.Context, sp settingsPalette, st *MCPSett
 			count++
 		}
 	}
-	renderSettingsSection(u, sp, "02", "能力授权范围", func() {
-		renderSettingsPill(u, sp, fmt.Sprintf("已勾选 %d / 4 项", count), sp.TextMuted)
+	renderSettingsSection(u, sp, theme.IconShield, trUI("能力授权范围"), func() {
+		renderSettingsPill(u, sp, fmt.Sprintf(trUI("已勾选 %d / 4 项"), count), sp.TextMuted)
 	}, func() {
 		for i, perm := range perms {
 			if mcpPermissionSwitch(u, sp, "mcp-"+perm.key, perm.label, perm.detail, *perm.flag, perm.danger,
@@ -239,7 +238,7 @@ func mcpPermissionSwitch(u *ui.Context, sp settingsPalette, key, label, detail s
 		var badge func()
 		if danger {
 			infoPalette.TextPrimary = sp.Danger
-			badge = func() { renderSettingsPill(u, sp, "高危", sp.Danger) }
+			badge = func() { renderSettingsPill(u, sp, trUI("高危"), sp.Danger) }
 		}
 		renderSettingsRowInfo(u, infoPalette, label, description, badge)
 	})
@@ -274,16 +273,16 @@ func renderMCPSelfTestResult(u *ui.Context, sp settingsPalette, result mcp.SelfT
 	settingsRowRule(ui.Column(u).FillWidth().MinWidth(0).Gap(6).Padding(12, 16), sp, false).Children(func() {
 		ui.Row(u).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 			if result.OK {
-				renderSettingsPill(u, sp, "自检通过", sp.Success)
+				renderSettingsPill(u, sp, trUI("自检通过"), sp.Success)
 			} else {
-				renderSettingsPill(u, sp, "自检异常", sp.Danger)
+				renderSettingsPill(u, sp, trUI("自检异常"), sp.Danger)
 			}
 			if result.ServerVersion != "" {
-				ui.Text(u, "服务版本 "+aiDisplayText(result.ServerVersion, privacy)).FontSize(11.5).TextColor(sp.TextMuted)
+				ui.Text(u, trUI("服务版本 ")+aiDisplayText(result.ServerVersion, privacy)).FontSize(11.5).TextColor(sp.TextMuted)
 			}
 		})
 		if result.ProtocolVersion != "" {
-			ui.Text(u, fmt.Sprintf("协议 %s · %d 个工具 · %d 项资源 · %d 个模板 · 耗时 %d ms · 已授权 %d 台主机",
+			ui.Text(u, fmt.Sprintf(trUI("协议 %s · %d 个工具 · %d 项资源 · %d 个模板 · 耗时 %d ms · 已授权 %d 台主机"),
 				result.ProtocolVersion, result.ToolCount, result.ResourceCount, result.PromptCount, result.LatencyMs, result.ApprovedHosts)).
 				MinWidth(0).FontSize(12).LineHeight(1.4).TextColor(sp.TextSecondary)
 		}
@@ -305,24 +304,24 @@ func renderMCPHostPermissions(u *ui.Context, sp settingsPalette, st *MCPSettings
 	busy := st.BusyAllHosts || st.BusyHostID != ""
 	status := func() {
 		if st.BusyAllHosts {
-			renderSettingsPill(u, sp, "正在保存…", sp.TextSecondary)
+			renderSettingsPill(u, sp, trUI("正在保存…"), sp.TextSecondary)
 		} else {
-			renderSettingsPill(u, sp, fmt.Sprintf("已授权 %d / %d 台主机", count, len(cb.Hosts)), sp.TextSecondary)
+			renderSettingsPill(u, sp, fmt.Sprintf(trUI("已授权 %d / %d 台主机"), count, len(cb.Hosts)), sp.TextSecondary)
 		}
 	}
 	actions := func() {
 		ui.Row(u).Gap(8).AlignItems(ui.Center).Children(func() {
-			if settingsButton(u, sp, "mcp-allow-all-hosts", "全部允许", settingsGhost, nil, false,
+			if settingsButton(u, sp, "mcp-allow-all-hosts", trUI("全部允许"), settingsGhost, nil, false,
 				busy || cb.OnSetAllHostsMCP == nil || count == len(cb.Hosts)).Height(28).Clicked() {
 				cb.OnSetAllHostsMCP(true)
 			}
-			if settingsButton(u, sp, "mcp-deny-all-hosts", "全部关闭", settingsGhost, nil, false,
+			if settingsButton(u, sp, "mcp-deny-all-hosts", trUI("全部关闭"), settingsGhost, nil, false,
 				busy || cb.OnSetAllHostsMCP == nil || count == 0).Height(28).Clicked() {
 				cb.OnSetAllHostsMCP(false)
 			}
 		})
 	}
-	renderSettingsSection(u, sp, "03", "已授权主机", func() {
+	renderSettingsSection(u, sp, theme.IconServer, trUI("已授权主机"), func() {
 		if compactWorkspace(u) && len(cb.Hosts) != 0 {
 			ui.Column(u).Gap(4).AlignItems(ui.End).Children(func() { status(); actions() })
 			return
@@ -335,7 +334,7 @@ func renderMCPHostPermissions(u *ui.Context, sp settingsPalette, st *MCPSettings
 		})
 	}, func() {
 		if len(cb.Hosts) == 0 {
-			mcpSectionMessage(u, sp, "暂无已保存主机，添加服务器后可在此授权给 MCP。", true, sp.TextMuted)
+			mcpSectionMessage(u, sp, trUI("暂无已保存主机，添加服务器后可在此授权给 MCP。"), true, sp.TextMuted)
 			return
 		}
 		for i, conn := range cb.Hosts {
@@ -349,16 +348,16 @@ func renderMCPHostRow(u *ui.Context, sp settingsPalette, st *MCPSettingsState, c
 	if name == "" {
 		name, addr = addr, ""
 	}
-	if mcpSwitchRow(u, sp, "mcp-host-"+conn.ID, "允许 MCP 访问 "+name, conn.AllowMCP, false,
+	if mcpSwitchRow(u, sp, "mcp-host-"+conn.ID, trUI("允许 MCP 访问 ")+name, conn.AllowMCP, false,
 		busy || cb.OnToggleHostMCP == nil, first, func() {
 			ui.Column(u).Grow(1).MinWidth(0).Gap(3).Children(func() {
 				ui.Row(u).Wrap().Gap(7).AlignItems(ui.Center).Children(func() {
 					ui.Text(u, name).MinWidth(0).FontSize(13).FontWeight(500).TextColor(sp.TextPrimary)
 					if len(conn.JumpChain) != 0 {
-						renderSettingsPill(u, sp, "跳板", sp.TextMuted)
+						renderSettingsPill(u, sp, trUI("跳板"), sp.TextMuted)
 					}
 					if st.BusyHostID == conn.ID {
-						renderSettingsPill(u, sp, "正在保存…", sp.TextMuted)
+						renderSettingsPill(u, sp, trUI("正在保存…"), sp.TextMuted)
 					}
 				})
 				if addr != "" {
@@ -413,14 +412,14 @@ func renderMCPClients(u *ui.Context, sp settingsPalette, st *MCPSettingsState, c
 			installed++
 		}
 	}
-	renderSettingsSection(u, sp, "01", "一键导入到本机 Agent", func() {
+	renderSettingsSection(u, sp, theme.IconDownload, trUI("一键导入到本机 Agent"), func() {
 		ui.Row(u).Gap(8).AlignItems(ui.Center).Children(func() {
 			if st.ClientsLoaded {
-				renderSettingsPill(u, sp, fmt.Sprintf("已接入 %d / %d", installed, len(st.Clients)), sp.TextMuted)
+				renderSettingsPill(u, sp, fmt.Sprintf(trUI("已接入 %d / %d"), installed, len(st.Clients)), sp.TextMuted)
 			}
-			label := "重新检测"
+			label := trUI("重新检测")
 			if st.ClientsLoading {
-				label = "检测中…"
+				label = trUI("检测中…")
 			}
 			if settingsButton(u, sp, "mcp-refresh-clients", label, settingsNeutral, nil, st.ClientsLoading,
 				st.BusyClientID != "" || cb.OnRefreshClients == nil).Clicked() {
@@ -432,9 +431,9 @@ func renderMCPClients(u *ui.Context, sp settingsPalette, st *MCPSettingsState, c
 			renderMCPClientRow(u.Key(client.ID), sp, st, cb, client, i == 0)
 		}
 		if len(st.Clients) == 0 {
-			label := "待检测本机 Agent"
+			label := trUI("待检测本机 Agent")
 			if st.ClientsLoading {
-				label = "正在检测本机 Agent…"
+				label = trUI("正在检测本机 Agent…")
 			}
 			mcpSectionMessage(u, sp, label, true, sp.TextMuted)
 		}
@@ -446,14 +445,14 @@ func renderMCPClients(u *ui.Context, sp settingsPalette, st *MCPSettingsState, c
 			settingsRowRule(ui.Column(u).FillWidth().MinWidth(0).Padding(12, 16).Gap(4), sp, false).Children(func() {
 				ui.Text(u, aiDisplayText(st.ClientStatusMsg, cb.PrivacyMask)).FontSize(12.5).TextColor(ink)
 				if st.clientBackup != "" {
-					mcpMonoLine(u, sp, cb, "备份："+mcpDisplayConfigPath(st.clientBackup, cb.PrivacyMask))
+					mcpMonoLine(u, sp, cb, trUI("备份：")+mcpDisplayConfigPath(st.clientBackup, cb.PrivacyMask))
 				}
 				if st.clientDetail != "" && !cb.PrivacyMask {
 					ui.Text(u, aiDisplayText(st.clientDetail, false)).MinWidth(0).FontSize(12).TextColor(sp.TextSecondary)
 				}
 			})
 		})
-		mcpSectionMessage(u, sp, "仅合并 mewossh 配置，保留其他服务和 TOML 注释。改动前备份已有配置（.mewossh.bak），接入后重启 Agent。", false, sp.TextSecondary)
+		mcpSectionMessage(u, sp, trUI("仅合并 mewossh 配置，保留其他服务和 TOML 注释。改动前备份已有配置（.mewossh.bak），接入后重启 Agent。"), false, sp.TextSecondary)
 	})
 }
 
@@ -469,15 +468,15 @@ func renderMCPClientRow(u *ui.Context, sp settingsPalette, st *MCPSettingsState,
 				ui.Text(u, client.Name).MinWidth(0).FontSize(13).FontWeight(500).TextColor(sp.TextPrimary)
 				switch {
 				case client.Status == mcp.StatusInstalled:
-					renderSettingsPill(u, sp, "已接入", sp.Success)
+					renderSettingsPill(u, sp, trUI("已接入"), sp.Success)
 				case client.Status == mcp.StatusNeedsUpdate:
-					renderSettingsPill(u, sp, "需更新", sp.Warning)
+					renderSettingsPill(u, sp, trUI("需更新"), sp.Warning)
 				case invalid:
-					renderSettingsPill(u, sp, "配置异常", sp.Danger)
+					renderSettingsPill(u, sp, trUI("配置异常"), sp.Danger)
 				case client.Detected:
-					renderSettingsPill(u, sp, "已检测", sp.Accent)
+					renderSettingsPill(u, sp, trUI("已检测"), sp.Accent)
 				default:
-					renderSettingsPill(u, sp, "未接入", sp.TextSecondary)
+					renderSettingsPill(u, sp, trUI("未接入"), sp.TextSecondary)
 				}
 				renderSettingsPill(u, sp, strings.ToUpper(client.Format), sp.TextMuted)
 			})
@@ -485,7 +484,7 @@ func renderMCPClientRow(u *ui.Context, sp settingsPalette, st *MCPSettingsState,
 				mcpMonoLine(u, sp, cb, mcpDisplayConfigPath(client.ConfigPath, cb.PrivacyMask))
 			}
 			if invalid && client.Error != "" {
-				detail := "配置文件无法解析或读取"
+				detail := trUI("配置文件无法解析或读取")
 				if !cb.PrivacyMask {
 					detail = aiDisplayText(client.Error, false)
 				}
@@ -494,19 +493,19 @@ func renderMCPClientRow(u *ui.Context, sp settingsPalette, st *MCPSettingsState,
 		})
 		ui.Row(u).Wrap().Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
 			if invalid {
-				renderSettingsPill(u, sp, "请先修复原配置", sp.TextMuted)
+				renderSettingsPill(u, sp, trUI("请先修复原配置"), sp.TextMuted)
 				return
 			}
 			if st.BusyClientID == client.ID {
-				settingsButton(u, sp, "busy", "处理中…", settingsNeutral, nil, true, true)
+				settingsButton(u, sp, "busy", trUI("处理中…"), settingsNeutral, nil, true, true)
 				return
 			}
-			label, kind := "一键导入", settingsPrimary
+			label, kind := trUI("一键导入"), settingsPrimary
 			switch client.Status {
 			case mcp.StatusNeedsUpdate:
-				label = "更新配置"
+				label = trUI("更新配置")
 			case mcp.StatusInstalled:
-				label, kind = "重新导入", settingsNeutral
+				label, kind = trUI("重新导入"), settingsNeutral
 			}
 			busy := st.BusyClientID != "" || st.ClientsLoading
 			if settingsButton(u, sp, "install", label, kind, nil, false, busy || cb.OnInstallClient == nil).
@@ -514,8 +513,8 @@ func renderMCPClientRow(u *ui.Context, sp settingsPalette, st *MCPSettingsState,
 				cb.OnInstallClient(client.ID)
 			}
 			if (client.Status == mcp.StatusInstalled || client.Status == mcp.StatusNeedsUpdate) &&
-				settingsButton(u, sp, "remove", "移除", settingsGhost, nil, false, busy || cb.OnUninstallClient == nil).
-					Label("移除 "+client.Name).Clicked() {
+				settingsButton(u, sp, "remove", trUI("移除"), settingsGhost, nil, false, busy || cb.OnUninstallClient == nil).
+					Label(trUI("移除 ")+client.Name).Clicked() {
 				cb.OnUninstallClient(client.ID)
 			}
 		})
@@ -564,7 +563,7 @@ func (st *MCPSettingsState) clientSnippet(privacy bool) string {
 		}
 		endpoint := url.String()
 		if privacy {
-			bridge, endpoint = "〈本机桥接命令〉", "〈本机 SSE 地址〉"
+			bridge, endpoint = trUI("〈本机桥接命令〉"), trUI("〈本机 SSE 地址〉")
 		}
 		return mcpSnippet(mcpServerConfig{Command: bridge, Args: []string{endpoint, "--transport", "sse-only"}})
 	}
@@ -575,7 +574,7 @@ func (st *MCPSettingsState) clientSnippet(privacy bool) string {
 	if privacy {
 		exe = mcpDisplayConfigPath(exe, true)
 		if dir != "" {
-			dir = "〈资料目录〉"
+			dir = trUI("〈资料目录〉")
 		}
 	}
 	if st.TargetClient == mcpSnippetTOML {
@@ -585,13 +584,13 @@ func (st *MCPSettingsState) clientSnippet(privacy bool) string {
 }
 
 func renderMCPClientConfig(u *ui.Context, sp settingsPalette, st *MCPSettingsState, cb MCPSettingsCallbacks) {
-	renderSettingsSection(u, sp, "02", "手动配置生成", nil, func() {
+	renderSettingsSection(u, sp, theme.IconFileCode, trUI("手动配置生成"), nil, func() {
 		selected := st.TargetClient
 		if st.UseSSE {
 			selected = mcpSnippetSSE
 		}
-		renderSettingsStackedRow(u, sp, "配置格式", "", true, func() {
-			mcpSettingsSegments(u, sp, "mcp-client-target", []string{"JSON（通用）", "TOML（Codex）", "SSE 桥接"}, selected, func(i int) {
+		renderSettingsStackedRow(u, sp, trUI("配置格式"), "", true, func() {
+			mcpSettingsSegments(u, sp, "mcp-client-target", []string{trUI("JSON（通用）"), "TOML（Codex）", trUI("SSE 桥接")}, selected, func(i int) {
 				if selected != i {
 					st.TargetClient, st.UseSSE, st.CopiedSnippet = i, i == mcpSnippetSSE, false
 				}
@@ -599,15 +598,15 @@ func renderMCPClientConfig(u *ui.Context, sp settingsPalette, st *MCPSettingsSta
 		})
 		renderSettingsReveal(u, "mcp-sse-options", selected == mcpSnippetSSE, func() {
 			renderSettingsStackedRow(u, sp, "", "", false, func() {
-				if mcpConfigField(u, sp, cb, "mcp-sse-endpoint", "本机 SSE 桥接地址", "http://localhost:19420/sse", &st.SSEEndpoint).Changed() {
+				if mcpConfigField(u, sp, cb, "mcp-sse-endpoint", trUI("本机 SSE 桥接地址"), "http://localhost:19420/sse", &st.SSEEndpoint).Changed() {
 					st.CopiedSnippet = false
 				}
 				if st.SSEEndpoint != "" {
 					if _, err := mcp.LoopbackURL(st.SSEEndpoint); err != nil {
-						ui.Text(u, "请输入有效的本机 SSE 地址").FontSize(12).TextColor(sp.Danger)
+						ui.Text(u, trUI("请输入有效的本机 SSE 地址")).FontSize(12).TextColor(sp.Danger)
 					}
 				}
-				if mcpConfigField(u, sp, cb, "mcp-sse-bridge", "已安装的 SSE → stdio 桥接命令", "例如：mcp-remote", &st.SSEBridge).Changed() {
+				if mcpConfigField(u, sp, cb, "mcp-sse-bridge", trUI("已安装的 SSE → stdio 桥接命令"), trUI("例如：mcp-remote"), &st.SSEBridge).Changed() {
 					st.CopiedSnippet = false
 				}
 			})
@@ -615,20 +614,20 @@ func renderMCPClientConfig(u *ui.Context, sp settingsPalette, st *MCPSettingsSta
 		snippet := st.clientSnippet(false)
 		renderSettingsStackedRow(u, sp, "", "", false, func() {
 			ui.Row(u).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
-				preview := "查看配置"
+				preview := trUI("查看配置")
 				if st.ShowJSON {
-					preview = "收起配置"
+					preview = trUI("收起配置")
 				}
 				if settingsDisclosureButton(u, sp, "mcp-config-preview", preview, st.ShowJSON, snippet == "").Clicked() {
 					st.ShowJSON = !st.ShowJSON
 				}
-				label := "复制配置"
+				label := trUI("复制配置")
 				if st.CopiedSnippet {
-					label = "已复制"
+					label = trUI("已复制")
 				}
 				button := settingsButton(u, sp, "mcp-copy-config", label, settingsPrimary, nil, false, snippet == "" || cb.OnCopyMCPConfig == nil)
 				if cb.PrivacyMask {
-					button.Tooltip("复制可用配置（含实际路径或地址）")
+					button.Tooltip(trUI("复制可用配置（含实际路径或地址）"))
 				}
 				if button.Clicked() {
 					st.CopiedSnippet = true
@@ -705,13 +704,13 @@ func renderMCPCodeBox(u *ui.Context, sp settingsPalette, file, format, snippet, 
 func renderMCPCapabilities(u *ui.Context, sp settingsPalette, st *MCPSettingsState, cb MCPSettingsCallbacks) {
 	tools := mcp.CatalogTools()
 	filters := func() {
-		mcpSettingsSegments(u, sp, "mcp-tools-filter", []string{"全部", "只读", "写入 / 执行"}, st.ToolsFilter,
+		mcpSettingsSegments(u, sp, "mcp-tools-filter", []string{trUI("全部"), trUI("只读"), trUI("写入 / 执行")}, st.ToolsFilter,
 			func(i int) { st.ToolsFilter = i })
 	}
 	compact := compactWorkspace(u)
-	renderSettingsSection(u, sp, "01", "MCP 工具列表", func() {
+	renderSettingsSection(u, sp, theme.IconCommand, trUI("MCP 工具列表"), func() {
 		ui.Row(u).Gap(8).AlignItems(ui.Center).Children(func() {
-			renderSettingsPill(u, sp, fmt.Sprintf("%d 个工具", len(tools)), sp.TextMuted)
+			renderSettingsPill(u, sp, fmt.Sprintf(trUI("%d 个工具"), len(tools)), sp.TextMuted)
 			if !compact {
 				filters()
 			}
@@ -729,15 +728,15 @@ func renderMCPCapabilities(u *ui.Context, sp settingsPalette, st *MCPSettingsSta
 			shown++
 		}
 		if shown == 0 {
-			mcpSectionMessage(u, sp, "暂无匹配的工具", !compact, sp.TextMuted)
+			mcpSectionMessage(u, sp, trUI("暂无匹配的工具"), !compact, sp.TextMuted)
 		}
 	})
-	renderSettingsSection(u, sp, "02", "MCP 资源与运维模板", nil, func() {
+	renderSettingsSection(u, sp, theme.IconSnippet, trUI("MCP 资源与运维模板"), nil, func() {
 		for i, resource := range mcp.CatalogResources() {
-			renderMCPCatalogItem(u.Key(resource.URI), sp, cb, "资源", resource.URI, resource.Description, i == 0)
+			renderMCPCatalogItem(u.Key(resource.URI), sp, cb, trUI("资源"), resource.URI, resource.Description, i == 0)
 		}
 		for _, prompt := range mcp.CatalogPrompts() {
-			renderMCPCatalogItem(u.Key(prompt.Name), sp, cb, "模板", prompt.Name, prompt.Description, false)
+			renderMCPCatalogItem(u.Key(prompt.Name), sp, cb, trUI("模板"), prompt.Name, prompt.Description, false)
 		}
 	})
 }
@@ -758,21 +757,21 @@ func renderMCPTool(u *ui.Context, sp settingsPalette, prefs mcp.Settings, cb MCP
 			switch tool.Permission {
 			case "exec", "sudo_optional":
 				enabled = enabled && prefs.AllowExec
-				renderSettingsPill(u, sp, "需命令权限", sp.Warning)
+				renderSettingsPill(u, sp, trUI("需命令权限"), sp.Warning)
 			case "file_transfer":
 				enabled = enabled && prefs.AllowFileTransfer
-				renderSettingsPill(u, sp, "需文件权限", sp.Warning)
+				renderSettingsPill(u, sp, trUI("需文件权限"), sp.Warning)
 			default:
 				if tool.ReadOnly {
-					renderSettingsPill(u, sp, "只读", sp.TextMuted)
+					renderSettingsPill(u, sp, trUI("只读"), sp.TextMuted)
 				}
 			}
 			if tool.Destructive {
-				renderSettingsPill(u, sp, "高危", sp.Danger)
+				renderSettingsPill(u, sp, trUI("高危"), sp.Danger)
 			}
-			label, ink := "未开启", sp.TextSecondary
+			label, ink := trUI("未开启"), sp.TextSecondary
 			if enabled {
-				label, ink = "可用", sp.Success
+				label, ink = trUI("可用"), sp.Success
 			}
 			renderSettingsPill(u, sp, label, ink)
 		})
@@ -822,7 +821,7 @@ var mcpCapabilityDescriptions = map[string]string{
 
 func mcpCapabilityDescription(id, fallback string) string {
 	if description := mcpCapabilityDescriptions[id]; description != "" {
-		return description
+		return trUI(description)
 	}
 	return fallback
 }
@@ -841,34 +840,34 @@ func renderMCPAuditSettings(u *ui.Context, sp settingsPalette, st *MCPSettingsSt
 		ui.Row(u).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(u, "01").Font(settingsMono(u)).FontSize(10.5).FontWeight(600).TextColor(sp.Accent).
 				Background(sp.AccentSoft).Radius(4).Padding(2, 6)
-			ui.Text(u, "操作审计日志").FontSize(12.5).FontWeight(600).TextColor(sp.TextSecondary).Role(ui.RoleHeading)
+			ui.Text(u, trUI("操作审计日志")).FontSize(12.5).FontWeight(600).TextColor(sp.TextSecondary).Role(ui.RoleHeading)
 			ui.Box(u).Grow(1).MinWidth(0)
 			badge := renderSettingsPill(u, sp, heading, verdict)
 			if st.AuditVerify.Reason != "" {
 				badge.Tooltip(aiDisplayText(st.AuditVerify.Reason, cb.PrivacyMask))
 			}
 			ui.Row(u).Gap(8).AlignItems(ui.Center).Children(func() {
-				label := "复制日志"
+				label := trUI("复制日志")
 				if st.CopiedAudit {
-					label = "已复制"
+					label = trUI("已复制")
 				}
 				if settingsButton(u, sp, "mcp-audit-copy", label, settingsGhost, nil, false,
 					cb.OnCopyAudit == nil || st.AuditLoading || st.AuditError != "" || len(rows) == 0).
-					Tooltip("复制当前筛选出的已校验记录").Clicked() {
+					Tooltip(trUI("复制当前筛选出的已校验记录")).Clicked() {
 					st.CopiedAudit = true
 					cb.OnCopyAudit(mcpAuditClipboardText(heading, rows))
 				}
-				if settingsButton(u, sp, "mcp-audit-refresh", "刷新并校验", settingsNeutral, nil, st.AuditLoading, cb.OnRefreshAudit == nil).Clicked() {
+				if settingsButton(u, sp, "mcp-audit-refresh", trUI("刷新并校验"), settingsNeutral, nil, st.AuditLoading, cb.OnRefreshAudit == nil).Clicked() {
 					refresh()
 				}
 			})
 		})
 		ui.Row(u).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-			if mcpTextInput(u, sp, cb, "mcp-audit-host", "按主机筛选", "按主机筛选", &st.AuditHostFilter).
+			if mcpTextInput(u, sp, cb, "mcp-audit-host", trUI("按主机筛选"), trUI("按主机筛选"), &st.AuditHostFilter).
 				Grow(1).MinWidth(136).OnSubmit(refresh).Changed() {
 				st.CopiedAudit = false
 			}
-			mcpSettingsSegments(u, sp, "mcp-audit-result", []string{"全部", "允许", "已拦截"}, st.AuditResult, func(i int) {
+			mcpSettingsSegments(u, sp, "mcp-audit-result", []string{trUI("全部"), trUI("允许"), trUI("已拦截")}, st.AuditResult, func(i int) {
 				if st.AuditResult != i {
 					st.AuditResult, st.CopiedAudit = i, false
 				}
@@ -883,11 +882,11 @@ func renderMCPAuditSettings(u *ui.Context, sp settingsPalette, st *MCPSettingsSt
 					renderMCPAuditEntry(u.Key(row.Seq), sp, cb, row, i == 0)
 				}
 			case st.AuditLoading:
-				mcpSectionMessage(u, sp, "正在读取审计日志…", true, sp.TextMuted)
+				mcpSectionMessage(u, sp, trUI("正在读取审计日志…"), true, sp.TextMuted)
 			case strings.TrimSpace(st.AuditHostFilter) != st.auditQueryHost:
-				mcpSectionMessage(u, sp, "按 Enter 应用主机筛选", true, sp.TextMuted)
+				mcpSectionMessage(u, sp, trUI("按 Enter 应用主机筛选"), true, sp.TextMuted)
 			default:
-				mcpSectionMessage(u, sp, "暂无匹配的审计记录", true, sp.TextMuted)
+				mcpSectionMessage(u, sp, trUI("暂无匹配的审计记录"), true, sp.TextMuted)
 			}
 		})
 	})
@@ -896,15 +895,15 @@ func renderMCPAuditSettings(u *ui.Context, sp settingsPalette, st *MCPSettingsSt
 func mcpAuditVerdict(sp settingsPalette, st *MCPSettingsState) (string, ui.Color) {
 	switch {
 	case st.AuditLoading:
-		return "正在校验…", sp.TextMuted
+		return trUI("正在校验…"), sp.TextMuted
 	case st.AuditError != "":
-		return "校验失败", sp.Danger
+		return trUI("校验失败"), sp.Danger
 	case st.AuditVerify.Valid:
-		return fmt.Sprintf("哈希链完整 · %d 条记录", st.AuditVerify.Count), sp.Success
+		return fmt.Sprintf(trUI("哈希链完整 · %d 条记录"), st.AuditVerify.Count), sp.Success
 	case st.AuditVerify.BrokenAtSeq != 0:
-		return fmt.Sprintf("检测到篡改 · 第 #%d 条", st.AuditVerify.BrokenAtSeq), sp.Danger
+		return fmt.Sprintf(trUI("检测到篡改 · 第 #%d 条"), st.AuditVerify.BrokenAtSeq), sp.Danger
 	default:
-		return "尚未校验", sp.TextMuted
+		return trUI("尚未校验"), sp.TextMuted
 	}
 }
 
@@ -964,9 +963,9 @@ func mcpAuditRows(st *MCPSettingsState, cb MCPSettingsCallbacks) []mcpAuditRow {
 
 func (row mcpAuditRow) outcome() string {
 	if row.Blocked {
-		return "已拦截"
+		return trUI("已拦截")
 	}
-	return "允许"
+	return trUI("允许")
 }
 
 func mcpAuditClipboardText(heading string, rows []mcpAuditRow) string {
@@ -980,7 +979,7 @@ func mcpAuditClipboardText(heading string, rows []mcpAuditRow) string {
 			}
 		}
 		if row.ExitCode != 0 {
-			fmt.Fprintf(&text, " · 退出码 %d", row.ExitCode)
+			fmt.Fprintf(&text, trUI(" · 退出码 %d"), row.ExitCode)
 		}
 		text.WriteByte('\n')
 		for _, line := range []string{row.Summary, row.Error} {
@@ -1022,7 +1021,7 @@ func renderMCPAuditEntry(u *ui.Context, sp settingsPalette, cb MCPSettingsCallba
 			}
 			renderSettingsPill(u, sp, row.outcome(), ink)
 			if row.ExitCode != 0 {
-				renderSettingsPill(u, sp, fmt.Sprintf("退出码 %d", row.ExitCode), sp.Danger)
+				renderSettingsPill(u, sp, fmt.Sprintf(trUI("退出码 %d"), row.ExitCode), sp.Danger)
 			}
 		})
 		if row.Summary != "" {

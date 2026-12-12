@@ -523,7 +523,7 @@ func TestWorkspaceSnapshotRestoresLocalAndSavedRemotePanes(t *testing.T) {
 	reopened.postUITest = func(fn func()) { posted <- fn }
 	reopened.RestoreWorkspaceTabs()
 	waitBackdropActions(t, posted, func() bool {
-		return len(reopened.Sessions) == 2 && reopened.Sessions[1].State != SessionConnecting
+		return len(reopened.Sessions) == 2 && reopened.Sessions[1].State != SessionConnecting && !reopened.Sessions[1].remoteFilePane.loading
 	})
 	gotLocal, gotRemote := reopened.Sessions[0], reopened.ActiveSession()
 	if !gotLocal.IsLocal || gotLocal.LocalCWD != localCWD || gotLocal.RemoteCWD != localCWD || gotLocal.RootPane.LeafCount() != 2 {
@@ -631,7 +631,7 @@ func startBackdropLoopback(t *testing.T, c *Controller) core.Connection {
 			if err != nil {
 				return
 			}
-			go serveIndependentTestConnection(raw, server, false, nil)
+			go serveIndependentTestConnection(raw, server, &independentSSHFixture{})
 		}
 	}()
 	ctx := context.Background()

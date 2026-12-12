@@ -160,15 +160,30 @@ type TransferItem struct {
 	Resumed     bool           `json:"resumed"`
 }
 
+// PaneLayout records only geometry and focus; terminal contents and credentials stay out of snapshots.
+type PaneLayout struct {
+	Vertical bool        `json:"vertical,omitempty"`
+	Percent  float32     `json:"percent,omitempty"`
+	Active   bool        `json:"active,omitempty"`
+	Zoomed   bool        `json:"zoomed,omitempty"`
+	Left     *PaneLayout `json:"left,omitempty"`
+	Right    *PaneLayout `json:"right,omitempty"`
+}
+
 type SnapshotTab struct {
-	IsLocal      bool   `json:"is_local"`
-	ConnectionID string `json:"connection_id"`
-	LocalCWD     string `json:"local_cwd"`
-	RemoteCWD    string `json:"remote_cwd"`
-	PaneCount    int    `json:"pane_count"`
+	Panes        *PaneLayout `json:"panes,omitempty"`
+	IsLocal      bool        `json:"is_local"`
+	ConnectionID string      `json:"connection_id"`
+	LocalCWD     string      `json:"local_cwd"`
+	RemoteCWD    string      `json:"remote_cwd"`
+	PaneCount    int         `json:"pane_count"`
 }
 
 type WorkspaceSnapshot struct {
+	Named         bool          `json:"-"`
+	RightTabIdx   int           `json:"right_tab_idx,omitempty"`
+	FocusRight    bool          `json:"focus_right,omitempty"`
+	SplitPercent  float32       `json:"split_percent,omitempty"`
 	Tabs          []SnapshotTab `json:"tabs"`
 	ActiveTabIdx  int           `json:"active_tab_idx"`
 	ShowWing      bool          `json:"show_wing"`

@@ -90,7 +90,11 @@ func DialChain(ctx context.Context, chain []ResolvedHop, verifier *HostKeyVerifi
 	rtt := time.Since(start)
 	targetHop := chain[len(chain)-1]
 	if targetHop.Conn.KeepAliveSec > 0 {
-		go runKeepAlive(currentClient, time.Duration(targetHop.Conn.KeepAliveSec)*time.Second)
+		transport := currentClient
+		if len(jumpClients) > 0 {
+			transport = jumpClients[0]
+		}
+		go runKeepAlive(currentClient, transport, time.Duration(targetHop.Conn.KeepAliveSec)*time.Second)
 	}
 
 	return &DialResult{
@@ -317,12 +321,16 @@ func (c *proxyBufferedConn) Read(p []byte) (int, error) {
 	return c.Conn.Read(p)
 }
 
-func runKeepAlive(client *gossh.Client, interval time.Duration) {
+func runKeepAlive(client, transport *gossh.Client, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for range ticker.C {
+		// A negative SSH reply still proves liveness. Only a missing reply
+		// needs a watchdog: close the outer socket so a stalled jump channel
+		// cannot strand both SendRequest and the session's Wait.
+		timeout := time.AfterFunc(2*interval, func() { _ = transport.Close() })
 		_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
-		if err != nil {
+		if !timeout.Stop() || err != nil {
 			return
 		}
 	}

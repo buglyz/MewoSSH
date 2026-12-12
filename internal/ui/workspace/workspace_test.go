@@ -11,9 +11,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"mewossh/internal/core"
+	"mewossh/internal/filesearch"
 	"mewossh/internal/monitor"
+	mewosftp "mewossh/internal/sftp"
 	mewossh "mewossh/internal/ssh"
 	"mewossh/internal/ui/theme"
 
@@ -79,6 +82,72 @@ func BenchmarkWorkspaceViewFrame(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				tt.Frame()
+			}
+		})
+	}
+}
+
+func seedHostRows(c *Controller, n int) {
+	rows := make([]core.Connection, n)
+	for i := range rows {
+		rows[i] = core.Connection{ID: fmt.Sprintf("row-%d", i), Name: fmt.Sprintf("edge-%04d", i), Host: "node.example.test", Username: "ops", AuthType: core.AuthAgent, Port: 22, Tags: []string{"prod"}}
+	}
+	c.applyHostCatalog(rows, nil)
+}
+
+func BenchmarkLargeHostDirectory(b *testing.B) {
+	c, err := NewController(b.Context(), b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(c.Close)
+	for _, n := range []int{300, 1000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			seedHostRows(c, n)
+			tt := ui.NewTester(c.View, 1360, 840)
+			tt.Advance(time.Second)
+			tt.Frame()
+			b.ReportAllocs()
+			for b.Loop() {
+				tt.Frame()
+			}
+		})
+	}
+}
+
+func TestHostDirectoryVirtualNavigation(t *testing.T) {
+	for _, size := range [][2]int{{1360, 840}, {420, 760}, {640, 440}} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			c, _ := newPhase1TestController(t)
+			seedHostRows(c, 1000)
+			tt := ui.NewTester(c.View, size[0], size[1])
+			tt.Advance(time.Second)
+			tt.Frame()
+			first, last := "连接主机 edge-0000", "连接主机 edge-0999"
+			if _, ok := tt.Access(first); !ok {
+				t.Fatal("first host missing")
+			}
+			if _, ok := tt.Access(last); ok {
+				t.Fatal("rendered a distant host")
+			}
+			for _, step := range []struct {
+				key   ui.Key
+				index int
+				label string
+			}{{ui.KeyEnd, 999, last}, {ui.KeyHome, 0, first}} {
+				tt.Key(0, step.key)
+				tt.Frame()
+				tt.Advance(time.Second)
+				tt.Frame()
+				if c.SelectedConn != step.index || !tt.Focused(step.label) {
+					lo, hi := c.hostDirectory.list.Visible()
+					t.Fatalf("wanted %q, selected=%d visible=%d..%d", step.label, c.SelectedConn, lo, hi)
+				}
+			}
+			c.SearchQuery = "edge-0999"
+			tt.Frame()
+			if _, ok := tt.Access(last); !ok || c.SelectedConn != -1 {
+				t.Fatal("filtered item inaccessible")
 			}
 		})
 	}
@@ -978,5 +1047,142 @@ func TestDetachedChromePinAndDock(t *testing.T) {
 	clickDualRect(tt, dock)
 	if left.DetachedPinned || c.ActiveSession() != left {
 		t.Fatal("docking should clear the pin and select the same session in the main window")
+	}
+}
+
+func TestRemoteSearchPrivacyAndCancel(t *testing.T) {
+	for _, width := range []int{312, 390, 1200} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			c := &Controller{PrivacyMask: true}
+			tab := &SessionTab{ID: "remote-search", RemoteCWD: "/home/operator", SFTPSvc: &mewosftp.Service{},
+				ConnCfg: core.Connection{Username: "operator", Host: "private.example"}}
+			tt := ui.NewTesterWith(func(u *ui.Context) {
+				palette := theme.Apply(u, true)
+				c.renderSFTPToolbar(u, palette, tab, false)
+				if c.remoteSearch != nil && c.remoteSearch.open {
+					c.renderRemoteSearch(u, palette)
+				}
+			}, width, 520, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+			tt.Frame()
+			if err := tt.Click("搜索远端文件"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			st := c.remoteSearch
+			if st == nil || !st.open {
+				t.Fatal("toolbar did not open search")
+			}
+			st.result.Matches = []filesearch.Match{
+				{Path: "/home/operator/private.example/192.0.2.44/config.ini", Line: 13, Snippet: "never-show-this"},
+			}
+			tt.Frame()
+			for _, secret := range []string{"operator", "private.example", "192.0.2.44", "never-show-this"} {
+				if tt.HasText(secret) {
+					t.Errorf("privacy leak: %v", tt.Texts())
+				}
+			}
+			if !tt.HasText("config.ini:13") {
+				t.Fatalf("lost file identity: %v", tt.Texts())
+			}
+			for _, name := range []string{"本层", "8 层", "区分大小写", "搜索", "关闭搜索"} {
+				item, ok := tt.AccessByRole(ui.RoleButton, name)
+				if !ok || item.Offscreen || item.Bounds.X < 0 || item.Bounds.X+item.Bounds.W > float32(width) {
+					t.Errorf("unreachable %q at width %d: %+v", name, width, item.Bounds)
+				}
+			}
+			if err := tt.Click("区分大小写"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if len(st.result.Matches) != 0 || !st.options.CaseSensitive {
+				t.Fatal("options retained stale hits")
+			}
+			st.job, st.cancel = context.WithCancel(t.Context())
+			job := st.job
+			tt.Frame()
+			tt.Key(0, ui.KeyEscape)
+			tt.Frame()
+			if st.open || st.job != nil || job.Err() != context.Canceled {
+				t.Fatal("closing search left its worker active")
+			}
+		})
+	}
+}
+
+func TestSearchHitUsesFocusedSplitAndPreservesEdits(t *testing.T) {
+	buf := editor.NewBuffer("one\ntwo\nthree\n")
+	target := &SessionTab{ID: "right", Editor: &EditorSession{FilePath: "/app", IsRemote: true, EditBuf: buf, EdState: &editor.State{Buffer: buf}, ShowDiff: true}}
+	c := &Controller{Sessions: []*SessionTab{{ID: "left"}, target}, ActiveTabIdx: 1}
+	c.OpenSessionInRightSplit(target)
+	st := &remoteSearchState{open: true, tab: target}
+	target.Editor.EdState.GoTo(editor.Pos{Line: 2})
+	c.openSearchHit(st, filesearch.Match{Path: "/app", Line: 1})
+	if c.SplitSessionMode || c.ActiveSession() != target || c.StageMode != 2 || target.Editor.EdState.CursorPos().Line != 0 || target.Editor.ShowDiff {
+		t.Fatal("the right-hand hit should open in the focused editor on line one")
+	}
+	target.Editor.EdState.Insert("#")
+	c.openSearchHit(st, filesearch.Match{Path: "/other", Line: 3})
+	if target.Editor.FilePath != "/app" || !target.Editor.EditBuf.Modified() || target.EditorLoading {
+		t.Fatal("dirty editor was replaced")
+	}
+}
+
+func TestDesktopLanguageRoundTrip(t *testing.T) {
+	defer desktopEnglish.Store(false)
+	c, _ := p3Controller(t)
+	open := func(c *Controller) *ui.Tester {
+		c.openSettingsPage(settingsGeneral)
+		tt := ui.NewTesterWith(c.View, 1240, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+		tt.Frame()
+		return tt
+	}
+	tt := open(c)
+	clickSettingsControl(t, tt, "English")
+	tt.Frame()
+	if c.DesktopLanguage() != "en" || !tt.HasText("Language") {
+		t.Fatalf("language change: %v", tt.Texts())
+	}
+	for i, label := range []string{"Appearance", "Terminal", "General", "Data & sync", "MCP & audit", "About"} {
+		clickSettingsControl(t, tt, label)
+		tt.Frame()
+		if c.SettingsPage != i {
+			t.Fatalf("did not open %s: %d", label, c.SettingsPage)
+		}
+		for _, text := range tt.Texts() {
+			if text != "简体中文" && strings.ContainsFunc(text, func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
+				t.Errorf("%s: untranslated text %q", label, text)
+			}
+		}
+	}
+	tt.Key(ui.Ctrl, ui.KeyK)
+	tt.Frame()
+	tt.Type("reconnect")
+	tt.Frame()
+	if !tt.HasText("Reconnect automatically") {
+		t.Fatalf("search in English: %v", tt.Texts())
+	}
+	clickSettingsControl(t, tt, "Reconnect automatically")
+	tt.Frame()
+	if c.Prefs.AutoReconnect {
+		t.Fatal("reconnect preference did not switch off")
+	}
+	if nativeIPDisplay("广播 IP（AS 归属 US / 定位 JP）", true) != "Announced IP" {
+		t.Fatal("masking in English exposed IP details")
+	}
+	tab := &SessionTab{}
+	tab.Metrics.Route.ConnectionPath = "经跳板机：host（代理：other）"
+	if path := c.serverRoutePath(tab); path != "Jump: ••• (via proxy)" {
+		t.Fatalf("masked route: %q", path)
+	}
+	c.Close()
+	again := newBackdropTestController(t, c.DataDir)
+	tt = open(again)
+	if !tt.HasText("Language") || again.DesktopLanguage() != "en" || again.Prefs.AutoReconnect {
+		t.Fatal("lost language setting")
+	}
+	clickSettingsControl(t, tt, "简体中文")
+	tt.Frame()
+	if !tt.HasText("界面语言") || again.DesktopLanguage() != "zh-Hans" {
+		t.Fatal("could not return to Chinese")
 	}
 }

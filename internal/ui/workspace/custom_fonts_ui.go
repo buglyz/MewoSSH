@@ -43,7 +43,7 @@ func (c *Controller) setCustomFontAlias(slot theme.FontSlot, alias string) {
 }
 
 func (c *Controller) beginCustomFontJob(slot theme.FontSlot) bool {
-	if c.CustomFonts == nil || slot.Label() == "" || c.customFontBusy[slot] {
+	if c.CustomFonts == nil || trUI(slot.Label()) == "" || c.customFontBusy[slot] {
 		return false
 	}
 	select {
@@ -79,12 +79,12 @@ func (c *Controller) PickCustomFont(slot theme.FontSlot) {
 	go func() {
 		// MyGo v0.11.1 exposes the native OpenFile dialog as Dialog.Open.
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent: win, Title: "导入" + slot.Label(),
-			Filters: []mygo.FileFilter{{Name: "字体文件", Extensions: []string{"ttf", "otf"}}},
+			Parent: win, Title: trUI("导入") + trUI(slot.Label()),
+			Filters: []mygo.FileFilter{{Name: trUI("字体文件"), Extensions: []string{"ttf", "otf"}}},
 		})
 		c.finishCustomFontJob(slot, func() {
 			if err != nil {
-				c.PushToast(ToastError, "打开字体选择器失败")
+				c.PushToast(ToastError, trUI("打开字体选择器失败"))
 			} else if len(paths) != 0 {
 				c.ImportCustomFontAsync(slot, paths[0])
 			}
@@ -97,13 +97,13 @@ func (c *Controller) ImportCustomFontAsync(slot theme.FontSlot, srcPath string) 
 	if srcPath == "" || !c.beginCustomFontJob(slot) {
 		return
 	}
-	manager, label := c.CustomFonts, slot.Label()
-	toast := c.PushToast(ToastLoading, "正在导入"+label+"…")
+	manager, label := c.CustomFonts, trUI(slot.Label())
+	toast := c.PushToast(ToastLoading, trUI("正在导入")+label+"…")
 	go func() {
 		storedPath, alias, err := manager.ImportSlot(slot, srcPath)
 		c.finishCustomFontJob(slot, func() {
 			if err != nil {
-				c.FinishToast(toast, ToastError, "导入"+label+"失败："+customFontErrorSummary(err.Error()))
+				c.FinishToast(toast, ToastError, trUI("导入")+label+trUI("失败：")+customFontErrorSummary(err.Error()))
 				return
 			}
 			c.Prefs.CustomFonts = c.Prefs.CustomFonts.WithPath(slot, storedPath)
@@ -112,7 +112,7 @@ func (c *Controller) ImportCustomFontAsync(slot theme.FontSlot, srcPath string) 
 				c.Prefs.Font = choice
 			}
 			c.ApplyTerminalPreferences()
-			c.FinishToast(toast, ToastSuccess, "已导入"+label)
+			c.FinishToast(toast, ToastSuccess, trUI("已导入")+label)
 		})
 	}()
 }
@@ -125,7 +125,7 @@ func customFontErrorSummary(message string) string {
 
 // ClearCustomFont removes the slot assignment, leaving shared managed copies intact.
 func (c *Controller) ClearCustomFont(slot theme.FontSlot) {
-	if slot.Label() == "" || c.customFontBusy[slot] {
+	if trUI(slot.Label()) == "" || c.customFontBusy[slot] {
 		return
 	}
 	c.Prefs.CustomFonts = c.Prefs.CustomFonts.WithPath(slot, "")
@@ -145,14 +145,14 @@ func (c *Controller) SetUseCustomMonoInTerminal(enabled bool) {
 
 func (c *Controller) renderUIFontChoice(u *ui.Context, sp settingsPalette) {
 	fonts := []theme.FontChoice{theme.FontHarmony, theme.FontSystem, theme.FontCode}
-	labels := []string{theme.PrimaryFont, "系统", "代码等宽"}
+	labels := []string{theme.PrimaryFont, trUI("系统"), trUI("代码等宽")}
 	for _, slot := range [...]theme.FontSlot{theme.FontSlotSans, theme.FontSlotSerif} {
 		if c.Prefs.CustomFonts.HasSlot(slot) {
 			fonts = append(fonts, customUIFontChoice(slot))
-			labels = append(labels, slot.Label())
+			labels = append(labels, trUI(slot.Label()))
 		}
 	}
-	renderSettingsRow(u, sp, "界面与编辑器字体", "全局界面与内置文件编辑器的默认字体", nil, true, func() {
+	renderSettingsRow(u, sp, trUI("界面与编辑器字体"), "", nil, true, func() {
 		seg := renderSettingsFlatSegmented(u, sp, "pref-ui-font", labels, max(0, slices.Index(fonts, c.Prefs.Font)), false, func(i int) {
 			if c.Prefs.Font != fonts[i] {
 				c.Prefs.Font = fonts[i]
@@ -182,12 +182,12 @@ func (c *Controller) renderCustomFontSettings(u *ui.Context, sp settingsPalette,
 			count++
 		}
 	}
-	summary, ink := "未导入", sp.TextMuted
+	summary, ink := trUI("未导入"), sp.TextMuted
 	if count > 0 {
-		summary, ink = fmt.Sprintf("已导入 %d 项", count), sp.Accent
+		summary, ink = fmt.Sprintf(trUI("已导入 %d 项"), count), sp.Accent
 	}
 	panel.Children(func() {
-		const title = "本机自定义字体"
+		title := trUI("本机自定义字体")
 		trigger := settingsPressMicro(ui.ButtonBase(u.Key("pref-custom-fonts-toggle")).FillWidth().Padding(13, 16).
 			Label(title).Gap(9).AlignItems(ui.Center).FocusRingColor(sp.Accent))
 		if trigger.Hovered() || trigger.Pressed() {
@@ -197,7 +197,7 @@ func (c *Controller) renderCustomFontSettings(u *ui.Context, sp settingsPalette,
 			state.open = !state.open
 		}
 		trigger.Expanded(state.open).Children(func() {
-			renderSettingsRowInfo(u, sp, title, "导入 .ttf / .otf 字体文件，缺失中文字形自动回退至 HarmonyOS Sans", nil)
+			renderSettingsRowInfo(u, sp, title, trUI("导入 TTF 或 OTF 文件"), nil)
 			renderSettingsPill(u, sp, summary, ink).Shrink(0)
 			renderSettingsChevron(u, trigger, state.open, sp.TextMuted, 15)
 		})
@@ -207,7 +207,7 @@ func (c *Controller) renderCustomFontSettings(u *ui.Context, sp settingsPalette,
 			}
 			if c.resolvedCustomFonts.MonoAlias != "" {
 				on := c.Prefs.CustomFonts.UseMonoInTerm
-				if renderSettingsSwitchRow(u, sp, "pref-custom-mono-terminal", "终端同步使用自定义等宽", "",
+				if renderSettingsSwitchRow(u, sp, "pref-custom-mono-terminal", trUI("终端同步使用自定义等宽"), "",
 					nil, on, false, false).Clicked() {
 					c.SetUseCustomMonoInTerminal(!on)
 				}
@@ -217,15 +217,15 @@ func (c *Controller) renderCustomFontSettings(u *ui.Context, sp settingsPalette,
 }
 
 func (c *Controller) renderCustomFontSlot(u *ui.Context, sp settingsPalette, slot theme.FontSlot, first bool) {
-	key, label := "pref-custom-font-"+string(slot), slot.Label()
+	key, label := "pref-custom-font-"+string(slot), trUI(slot.Label())
 	configured, busy := c.Prefs.CustomFonts.HasSlot(slot), c.customFontBusy[slot]
 	problem := c.resolvedCustomFonts.Errors[slot]
-	status, ink := "未导入", sp.TextMuted
+	status, ink := trUI("未导入"), sp.TextMuted
 	switch {
 	case problem != "":
-		status, ink = "加载失败", sp.Danger
+		status, ink = trUI("加载失败"), sp.Danger
 	case configured:
-		status, ink = "已导入", sp.Accent
+		status, ink = trUI("已导入"), sp.Accent
 	}
 	row := ui.Row(u.Key(key)).FillWidth().MinWidth(0).Padding(10, 16).Gap(12).AlignItems(ui.Center)
 	settingsRowRule(row, sp, first).Children(func() {
@@ -236,12 +236,12 @@ func (c *Controller) renderCustomFontSlot(u *ui.Context, sp settingsPalette, slo
 			}
 		})
 		ui.Row(u).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-			if settingsButton(u, sp, key+"-import", "导入", settingsGhost, nil, busy, false).
-				Height(28).Label("导入" + label).Clicked() {
+			if settingsButton(u, sp, key+"-import", trUI("导入"), settingsGhost, nil, busy, false).
+				Height(28).Label(trUI("导入") + label).Clicked() {
 				c.PickCustomFont(slot)
 			}
-			if configured && settingsButton(u, sp, key+"-clear", "清除", settingsGhost, nil, false, busy).
-				Height(28).Label("清除"+label).Clicked() {
+			if configured && settingsButton(u, sp, key+"-clear", trUI("清除"), settingsGhost, nil, false, busy).
+				Height(28).Label(trUI("清除")+label).Clicked() {
 				c.ClearCustomFont(slot)
 			}
 		})

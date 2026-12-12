@@ -25,7 +25,7 @@ const syncDefaultIntervalSec = 60
 func (c *Controller) LoadSyncState(ctx context.Context) {
 	cfg := mewosync.SyncConfig{Backend: mewosync.BackendOff, SyncIntervalSec: syncDefaultIntervalSec}
 	if _, err := c.Store.GetPreference(ctx, mewosync.ConfigPreferenceKey, &cfg); err != nil {
-		c.SyncSettings.StatusText, c.SyncSettings.StatusIsError = "读取同步设置失败", true
+		c.SyncSettings.StatusText, c.SyncSettings.StatusIsError = trUI("读取同步设置失败"), true
 		return
 	}
 	if cfg.Backend == "" {
@@ -342,7 +342,7 @@ func (c *Controller) readSyncInventory(ctx context.Context, e *mewosync.Engine, 
 		}
 		r.snapshotsRead = snapshotErr == nil
 		for _, s := range snapshots {
-			label := "加密快照"
+			label := trUI("加密快照")
 			if unlocked {
 				label = s.Label
 			}
@@ -392,7 +392,7 @@ func (c *Controller) applySyncReport(r syncReport) {
 		}
 		st.EnvelopeInitialized, st.SyncUnlocked = r.initialized, r.unlocked && c.syncRemote != nil
 		if r.state.LastError != "" && st.StatusText == "" {
-			st.StatusText, st.StatusIsError = "上次同步未完成", true
+			st.StatusText, st.StatusIsError = trUI("上次同步未完成"), true
 		}
 	}
 	if r.conflictsRead {
@@ -487,7 +487,7 @@ func syncConflictVersion(kind, preview string) (label, host, user, summary, at s
 		at = syncDate(time.UnixMilli(record.UpdatedAt))
 	}
 	if record.Deleted {
-		return "", "", "", "已删除", at
+		return "", "", "", trUI("已删除"), at
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(record.Payload, &fields) != nil {
@@ -517,11 +517,11 @@ func syncConflictVersion(kind, preview string) (label, host, user, summary, at s
 		if user != "" {
 			target = user + "@" + target
 		}
-		summary = "主机地址：" + target
+		summary = trUI("主机地址：") + target
 		if kind == "connection" {
-			summary += "\n认证：" + str("auth_type")
+			summary += trUI("\n认证：") + str("auth_type")
 		} else {
-			summary += "\n协议：" + str("protocol")
+			summary += trUI("\n协议：") + str("protocol")
 		}
 	case "snippet":
 		label = str("title")
@@ -529,25 +529,25 @@ func syncConflictVersion(kind, preview string) (label, host, user, summary, at s
 	case "port_forward":
 		host = str("target_host")
 		bind := str("bind_addr")
-		summary = str("kind") + "  ·  监听地址：" + addr(bind, "bind_port") + "\n主机地址：" + addr(host, "target_port")
+		summary = str("kind") + trUI("  ·  监听地址：") + addr(bind, "bind_port") + trUI("\n主机地址：") + addr(host, "target_port")
 		if bind != "" && strings.Contains(strings.ToLower(label), strings.ToLower(bind)) {
 			host = bind
 		}
 	case "known_host":
-		summary = "主机地址：" + str("host_port") + "\n" + str("fingerprint_sha256")
+		summary = trUI("主机地址：") + str("host_port") + "\n" + str("fingerprint_sha256")
 	case "secret":
-		summary = "凭据类型：" + str("kind")
+		summary = trUI("凭据类型：") + str("kind")
 	case "ssh_key":
 		summary = str("algorithm") + "  " + str("fingerprint_sha256")
 	case "preference":
-		label, summary = "终端偏好", "终端字号、对比度和光标"
+		label, summary = trUI("终端偏好"), trUI("终端字号、对比度和光标")
 	default:
 		summary = label
 	}
 	// Include renamed titles in the side-by-side comparison.
 	if label != "" && summary != label {
 		if host != "" && strings.EqualFold(label, host) {
-			summary = fmt.Sprintf("主机：%s\n%s", label, summary)
+			summary = fmt.Sprintf(trUI("主机：%s\n%s"), label, summary)
 		} else if host == "" && user == "" {
 			summary = label + "\n" + summary
 		}

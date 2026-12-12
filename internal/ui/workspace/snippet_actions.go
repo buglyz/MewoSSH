@@ -52,14 +52,14 @@ func (c *Controller) snippetsWindowOwner() *SessionTab {
 }
 
 func (c *Controller) SaveSnippetAsync(sn core.Snippet) {
-	c.changeSnippetsAsync("保存片段", "已保存片段", true, func(ctx context.Context) error {
+	c.changeSnippetsAsync(trUI("保存片段"), trUI("已保存片段"), true, func(ctx context.Context) error {
 		_, err := c.Store.SaveSnippet(ctx, sn)
 		return err
 	})
 }
 
 func (c *Controller) DeleteSnippetAsync(id string) {
-	c.changeSnippetsAsync("删除片段", "已删除片段", false, func(ctx context.Context) error {
+	c.changeSnippetsAsync(trUI("删除片段"), trUI("已删除片段"), false, func(ctx context.Context) error {
 		return c.Store.DeleteSnippet(ctx, id)
 	})
 }
@@ -69,9 +69,9 @@ func (c *Controller) ToggleSnippetFavoriteAsync(id string, favorite bool) {
 	if id == "" {
 		return
 	}
-	action, success := "收藏命令", "已收藏命令"
+	action, success := trUI("收藏命令"), trUI("已收藏命令")
 	if !favorite {
-		action, success = "取消收藏", "已取消收藏"
+		action, success = trUI("取消收藏"), trUI("已取消收藏")
 	}
 	c.changeSnippetsAsync(action, success, false, func(ctx context.Context) error {
 		return c.Store.SetSnippetFavorite(ctx, id, favorite)
@@ -95,9 +95,9 @@ func (c *Controller) QuickBookmarkCommandAsync(cmd string) {
 	if runes := []rune(title); len(runes) > 32 {
 		title = string(runes[:31]) + "…"
 	}
-	c.changeSnippetsAsync("收藏命令", "已收藏命令", false, func(ctx context.Context) error {
+	c.changeSnippetsAsync(trUI("收藏命令"), trUI("已收藏命令"), false, func(ctx context.Context) error {
 		_, err := c.Store.SaveSnippet(ctx, core.Snippet{
-			Category: "常用", Title: title, Template: cmd, Favorite: true, AutoEnter: true,
+			Category: trUI("常用"), Title: title, Template: cmd, Favorite: true, AutoEnter: true,
 		})
 		return err
 	})
@@ -123,7 +123,7 @@ func (c *Controller) changeSnippetsAsync(action, success string, closeEditor boo
 	}
 	st.Busy, st.FormError = true, ""
 	owner := c.snippetOwner
-	toast := c.PushToast(ToastLoading, "正在"+action+"…")
+	toast := c.PushToast(ToastLoading, trUI("正在")+action+"…")
 	go func() {
 		ctx := context.Background()
 		err := change(ctx)
@@ -135,7 +135,7 @@ func (c *Controller) changeSnippetsAsync(action, success string, closeEditor boo
 		c.PostTabUI(owner, func() {
 			st.Busy = false
 			if err != nil {
-				st.FormError = action + "失败"
+				st.FormError = action + trUI("失败")
 				if !c.PrivacyMask {
 					st.FormError += "：" + vault.SanitizeLogText(err.Error())
 				}
@@ -151,7 +151,7 @@ func (c *Controller) changeSnippetsAsync(action, success string, closeEditor boo
 				st.EditorOpen = false
 			}
 			if reloadErr != nil {
-				st.FormError = success + "，列表刷新失败"
+				st.FormError = success + trUI("，列表刷新失败")
 				c.FinishToast(toast, ToastError, st.FormError)
 				return
 			}
@@ -218,7 +218,7 @@ func (c *Controller) ExecuteSnippetOnSessions(renderedCmd string, autoEnter bool
 	}
 	c.PostTabUI(c.snippetOwner, func() {
 		if sent == 0 {
-			c.PushToast(ToastError, "没有已连接的目标会话")
+			c.PushToast(ToastError, trUI("没有已连接的目标会话"))
 			return
 		}
 		if c.Vault != nil {
@@ -229,6 +229,6 @@ func (c *Controller) ExecuteSnippetOnSessions(renderedCmd string, autoEnter bool
 			c.CommandHistory = c.CommandHistory[len(c.CommandHistory)-100:]
 		}
 		c.CommandHistIdx = -1
-		c.PushToast(ToastSuccess, fmt.Sprintf("已发送至 %d 个会话", sent))
+		c.PushToast(ToastSuccess, fmt.Sprintf(trUI("已发送至 %d 个会话"), sent))
 	})
 }
