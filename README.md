@@ -31,13 +31,13 @@ MewoSSH 是一款面向开发者和运维人员的原生桌面客户端。每个
 
 ## 安装
 
-GitHub 暂未发布安装包。想试用最新版，可直接[从源码启动](#开发)。已有安装包时，按系统选择安装方式：
+在 [GitHub Releases](https://github.com/znc15/MewoSSH/releases) 或官网下载对应平台的安装包，也可以直接[从源码启动](#开发)：
 
 - **Windows 10/11 x64**　运行 EXE 安装器，或完整解压便携 ZIP 后启动 `MewoSSH.exe`。在程序旁创建空文件 `portable.flag`，即可将资料保存到同级 `data/` 目录。
-- **macOS 13+ · Apple Silicon**　打开 DMG，将 `MewoSSH.app` 拖入「应用程序」。当前构建采用临时签名，Mac 实机启动待验证。
+- **macOS 13+ · Apple Silicon**　打开 DMG，将 `MewoSSH.app` 拖入「应用程序」。当前构建采用临时签名，首次启动请右键打开。
 - **Linux x86-64 · GTK 3**　Debian / Ubuntu 选 DEB，Fedora 选 RPM。仅为当前用户安装时，将 `install.sh` 和 `mewossh-<版本>-linux-amd64.tar.gz` 放在同一目录，运行 `sh install.sh`。
 
-[2.0.7 安装包验收记录](docs/DELIVERY_CHECKLIST.md#desktop-207)列出了各平台的构建与验证情况。`main` 分支另含进程管理、Windows 内存优化和设置弹窗修复。
+`v2.0.8` 起支持「关闭主窗口时」保留后台运行（每次询问 / 最小化到托盘 / 直接退出，询问框支持记住选择）以及应用内 Ed25519 签名自动更新，各版本更新内容维护在 [CHANGELOG.md](CHANGELOG.md)。历史验收记录见[交付与验收记录](docs/DELIVERY_CHECKLIST.md)。
 
 ## 开发
 

@@ -164,6 +164,12 @@ type PendingConflictDialog struct {
 	ReplyCh    chan conflictReply
 }
 
+const (
+	CloseBehaviorAsk  = "ask"
+	CloseBehaviorTray = "tray"
+	CloseBehaviorQuit = "quit"
+)
+
 type PendingCloseGuardDialog struct {
 	Title        string
 	Message      string
@@ -305,6 +311,7 @@ type AppPreferences struct {
 	PinnedNavBarStyle     string                  `json:"pinned_nav_bar_style,omitempty"` // "full" (展开侧栏) | "rail" (精简图标栏)
 	ClipboardClearSec     int                     `json:"clipboard_clear_sec"`
 	MinimizeToTray        bool                    `json:"minimize_to_tray"`
+	CloseBehavior         string                  `json:"close_behavior,omitempty"` // "ask" | "tray" | "quit"
 	ConfirmMultilinePaste bool                    `json:"confirm_multiline_paste"`
 	KeepAwakeOnTransfer   bool                    `json:"keep_awake_on_transfer"`
 	RestoreTabsOnLaunch   bool                    `json:"restore_tabs_on_launch"`
@@ -472,6 +479,7 @@ type Controller struct {
 	SettingsQuery          string
 	BackdropPreview        bool
 	settingsUpdate         updateCheckResult
+	updaterHooks           *desktopUpdaterHooks
 	prefsRevision          uint64
 	prefsReceipt           atomic.Pointer[preferenceReceipt]
 	prefsWrites            chan preferenceWrite
@@ -504,8 +512,12 @@ type Controller struct {
 	PendingHostKey    *PendingHostKeyDialog
 	PendingAuth       *PendingAuthDialog
 	PendingConflict   *PendingConflictDialog
-	PendingPaste      *PendingPasteDialog
-	PendingCloseGuard *PendingCloseGuardDialog
+	PendingPaste        *PendingPasteDialog
+	PendingCloseGuard   *PendingCloseGuardDialog
+	ClosePromptOpen     bool
+	ClosePromptRemember bool
+	hideWindowTest      func()
+	quitAppTest         func()
 
 	ImportModalOpen  bool
 	ImportSourcePath string
@@ -593,6 +605,7 @@ func NewController(ctx context.Context, dataDir string) (*Controller, error) {
 			UIZoom:                1.0,
 			ClipboardClearSec:     30,
 			MinimizeToTray:        true,
+			CloseBehavior:         CloseBehaviorAsk,
 			ConfirmMultilinePaste: true,
 			KeepAwakeOnTransfer:   true,
 			Backdrop:              &defaultBackdropConfig,
@@ -722,7 +735,7 @@ func (c *Controller) hasBlockingOverlay(detachedTab *SessionTab) bool {
 	settingsBlock := c.SettingsOpen && (detachedTab != nil || !c.backdropPreviewActive())
 	if c.Splash.Active || settingsBlock || c.IsAuthModalOpen() || c.CmdPaletteOpen ||
 		c.HostModalOpen || c.SnippetDrawer.Open || c.MultiImport.Open || c.SyncConflict.Open ||
-		c.PendingCloseGuard != nil || c.ImportModalOpen || c.KeyModal.Open ||
+		c.PendingCloseGuard != nil || c.ClosePromptOpen || c.ImportModalOpen || c.KeyModal.Open ||
 		c.TunnelModal.Open || c.ProxyModal.Open || c.FolderModal.Open || c.BackupModal.Open ||
 		c.libraryDialog.open || c.tail != nil || c.remoteSearch != nil && c.remoteSearch.open ||
 		c.KeyGroupEdit.Open || c.KeyGroupMove.Open || c.SFTPPromptModal != nil && c.SFTPPromptModal.Open ||
@@ -2981,6 +2994,29 @@ func (c *Controller) effectiveSFTPConflictPolicy() string {
 	c.TransfersMu.Lock()
 	defer c.TransfersMu.Unlock()
 	return normalizeSFTPConflictPolicy(c.Prefs.SFTPConflictPolicy)
+}
+
+func normalizeCloseBehavior(mode string) string {
+	switch mode {
+	case CloseBehaviorAsk, CloseBehaviorTray, CloseBehaviorQuit:
+		return mode
+	default:
+		return CloseBehaviorAsk
+	}
+}
+
+func (c *Controller) effectiveCloseBehavior() string {
+	return normalizeCloseBehavior(c.Prefs.CloseBehavior)
+}
+
+func (c *Controller) SetCloseBehavior(mode string) {
+	mode = normalizeCloseBehavior(mode)
+	if c.Prefs.CloseBehavior == mode && c.Prefs.MinimizeToTray == (mode != CloseBehaviorQuit) {
+		return
+	}
+	c.Prefs.CloseBehavior = mode
+	c.Prefs.MinimizeToTray = mode != CloseBehaviorQuit
+	c.SavePrefsAsync()
 }
 
 func (c *Controller) SetSFTPConflictPolicy(policy string) {

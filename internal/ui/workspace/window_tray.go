@@ -110,6 +110,17 @@ func (c *Controller) buildTrayMenu() *mygo.Menu {
 				c.RefreshTrayMenu()
 			},
 		},
+		{
+			Label: trUI("检查更新…"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if c.openUpdaterWindow() {
+					return
+				}
+				c.ShowMainWindow()
+				c.OpenAboutSettingsPage()
+				c.checkForUpdates(mygo.Updater.Check)
+			},
+		},
 		mygo.Separator(),
 		{
 			Label: trUI("断开全部连接并退出"),
@@ -131,12 +142,23 @@ func (c *Controller) anyUnsavedEditor() (bool, string) {
 }
 
 func (c *Controller) RequestQuitApplication() {
+	c.requestQuitWith(func() { mygo.App.Quit() })
+}
+
+func (c *Controller) requestQuitWith(quitFn func()) {
+	if quitFn == nil {
+		if c.quitAppTest != nil {
+			quitFn = c.quitAppTest
+		} else {
+			quitFn = func() { mygo.App.Quit() }
+		}
+	}
 	runningXfer := c.HasRunningTransfersForSession("")
 	unsaved, fileName := c.anyUnsavedEditor()
 	if runningXfer == 0 && !unsaved {
 		c.Quitting = true
 		c.Close()
-		mygo.App.Quit()
+		quitFn()
 		return
 	}
 
@@ -152,48 +174,117 @@ func (c *Controller) RequestQuitApplication() {
 		OnConfirm: func() {
 			c.Quitting = true
 			c.Close()
-			mygo.App.Quit()
+			quitFn()
 		},
 	}
 }
 
-// AttachMainWindowGuards intercepts main window close events to keep tunnels alive in the System Tray
-// or guard against losing in-flight SFTP transfers and unsaved remote edits.
+func (c *Controller) hideMainWindowToTray(hideFn func()) bool {
+	if hideFn == nil {
+		switch {
+		case c.hideWindowTest != nil:
+			hideFn = c.hideWindowTest
+		case c.Tray != nil && c.Win != nil && !c.Win.IsDestroyed():
+			hideFn = c.Win.Hide
+		}
+	}
+	if hideFn == nil {
+		return false
+	}
+	hideFn()
+	if c.Tray != nil {
+		c.Tray.SetToolTip(fmt.Sprintf(trUI("MewoSSH · 后台运行中（%d 会话 · %d 隧道）"), len(c.Sessions), c.ActiveTunnelCount()))
+		c.RefreshTrayMenu()
+	}
+	return true
+}
+
+func (c *Controller) OpenClosePromptModal() {
+	c.ClosePromptOpen = true
+	c.ClosePromptRemember = false
+}
+
+func (c *Controller) ConfirmCloseToTray(remember bool, hideFn func()) {
+	c.ClosePromptOpen = false
+	c.ClosePromptRemember = false
+	if remember {
+		c.SetCloseBehavior(CloseBehaviorTray)
+	}
+	if !c.hideMainWindowToTray(hideFn) {
+		c.PushToast(ToastError, trUI("当前系统环境未启用系统托盘"))
+	}
+}
+
+func (c *Controller) ConfirmCloseQuit(remember bool, quitFn func()) {
+	c.ClosePromptOpen = false
+	c.ClosePromptRemember = false
+	if remember {
+		c.SetCloseBehavior(CloseBehaviorQuit)
+	}
+	c.requestQuitWith(quitFn)
+}
+
+func (c *Controller) handleMainWindowClose(hideFn func(), quitFn func()) bool {
+	if c.Quitting {
+		return false
+	}
+	if quitFn == nil {
+		if c.quitAppTest != nil {
+			quitFn = c.quitAppTest
+		} else {
+			quitFn = func() { mygo.App.Quit() }
+		}
+	}
+	switch c.effectiveCloseBehavior() {
+	case CloseBehaviorTray:
+		if c.hideMainWindowToTray(hideFn) {
+			return true
+		}
+	case CloseBehaviorAsk:
+		c.OpenClosePromptModal()
+		return true
+	}
+
+	runningXfer := c.HasRunningTransfersForSession("")
+	unsaved, fileName := c.anyUnsavedEditor()
+	if runningXfer > 0 || unsaved {
+		msg := fmt.Sprintf(trUI("当前仍有 %d 项进行中的 SFTP 传输"), runningXfer)
+		if unsaved {
+			msg = fmt.Sprintf(trUI("在线编辑器中的 %s 尚未保存"), fileName)
+		}
+		c.PendingCloseGuard = &PendingCloseGuardDialog{
+			Title:        trUI("关闭窗口前请确认"),
+			Message:      msg + trUI("。关闭将中断连接并丢失未保存更改，确定要退出吗？"),
+			ConfirmLabel: trUI("仍然退出"),
+			OnConfirm: func() {
+				c.Quitting = true
+				c.Close()
+				quitFn()
+			},
+		}
+		return true
+	}
+	return false
+}
+
+// AttachMainWindowGuards intercepts main window close events according to CloseBehavior:
+// keep running in the System Tray, ask the user (with a "remember" option), or quit safely.
 func (c *Controller) AttachMainWindowGuards(win *mygo.Window) {
 	if win == nil {
 		return
 	}
 	c.applyWindowAppearance(win)
 	win.OnClose(func(e *mygo.CloseEvent) {
-		if c.Quitting {
-			return
+		var hideFn func()
+		if c.Tray != nil {
+			hideFn = win.Hide
 		}
-		if c.Prefs.MinimizeToTray && c.Tray != nil && c.ActiveTunnelCount() > 0 {
+		if c.handleMainWindowClose(hideFn, func() { mygo.App.Quit() }) {
 			e.PreventDefault()
-			win.Hide()
-			c.Tray.SetToolTip(fmt.Sprintf(trUI("MewoSSH · 后台保活 %d 条端口转发隧道"), c.ActiveTunnelCount()))
-			return
-		}
-
-		runningXfer := c.HasRunningTransfersForSession("")
-		unsaved, fileName := c.anyUnsavedEditor()
-		if runningXfer > 0 || unsaved {
-			e.PreventDefault()
-			win.Show()
-			win.Focus()
-			msg := fmt.Sprintf(trUI("当前仍有 %d 项进行中的 SFTP 传输"), runningXfer)
-			if unsaved {
-				msg = fmt.Sprintf(trUI("在线编辑器中的 %s 尚未保存"), fileName)
-			}
-			c.PendingCloseGuard = &PendingCloseGuardDialog{
-				Title:        trUI("关闭窗口前请确认"),
-				Message:      msg + trUI("。关闭将中断连接并丢失未保存更改，确定要退出吗？"),
-				ConfirmLabel: trUI("仍然退出"),
-				OnConfirm: func() {
-					c.Quitting = true
-					c.Close()
-					mygo.App.Quit()
-				},
+			if c.ClosePromptOpen || c.PendingCloseGuard != nil {
+				win.Show()
+				win.Focus()
+				win.Invalidate()
 			}
 		}
 	})

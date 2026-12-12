@@ -1,11 +1,16 @@
 {
   "name": "MewoSSH",
   "identifier": "dev.mewossh.app",
-  "version": "2.0.7",
+  "version": "2.0.8",
   "main": "./cmd/mewossh",
   "icon": "assets/mewossh_icon.png",
   "urlSchemes": ["mewossh"],
   "resources": ["assets/fonts/licenses"],
+  "updates": {
+    "publicKey": "juxxfTPSYEooE+ygyaq9/CoZIQv5r38CZWwisbPE4I4=",
+    "url": "https://ssh.mewoo.us/downloads",
+    "changelog": "CHANGELOG.md"
+  },
   "linux": {
     "webview": false,
     "command": "mewossh",

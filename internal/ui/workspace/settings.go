@@ -54,7 +54,7 @@ var settingsPages = [...]struct {
 	settingsGeneral: {
 		"常规", theme.IconSettings,
 		[]settingsSearchSection{
-			{"窗口与后台驻留", "常驻导航栏 导航栏 侧边栏 固定 图标栏 展开侧栏 精简图标栏 sidebar nav rail 导航栏样式 活跃隧道运行时 关窗转入托盘 启动时恢复上次会话标签 传输时阻止系统休眠 界面语言 语言 简体中文 English language locale 分屏 工作区 workspace keepawake"},
+			{"窗口与后台驻留", "常驻导航栏 导航栏 侧边栏 固定 图标栏 展开侧栏 精简图标栏 sidebar nav rail 导航栏样式 关闭主窗口时 关闭应用 保留后台 后台运行 关窗转入托盘 每次询问 最小化到托盘 直接退出 启动时恢复上次会话标签 传输时阻止系统休眠 界面语言 语言 简体中文 English language locale 分屏 工作区 workspace keepawake close tray background quit"},
 			{"输入安全与隐私保护", "粘贴多行命令前预览 隐藏界面中的主机地址和用户名 脱敏 演示模式"},
 			{"连接与 SFTP 默认策略", "SSH 心跳保活间隔 断线自动重连 reconnect keepalive NAT 30 秒 60 秒 关闭 SFTP 同名文件冲突 每次询问 覆盖 跳过 conflict"},
 		},
@@ -80,7 +80,7 @@ var settingsPages = [...]struct {
 		"关于", theme.IconInfo,
 		[]settingsSearchSection{
 			{"MewoSSH", "版本 终端引擎 运行时架构 设计语言 libghostty-vt Pure Go CGO Flat Obsidian"},
-			{"软件更新", "版本 检查更新 查看更新"},
+			{"软件更新", "版本 检查更新 查看更新 自动检查更新 自动下载并安装更新 更新内容 更新日志 发布说明 changelog release notes"},
 			{"快捷键", "自定义快捷键 录制 快捷键冲突 hotkeys 全局搜索 搜索远端文件 Ctrl+Shift+F 新建主机 本机终端 命令片段与收藏 分屏 独立窗口 专注模式 Ctrl shortcut"},
 		},
 	},
@@ -630,11 +630,14 @@ func (c *Controller) renderGeneralSettings(u *ui.Context, sp settingsPalette, ma
 						slices.Index(styles, c.effectivePinnedNavBarStyle()), false, func(i int) { c.SetPinnedNavBarStyle(styles[i]) })
 				})
 			})
-			switchRow("pref-tray-keep", trUI("活跃隧道运行时，关窗转入托盘"), "",
-				c.Prefs.MinimizeToTray, false, nil, func() {
-					c.Prefs.MinimizeToTray = !c.Prefs.MinimizeToTray
-					c.SavePrefsAsync()
-				})
+			renderSettingsRow(u, sp, trUI("关闭主窗口时"), trUI("最小化到托盘可保留后台会话与端口转发"), nil, false, func() {
+				modes := []string{CloseBehaviorAsk, CloseBehaviorTray, CloseBehaviorQuit}
+				renderSettingsFlatSegmented(u, sp, "pref-close-behavior",
+					[]string{trUI("每次询问"), trUI("最小化到托盘"), trUI("直接退出")},
+					slices.Index(modes, c.effectiveCloseBehavior()), false, func(i int) {
+						c.SetCloseBehavior(modes[i])
+					})
+			})
 			switchRow("pref-restore-tabs", trUI("启动时恢复上次会话标签"), trUI("同时恢复分屏布局"),
 				c.Prefs.RestoreTabsOnLaunch, false, nil, func() {
 					c.Prefs.RestoreTabsOnLaunch = !c.Prefs.RestoreTabsOnLaunch

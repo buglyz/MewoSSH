@@ -309,7 +309,7 @@ func TestSettingsModalOpenSpringAndInternalAnimations(t *testing.T) {
 	if c.Prefs.PinnedNavBar || tt.HasText("导航栏样式") {
 		t.Fatal("navigation style should start collapsed")
 	}
-	const tray = "活跃隧道运行时，关窗转入托盘"
+	const tray = "关闭主窗口时"
 	collapsedY := find(tray).Y
 	click("常驻导航栏")
 	tt.Advance(50 * time.Millisecond)

@@ -85,6 +85,9 @@ func (c *Controller) renderAllModals(u *ui.Context, p theme.Palette) {
 			}
 		},
 	})
+	if c.ClosePromptOpen {
+		c.renderClosePromptModal(u, p)
+	}
 	if c.PendingCloseGuard != nil {
 		renderCloseGuardModal(u, p, &c.PendingCloseGuard)
 	}
@@ -989,6 +992,103 @@ func (c *Controller) renderMultilinePasteModal(u *ui.Context, p theme.Palette) {
 	})
 	if !open && c.PendingPaste == dlg {
 		c.PendingPaste = nil
+	}
+}
+
+func (c *Controller) renderClosePromptModal(u *ui.Context, p theme.Palette) {
+	open := c.ClosePromptOpen
+	if !open {
+		return
+	}
+	runningXfer := c.HasRunningTransfersForSession("")
+	unsaved, fileName := c.anyUnsavedEditor()
+	renderModalShell(u, p, &open, 456, func() {
+		ui.Column(u).FillWidth().Children(func() {
+			ui.Row(u).Height(46).Padding(0, 20).AlignItems(ui.Center).
+				BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
+				Children(func() {
+					ui.Icon(u, theme.IconSidebar).FontSize(14.5).TextColor(p.Accent).MarginRight(8)
+					ui.Text(u, trUI("关闭 MewoSSH")).FontSize(14.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
+					if closeButton(u, p, "close-prompt-x", trUI("取消关闭操作"), 28).Clicked() {
+						open = false
+					}
+				})
+
+			ui.Column(u).Padding(16, 20).Gap(12).FillWidth().Children(func() {
+				ui.Text(u, trUI("关闭主窗口后希望如何处理？最小化到系统托盘可保持会话与端口转发在后台运行。")).
+					FontSize(12.5).LineHeight(1.55).TextColor(p.TextSecondary)
+
+				if runningXfer > 0 || unsaved {
+					warn := fmt.Sprintf(trUI("当前仍有 %d 项进行中的 SFTP 传输，直接退出将会中断。"), runningXfer)
+					if unsaved {
+						warn = fmt.Sprintf(trUI("在线编辑器中的 %s 尚未保存，直接退出将丢失更改。"), fileName)
+					}
+					ui.Row(u).FillWidth().Padding(9, 12).Gap(8).Radius(8).AlignItems(ui.Center).
+						Background(p.VermilionSoft).Border(1, p.Vermilion).
+						Children(func() {
+							ui.Icon(u, theme.IconAlert).FontSize(13.5).TextColor(p.Vermilion).Shrink(0)
+							ui.Text(u, warn).FontSize(11.5).LineHeight(1.45).TextColor(p.TextPrimary).Grow(1).MinWidth(0)
+						})
+				}
+
+				remBtn := applyPressMicro(ui.ButtonBase(u.Key("cp-remember")).FillWidth().Padding(8, 10).Gap(9).Radius(8).
+					AlignItems(ui.Center).Justify(ui.Start).Role(ui.RoleCheckBox).Checked(c.ClosePromptRemember).
+					Label(trUI("记住我的选择")))
+				if remBtn.Hovered() || remBtn.FocusVisible() {
+					remBtn.Background(p.Hover)
+				}
+				remBtn.Children(func() {
+					renderCheckSquare(u, p, c.ClosePromptRemember, p.Accent)
+					ui.Column(u).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(u, trUI("记住我的选择")).FontSize(12.5).FontWeight(500).TextColor(p.TextPrimary)
+						ui.Text(u, trUI("之后可在「设置 → 常规」中随时修改")).FontSize(11).TextColor(p.TextMuted)
+					})
+				})
+				if remBtn.Clicked() {
+					c.ClosePromptRemember = !c.ClosePromptRemember
+				}
+			})
+
+			ui.Row(u).Padding(12, 20).Gap(8).Wrap().
+				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
+				Children(func() {
+					cancelBtn := applyPressMicro(ui.ButtonBase(u.Key("cp-cancel")).Height(32).Padding(0, 13).Radius(7).
+						Border(1, p.BorderStrong).AlignItems(ui.Center).Label(trUI("取消")))
+					if cancelBtn.Hovered() || cancelBtn.FocusVisible() {
+						cancelBtn.Background(p.Hover)
+					}
+					cancelBtn.Children(func() { ui.Text(u, trUI("取消")).FontSize(12).TextColor(p.TextPrimary).SingleLine() })
+					if cancelBtn.Clicked() {
+						open = false
+					}
+
+					quitBtn := applyPressMicro(ui.ButtonBase(u.Key("cp-quit")).Height(32).Padding(0, 14).Radius(7).
+						Border(1, p.Vermilion).AlignItems(ui.Center).Label(trUI("直接退出")))
+					if quitBtn.Hovered() || quitBtn.FocusVisible() {
+						quitBtn.Background(p.VermilionSoft)
+					}
+					quitBtn.Children(func() { ui.Text(u, trUI("直接退出")).FontSize(12).FontWeight(500).TextColor(p.Vermilion).SingleLine() })
+					if quitBtn.Clicked() {
+						open = false
+						c.ConfirmCloseQuit(c.ClosePromptRemember, nil)
+					}
+
+					trayInk := flatSettingsPalette(p).AccentOn
+					trayBtn := applyPressMicro(ui.ButtonBase(u.Key("cp-tray")).Height(32).Padding(0, 15).Radius(7).
+						Background(p.Accent).AlignItems(ui.Center).AutoFocus().Label(trUI("最小化到托盘")))
+					trayBtn.Children(func() {
+						ui.Text(u, trUI("最小化到托盘")).FontSize(12).FontWeight(600).TextColor(trayInk).SingleLine()
+					})
+					if trayBtn.Clicked() {
+						open = false
+						c.ConfirmCloseToTray(c.ClosePromptRemember, nil)
+					}
+				})
+		})
+	})
+	if !open && c.ClosePromptOpen {
+		c.ClosePromptOpen = false
+		c.ClosePromptRemember = false
 	}
 }
 

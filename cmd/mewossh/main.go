@@ -25,6 +25,7 @@ import (
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
+	"github.com/egoist/mygo/plugins/updater"
 	updateui "github.com/egoist/mygo/plugins/updater/native"
 )
 
@@ -32,13 +33,13 @@ const (
 	minWindowWidth  = 390
 	minWindowHeight = 520
 	appName         = "MewoSSH"
-	appVersion      = "2.0.7"
+	appVersion      = "2.0.8"
 )
 
 var smokeScenes = []string{"default", "splash", "terminal", "connecting", "hosts", "hosts-large", "split", "dual-split", "keys", "keys-dialog",
 	"tunnels", "transfers", "settings", "settings-light", "settings-search", "settings-appearance", "settings-terminal", "settings-general",
 	"settings-mcp", "settings-mcp-client", "settings-mcp-tools", "settings-mcp-audit", "settings-sync", "settings-auth", "settings-auth-login", "sync-conflicts",
-	"about", "settings-about", "sftp", "server-info", "server-info-ip",
+	"about", "settings-about", "close-prompt", "sftp", "server-info", "server-info-ip",
 	"new-host", "host-advanced", "wallpaper", "vibrancy", "snippets", "multi-import"}
 
 func parseSmokeSize(value string) (width, height int, err error) {
@@ -174,6 +175,8 @@ func prepareSmokeScene(ctrl *workspace.Controller, scene string) error {
 		ctrl.SettingsPage = slices.Index([]string{"settings-appearance", "settings-terminal", "settings-general"}, scene)
 	case "about", "settings-about":
 		ctrl.OpenAboutSettingsPage()
+	case "close-prompt":
+		ctrl.OpenClosePromptModal()
 	case "settings-mcp", "settings-mcp-client", "settings-mcp-tools", "settings-mcp-audit":
 		ctrl.OpenMCPSettingsPage()
 		ctrl.MCPSettings.Subtab = slices.Index([]string{"settings-mcp", "settings-mcp-client", "settings-mcp-tools", "settings-mcp-audit"}, scene)
@@ -405,7 +408,7 @@ func main() {
 	if mygo.App.Version() == "" {
 		mygo.App.SetVersion(appVersion)
 	}
-	mygo.Use(updateui.Plugin)
+	mygo.Use(updateui.New(updater.Options{Icon: assets.AppIconPNG()}))
 	assets.RegisterFonts()
 
 	// Open the profile and read on-disk terminal color schemes before
@@ -497,12 +500,17 @@ func main() {
 		ctrl.Win = win
 		ctrl.ApplyWindowAppearance()
 
+		var stopUpdaterWatch func()
 		if *smokeShotFlag == "" {
+			stopUpdaterWatch = ctrl.AttachNativeUpdater()
 			ctrl.InitSystemTray(assets.TrayIconPNG())
 			ctrl.AttachMainWindowGuards(win)
 			ctrl.RefreshSyncStateAsync()
 		}
 		win.OnClosed(func() {
+			if stopUpdaterWatch != nil {
+				stopUpdaterWatch()
+			}
 			stopThemeWatch()
 			ctrl.Close()
 		})

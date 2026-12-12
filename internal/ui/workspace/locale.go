@@ -74,7 +74,7 @@ var settingsAliases = map[string]string{
 	"主题与色彩":         "accent color light dark system jade glacier iris amber",
 	"字体与显示比例":       "font scale size custom typeface",
 	"窗口材质与背景":       "background wallpaper opacity blur",
-	"窗口与后台驻留":       "workspaces language sidebar tray sleep restore layout",
+	"窗口与后台驻留":       "workspaces language sidebar tray close background quit ask sleep restore layout",
 	"输入安全与隐私保护":     "paste privacy hide username address",
 	"连接与 SFTP 默认策略": "automatic reconnect keepalive file conflicts overwrite",
 	"终端配色方案":        "color theme dark light",
