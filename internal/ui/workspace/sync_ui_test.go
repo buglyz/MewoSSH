@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -330,5 +331,54 @@ func focusSyncTestField(t *testing.T, tt *ui.Tester, scroll *ui.ScrollState, hei
 	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 	if !tt.Focused(label) {
 		t.Fatalf("text field %q did not take focus", label)
+	}
+}
+
+func TestSyncSnapshotsPagination(t *testing.T) {
+	for _, size := range syncTestSizes {
+		t.Run(size.name, func(t *testing.T) {
+			st := SyncSettingsState{
+				Backend:      SyncBackendMewoCloud,
+				SignedIn:     true,
+				SyncUnlocked: true,
+			}
+			for i := range 12 {
+				st.Snapshots = append(st.Snapshots, SyncSnapshotView{
+					ID: fmt.Sprintf("snap-%02d", i), Label: fmt.Sprintf("自动快照 %02d", i),
+					ServerRev: int64(30 - i), EntityCount: 8, SizeText: "4 KiB", CreatedAt: "12-12 10:00",
+				})
+			}
+			tt, scroll := newAIAndMCPSettingsTester(size.width, size.height, func(u *ui.Context, p theme.Palette) {
+				RenderSyncSettingsPage(u, p, &st, SyncSettingsCallbacks{})
+			})
+			click := func(label string) { clickAIAndMCPSettings(t, tt, scroll, size.height, label) }
+
+			if !tt.HasText("自动快照 00") || !tt.HasText("自动快照 04") || tt.HasText("自动快照 05") {
+				t.Fatalf("page 1 did not slice snapshots to 5 items: %v", tt.Texts())
+			}
+			if prev, ok := tt.AccessByRole(ui.RoleButton, "上一页"); !ok || !prev.Disabled {
+				t.Fatalf("上一页 should be disabled on page 1: %+v", prev)
+			}
+
+			click("下一页")
+			if st.SnapshotPage != 1 || tt.HasText("自动快照 04") || !tt.HasText("自动快照 05") || !tt.HasText("自动快照 09") || tt.HasText("自动快照 10") {
+				t.Fatalf("page 2 snapshot slice mismatch (page=%d): %v", st.SnapshotPage, tt.Texts())
+			}
+
+			click("下一页")
+			if st.SnapshotPage != 2 || !tt.HasText("自动快照 10") || !tt.HasText("自动快照 11") || tt.HasText("自动快照 09") {
+				t.Fatalf("page 3 snapshot slice mismatch (page=%d): %v", st.SnapshotPage, tt.Texts())
+			}
+			if next, ok := tt.AccessByRole(ui.RoleButton, "下一页"); !ok || !next.Disabled {
+				t.Fatalf("下一页 should be disabled on the last page: %+v", next)
+			}
+
+			// Shrinking snapshots should clamp the active page cleanly.
+			st.Snapshots = st.Snapshots[:3]
+			tt.Frame()
+			if st.SnapshotPage != 0 || !tt.HasText("自动快照 00") || tt.HasText("下一页") {
+				t.Fatalf("shrinking snapshots did not clamp page and hide pager: page=%d texts=%v", st.SnapshotPage, tt.Texts())
+			}
+		})
 	}
 }

@@ -54,7 +54,7 @@ var settingsPages = [...]struct {
 	settingsGeneral: {
 		"常规", theme.IconSettings,
 		[]settingsSearchSection{
-			{"窗口与后台驻留", "常驻导航栏 导航栏 侧边栏 固定 图标栏 展开侧栏 精简图标栏 sidebar nav rail 导航栏样式 关闭主窗口时 关闭应用 保留后台 后台运行 关窗转入托盘 每次询问 最小化到托盘 直接退出 启动时恢复上次会话标签 传输时阻止系统休眠 界面语言 语言 简体中文 English language locale 分屏 工作区 workspace keepawake close tray background quit"},
+			{"窗口与后台驻留", "常驻导航栏 导航栏 侧边栏 固定 图标栏 展开侧栏 精简图标栏 sidebar nav rail 导航栏样式 关闭主窗口时 关闭应用 保留后台 后台运行 关窗转入托盘 每次询问 最小化到托盘 直接退出 启动时恢复上次会话标签 传输时阻止系统休眠 界面语言 语言 简体中文 English language locale 分屏 keepawake close tray background quit"},
 			{"输入安全与隐私保护", "粘贴多行命令前预览 隐藏界面中的主机地址和用户名 脱敏 演示模式"},
 			{"连接与 SFTP 默认策略", "SSH 心跳保活间隔 断线自动重连 reconnect keepalive NAT 30 秒 60 秒 关闭 SFTP 同名文件冲突 每次询问 覆盖 跳过 conflict"},
 		},
@@ -604,11 +604,7 @@ func (c *Controller) renderGeneralSettings(u *ui.Context, sp settingsPalette, ma
 		}
 	}
 	if matches.has(0) {
-		renderSettingsSection(u, sp, theme.IconSidebar, trUI("窗口与后台驻留"), func() {
-			if settingsButton(u, sp, "workspaces", trUI("工作区"), settingsGhost, theme.IconArchive, false, false).Clicked() {
-				c.openLibrary(nil)
-			}
-		}, func() {
+		renderSettingsSection(u, sp, theme.IconSidebar, trUI("窗口与后台驻留"), nil, func() {
 			lang := 0
 			if c.Prefs.Language == "en" {
 				lang = 1
@@ -1019,11 +1015,17 @@ func (c *Controller) renderTermSizeSetting(u *ui.Context, sp settingsPalette) {
 		})
 	})
 	renderSettingsRow(u, sp, trUI("常用字号快选"), "", nil, false, func() {
-		ui.Row(u).Gap(6).Wrap().Children(func() {
+		row := ui.Row(u).Gap(6).AlignItems(ui.Center)
+		if compactWorkspace(u) {
+			row.FillWidth().MinWidth(0).Wrap()
+		} else {
+			row.Shrink(0)
+		}
+		row.Children(func() {
 			for i, v := range []float32{9.5, 10.5, 12.5, 14.0} {
 				label := fmt.Sprintf("%.1f pt", v)
 				b := settingsVisualChoice(u, sp, fmt.Sprintf("term-size-preset-%d", i), label, v == size).
-					Height(26).Padding(0, 8).Radius(5).Center()
+					Height(26).Padding(0, 8).Radius(5).Shrink(0).Center()
 				b.Children(func() {
 					ink := sp.TextSecondary
 					if v == size {

@@ -831,7 +831,7 @@ func (c *Controller) syncNow(automatic bool) {
 	}
 	c.runSyncEngineJob(syncJobOnce, loading, success, true, true, func(ctx context.Context, e *mewosync.Engine) (*mewosync.SyncResult, error) {
 		if prepare {
-			keyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			keyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			_, _, err := c.prepareSyncKey(keyCtx, cfg, e, "")
 			cancel()
 			if err != nil {

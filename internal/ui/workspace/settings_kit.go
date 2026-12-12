@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"cmp"
+	"fmt"
 	"strconv"
 
 	"mewossh/internal/ui/theme"
@@ -434,4 +435,47 @@ func settingsMono(u *ui.Context) string {
 func renderSettingsKbd(u *ui.Context, sp settingsPalette, keys string, size float32) ui.Element {
 	return ui.Text(u, keys).Font(settingsMono(u)).FontSize(size).TextColor(sp.TextMuted).Padding(1, 5).
 		Radius(4).Background(sp.ElevatedBg).Border(1, sp.BorderSubtle).Shrink(0).SingleLine()
+}
+
+func paginateRange(total, pageSize int, page *int) (start, end, current, totalPages int) {
+	if pageSize <= 0 {
+		pageSize = 1
+	}
+	if total <= 0 {
+		*page = 0
+		return 0, 0, 0, 0
+	}
+	totalPages = (total + pageSize - 1) / pageSize
+	if *page < 0 {
+		*page = 0
+	} else if *page >= totalPages {
+		*page = totalPages - 1
+	}
+	current = *page
+	start = current * pageSize
+	end = min(total, start+pageSize)
+	return start, end, current, totalPages
+}
+
+func renderSettingsPaginationBar(u *ui.Context, sp settingsPalette, key string, total, page, totalPages int, onPage func(int)) {
+	if totalPages <= 1 {
+		return
+	}
+	summary := fmt.Sprintf(trUI("共 %d 条 · 第 %d / %d 页"), total, page+1, totalPages)
+	if compactWorkspace(u) {
+		summary = fmt.Sprintf(trUI("第 %d / %d 页"), page+1, totalPages)
+	}
+	bar := ui.Row(u.Key(key)).FillWidth().MinWidth(0).Padding(10, 16).Gap(8).AlignItems(ui.Center)
+	settingsRowRule(bar, sp, false).Children(func() {
+		ui.Text(u, summary).Grow(1).MinWidth(0).Font(settingsMono(u)).FontSize(11.5).
+			TextColor(sp.TextSecondary).SingleLine().Ellipsis("…")
+		ui.Row(u).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
+			if settingsButton(u, sp, "prev", trUI("上一页"), settingsGhost, nil, false, page <= 0).Height(28).Clicked() {
+				onPage(page - 1)
+			}
+			if settingsButton(u, sp, "next", trUI("下一页"), settingsGhost, nil, false, page >= totalPages-1).Height(28).Clicked() {
+				onPage(page + 1)
+			}
+		})
+	})
 }

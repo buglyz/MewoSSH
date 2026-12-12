@@ -129,9 +129,9 @@ func (c *Controller) refreshSyncInventoryAsync() {
 	e, remote := c.syncEngine, c.syncRemote
 	rev, unlocked := c.SyncSettings.ServerRev, c.SyncSettings.SyncUnlocked
 	c.runSyncJob(syncJobInventory, "", "", false, func(ctx context.Context) (func(), error) {
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		inventory, err := c.readSyncInventory(ctx, e, remote, rev, unlocked)
+		inventory, err := c.readSyncInventory(ctx, e, remote, rev, unlocked, false)
 		return func() {
 			c.applySyncInventory(inventory)
 			if c.canAutoSync() && inventory.statusKnown && inventory.status.HasNewerVersion {

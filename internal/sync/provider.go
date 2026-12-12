@@ -90,9 +90,31 @@ func transportError(ctx context.Context, operation string, err error) error {
 	return fmt.Errorf("%w: %s", ErrRemoteUnavailable, vault.SanitizeLogText(operation+" 网络请求失败"))
 }
 
+func newDefaultRemoteTransport(streaming bool) http.RoundTripper {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok || base == nil {
+		// Respect custom RoundTrippers installed on http.DefaultTransport (e.g. test hooks).
+		return http.DefaultTransport
+	}
+	tr := base.Clone()
+	tr.Proxy = systemProxyForRequest
+	tr.TLSHandshakeTimeout = 15 * time.Second
+	tr.ResponseHeaderTimeout = 30 * time.Second
+	tr.IdleConnTimeout = 60 * time.Second
+	if streaming {
+		// Keep SSE isolated on its own connection pool without gzip buffering
+		// so a long-lived or dropped stream cannot stall RPC calls over HTTP/2.
+		tr.DisableCompression = true
+	}
+	return tr
+}
+
 func remoteClient(client *http.Client, streaming bool) *http.Client {
 	if client == nil {
-		client = &http.Client{Timeout: 45 * time.Second}
+		client = &http.Client{
+			Timeout:   45 * time.Second,
+			Transport: newDefaultRemoteTransport(streaming),
+		}
 	}
 	c := *client
 	if streaming {

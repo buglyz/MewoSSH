@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package workspace
 
@@ -19,5 +19,8 @@ func applyNativeWindowTopmost(w *mygo.Window, on bool) bool {
 }
 
 func applyNativeWindowBackdrop(w *mygo.Window, mode theme.BackdropMode, _ theme.BackdropConfig, _ bool) {
+	if w == nil || w.IsDestroyed() {
+		return
+	}
 	w.SetVibrancy(theme.ResolveVibrancy(mode, runtime.GOOS))
 }

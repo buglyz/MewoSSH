@@ -1172,6 +1172,29 @@ func (e *Engine) ListSnapshots(ctx context.Context) ([]SnapshotMeta, error) {
 	return out, nil
 }
 
+// DecryptSnapshotLabels decrypts snapshot labels with the locally cached DEK
+// after the caller has already verified the remote envelope in the same cycle.
+func (e *Engine) DecryptSnapshotLabels(ctx context.Context, list []SnapshotMeta) ([]SnapshotMeta, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.vault == nil || e.vault.IsLocked() {
+		return nil, vault.ErrVaultLocked
+	}
+	entry, err := e.readCache(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(entry.DEK)
+	out := slices.Clone(list)
+	for i := range out {
+		out[i].Label, err = openSnapshotLabel(entry.DEK, out[i].Label)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func (e *Engine) CreateSnapshot(ctx context.Context, label string) (SnapshotMeta, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

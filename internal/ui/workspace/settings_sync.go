@@ -56,6 +56,7 @@ type SyncSettingsState struct {
 	Snapshots               []SyncSnapshotView
 	LocalSnapshots          []SyncSnapshotView
 	LocalSnapshotReady      bool
+	SnapshotPage            int
 	BusyAuth                bool
 	BrowserLoginUnavailable bool
 
@@ -487,6 +488,8 @@ func renderSyncCloudDevices(u *ui.Context, sp settingsPalette, st *SyncSettingsS
 	})
 }
 
+const syncSnapshotsPageSize = 5
+
 func renderSyncSnapshots(u *ui.Context, sp settingsPalette, st *SyncSettingsState, cb SyncSettingsCallbacks, busy bool) {
 	local := st.LocalSnapshots
 	if st.RemoteStatusKnown && len(st.Snapshots) > 0 && len(local) > 0 {
@@ -495,41 +498,53 @@ func renderSyncSnapshots(u *ui.Context, sp settingsPalette, st *SyncSettingsStat
 				func(cloud SyncSnapshotView) bool { return cloud.ID == backup.CloudMirrorID })
 		})
 	}
+	type snapshotEntry struct {
+		item  SyncSnapshotView
+		local bool
+		ready bool
+	}
+	entries := make([]snapshotEntry, 0, len(local)+len(st.Snapshots))
+	for _, snapshot := range local {
+		entries = append(entries, snapshotEntry{item: snapshot, local: true, ready: st.LocalSnapshotReady})
+	}
+	for _, snapshot := range st.Snapshots {
+		entries = append(entries, snapshotEntry{item: snapshot, local: false, ready: st.SyncUnlocked})
+	}
+	start, end, page, totalPages := paginateRange(len(entries), syncSnapshotsPageSize, &st.SnapshotPage)
 	renderSettingsSection(u, sp, theme.IconArchive, trUI("历史快照"), func() {
 		if st.Backend != SyncBackendOff {
 			renderSettingsPill(u, sp, trUI("自动同步快照（30 天）"), sp.TextMuted)
 		}
 	}, func() {
-		if len(st.Snapshots)+len(local) == 0 {
+		if len(entries) == 0 {
 			renderSyncEmpty(u, sp, trUI("暂无快照"))
+			return
 		}
-		for _, snapshots := range []struct {
-			items []SyncSnapshotView
-			local bool
-			ready bool
-		}{{local, true, st.LocalSnapshotReady}, {st.Snapshots, false, st.SyncUnlocked}} {
-			for i, snapshot := range snapshots.items {
-				label := snapshot.Label
-				if label == "" {
-					label = trUI("未命名快照")
-				}
-				var fields []string
-				if snapshots.local {
-					fields = append(fields, trUI("仅本机"))
-				}
-				if snapshot.ServerRev > 0 {
-					fields = append(fields, fmt.Sprintf(trUI("版本 %d"), snapshot.ServerRev))
-				}
-				fields = append(fields, fmt.Sprintf(trUI("%d 项"), snapshot.EntityCount), snapshot.SizeText, snapshot.CreatedAt)
-				renderSyncInventoryRow(u, sp, fmt.Sprintf("snapshot-%t-%d:%s", snapshots.local, i, snapshot.ID),
-					label, fields, nil, i == 0 && (snapshots.local || len(local) == 0), cb.PrivacyMask, func() {
-						if settingsButton(u, sp, "restore", trUI("回滚"), settingsGhost, nil, false,
-							!snapshots.ready || busy || snapshot.ID == "" || cb.OnRestoreSnapshot == nil).Height(28).Clicked() {
-							cb.OnRestoreSnapshot(snapshot.ID)
-						}
-					})
+		for i, entry := range entries[start:end] {
+			snapshot := entry.item
+			label := snapshot.Label
+			if label == "" {
+				label = trUI("未命名快照")
 			}
+			var fields []string
+			if entry.local {
+				fields = append(fields, trUI("仅本机"))
+			}
+			if snapshot.ServerRev > 0 {
+				fields = append(fields, fmt.Sprintf(trUI("版本 %d"), snapshot.ServerRev))
+			}
+			fields = append(fields, fmt.Sprintf(trUI("%d 项"), snapshot.EntityCount), snapshot.SizeText, snapshot.CreatedAt)
+			renderSyncInventoryRow(u, sp, fmt.Sprintf("snapshot-%t-%d:%s", entry.local, start+i, snapshot.ID),
+				label, fields, nil, i == 0, cb.PrivacyMask, func() {
+					if settingsButton(u, sp, "restore", trUI("回滚"), settingsGhost, nil, false,
+						!entry.ready || busy || snapshot.ID == "" || cb.OnRestoreSnapshot == nil).Height(28).Clicked() {
+						cb.OnRestoreSnapshot(snapshot.ID)
+					}
+				})
 		}
+		renderSettingsPaginationBar(u, sp, "sync-snapshots-pager", len(entries), page, totalPages, func(next int) {
+			st.SnapshotPage = next
+		})
 	})
 }
 

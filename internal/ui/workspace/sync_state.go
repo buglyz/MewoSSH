@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mewossh/internal/core"
@@ -66,7 +67,7 @@ func (c *Controller) applySyncConfig(cfg mewosync.SyncConfig) {
 func (c *Controller) installSyncRemote(e *mewosync.Engine, remote mewosync.RemoteProvider) {
 	if c.syncRemote != remote {
 		st := &c.SyncSettings
-		st.Devices, st.Snapshots = nil, nil
+		st.Devices, st.Snapshots, st.SnapshotPage = nil, nil, 0
 		st.RemoteServerRev, st.RemoteUpdatedAtText, st.HasRemoteUpdate, st.RemoteStatusKnown = 0, "", false, false
 		if remote == nil {
 			st.SnapshotNotice = ""
@@ -237,13 +238,15 @@ func (c *Controller) prepareAndInspectSync(ctx context.Context, cfg mewosync.Syn
 func (c *Controller) inspectSyncWithKey(ctx context.Context, cfg mewosync.SyncConfig, e *mewosync.Engine,
 	remote mewosync.RemoteProvider, probe func(context.Context) (bool, bool, error)) (syncReport, error) {
 	var r syncReport
-	remoteCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	remoteCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	locked := c.Vault.IsLocked()
 	var keyErr error
+	keyVerified := false
 	if remote != nil && !locked {
 		// Preparation may attach the destination, so read the cursor afterwards.
 		r.initialized, r.unlocked, keyErr = probe(remoteCtx)
+		keyVerified = keyErr == nil && r.unlocked
 	}
 	var err error
 	r.state, err = c.Store.LoadSyncState(ctx)
@@ -285,7 +288,7 @@ func (c *Controller) inspectSyncWithKey(ctx context.Context, cfg mewosync.SyncCo
 		view.CloudMirrorID = snapshot.CloudMirrorID
 		r.localSnapshots = append(r.localSnapshots, view)
 	}
-	r.syncInventory, err = c.readSyncInventory(remoteCtx, e, remote, r.state.ServerRev, r.unlocked)
+	r.syncInventory, err = c.readSyncInventory(remoteCtx, e, remote, r.state.ServerRev, r.unlocked, keyVerified)
 	return r, errors.Join(keyErr, metaErr, conflictErr, localErr, err)
 }
 
@@ -317,29 +320,69 @@ func (c *Controller) readSyncConflicts(ctx context.Context, e *mewosync.Engine, 
 }
 
 func (c *Controller) readSyncInventory(ctx context.Context, e *mewosync.Engine, remote mewosync.RemoteProvider, clientRev int64,
-	unlocked bool) (syncInventory, error) {
+	unlocked, keyVerified bool) (syncInventory, error) {
 	var r syncInventory
 	if remote == nil {
 		return r, nil
 	}
-	status, statusErr := inspectRemoteSyncStatus(ctx, remote, clientRev)
+	cloud, isCloud := remote.(*mewosync.MewoCloudProvider)
+	var (
+		wg          sync.WaitGroup
+		status      mewosync.SyncStatus
+		statusErr   error
+		devices     []mewosync.DeviceInfo
+		deviceErr   error
+		snapshots   []mewosync.SnapshotMeta
+		snapshotErr error
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		status, statusErr = inspectRemoteSyncStatus(ctx, remote, clientRev)
+	}()
+	if isCloud {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			devices, deviceErr = cloud.ListDevices(ctx)
+		}()
+	}
+	if unlocked || isCloud {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			switch {
+			case unlocked && keyVerified:
+				raw, err := remote.ListSnapshots(ctx)
+				if err != nil {
+					snapshotErr = err
+					return
+				}
+				decrypted, err := e.DecryptSnapshotLabels(ctx, raw)
+				if err != nil {
+					// If the remote key envelope rotated concurrently, re-verify via Engine.ListSnapshots.
+					snapshots, snapshotErr = e.ListSnapshots(ctx)
+					return
+				}
+				snapshots = decrypted
+			case unlocked:
+				snapshots, snapshotErr = e.ListSnapshots(ctx)
+			default:
+				snapshots, snapshotErr = remote.ListSnapshots(ctx)
+			}
+		}()
+	}
+	wg.Wait()
+
 	r.status, r.statusChecked, r.statusKnown = status, true, statusErr == nil
-	var deviceErr, snapshotErr error
-	if cloud, ok := remote.(*mewosync.MewoCloudProvider); ok {
-		devices, err := cloud.ListDevices(ctx)
-		deviceErr, r.devicesRead = err, err == nil
+	if isCloud {
+		r.devicesRead = deviceErr == nil
 		for _, d := range devices {
 			r.devices = append(r.devices, SyncDeviceView{ID: d.ID, Name: d.Name, OS: d.OS,
 				LastSeen: syncDate(d.LastSeenAt), Current: d.Current || d.ID == cloud.Session().DeviceID})
 		}
 	}
-	if _, isCloud := remote.(*mewosync.MewoCloudProvider); unlocked || isCloud {
-		var snapshots []mewosync.SnapshotMeta
-		if unlocked {
-			snapshots, snapshotErr = e.ListSnapshots(ctx)
-		} else {
-			snapshots, snapshotErr = remote.ListSnapshots(ctx)
-		}
+	if unlocked || isCloud {
 		r.snapshotsRead = snapshotErr == nil
 		for _, s := range snapshots {
 			label := trUI("加密快照")

@@ -1594,9 +1594,7 @@ func (c *Controller) backdropConfig() theme.BackdropConfig {
 func (c *Controller) SetBackdropConfig(cfg theme.BackdropConfig) {
 	prev, next := c.backdropConfig(), preferenceBackdrop(cfg)
 	c.Prefs.Backdrop = next
-	acrylicTintChanged := runtime.GOOS == "windows" && c.ResolvedVibrancy() == mygo.VibrancyAcrylic &&
-		prev.ChassisOpacity != next.ChassisOpacity
-	if prev.Mode != next.Mode || acrylicTintChanged {
+	if prev.Mode != next.Mode {
 		c.updateWindowAppearance()
 	} else {
 		c.forWorkspaceWindows(func(w *mygo.Window) { w.Invalidate() })

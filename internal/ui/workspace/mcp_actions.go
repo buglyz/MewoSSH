@@ -316,7 +316,7 @@ func (c *Controller) RefreshAuditLogAsync(hostFilter string) {
 	request, path := c.auditRequest, c.auditPath()
 	hostFilter = strings.TrimSpace(hostFilter)
 	st := &c.MCPSettings
-	st.AuditHostFilter, st.AuditLoading, st.AuditError, st.CopiedAudit = hostFilter, true, "", false
+	st.AuditHostFilter, st.AuditLoading, st.AuditError, st.CopiedAudit, st.AuditPage = hostFilter, true, "", false, 0
 	go func() {
 		verified, entries, err := audit.VerifyAndQuery(path, audit.QueryFilter{Host: hostFilter, Limit: mcpAuditLimit})
 		c.postMCPUI(func() {

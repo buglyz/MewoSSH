@@ -3,7 +3,6 @@
 package workspace
 
 import (
-	"math"
 	"syscall"
 	"unsafe"
 
@@ -27,21 +26,16 @@ const (
 
 	dwmwaUseImmersiveDarkMode = 20
 	dwmwaSystemBackdropType   = 38
-	dwmsbtNone                = 1
-	wcaAccentPolicy           = 19
-	accentDisabled            = 0
-	accentAcrylicBlurBehind   = 4
 )
 
 var (
-	windowUser32                 = syscall.NewLazyDLL("user32.dll")
-	windowDWMAPI                 = syscall.NewLazyDLL("dwmapi.dll")
-	procSetWindowPos             = windowUser32.NewProc("SetWindowPos")
-	procGetWindowLongPtr         = windowUser32.NewProc("GetWindowLongPtrW")
-	procGetWindowLong            = windowUser32.NewProc("GetWindowLongW")
-	procSetCompositionAttribute  = windowUser32.NewProc("SetWindowCompositionAttribute")
-	procDwmSetWindowAttribute    = windowDWMAPI.NewProc("DwmSetWindowAttribute")
-	procDwmExtendFrameIntoClient = windowDWMAPI.NewProc("DwmExtendFrameIntoClientArea")
+	windowUser32              = syscall.NewLazyDLL("user32.dll")
+	windowDWMAPI              = syscall.NewLazyDLL("dwmapi.dll")
+	procSetWindowPos          = windowUser32.NewProc("SetWindowPos")
+	procGetWindowLongPtr      = windowUser32.NewProc("GetWindowLongPtrW")
+	procGetWindowLong         = windowUser32.NewProc("GetWindowLongW")
+	procDwmSetWindowAttribute = windowDWMAPI.NewProc("DwmSetWindowAttribute")
+	procDwmGetWindowAttribute = windowDWMAPI.NewProc("DwmGetWindowAttribute")
 )
 
 func applyNativeWindowTopmost(w *mygo.Window, on bool) bool {
@@ -70,11 +64,18 @@ func applyNativeWindowTopmost(w *mygo.Window, on bool) bool {
 	return verified
 }
 
-func applyNativeWindowBackdrop(w *mygo.Window, mode theme.BackdropMode, cfg theme.BackdropConfig, dark bool) {
+// applyNativeWindowBackdrop enables Windows 11 native DWM system backdrops
+// (DWMSBT_MAINWINDOW / DWMSBT_TABBEDWINDOW / DWMSBT_TRANSIENTWINDOW) directly
+// through MyGo's SetVibrancy without overwriting DWMWA_SYSTEMBACKDROP_TYPE
+// with legacy Windows 10 accent composition hacks.
+func applyNativeWindowBackdrop(w *mygo.Window, mode theme.BackdropMode, _ theme.BackdropConfig, dark bool) {
 	if w == nil || w.IsDestroyed() {
 		return
 	}
 	mygo.RunOnMain(func() {
+		if w.IsDestroyed() {
+			return
+		}
 		hwnd := w.NativeHandle()
 		if hwnd == 0 {
 			return
@@ -89,30 +90,9 @@ func applyNativeWindowBackdrop(w *mygo.Window, mode theme.BackdropMode, cfg them
 		}
 
 		material := theme.ResolveVibrancy(mode, "windows")
-		switch material {
-		case mygo.VibrancyNone:
-			setWindowAccent(hwnd, accentPolicy{state: accentDisabled})
-			w.SetVibrancy(mygo.VibrancyNone)
-		case mygo.VibrancyMica, mygo.VibrancyTabbed:
-			setWindowAccent(hwnd, accentPolicy{state: accentDisabled})
-			w.SetVibrancy(material)
-			extendBackdropFrame(hwnd)
-			refreshBackdropFrame(hwnd)
-		case mygo.VibrancyAcrylic:
-			// Keep MyGo's premultiplied DirectComposition surface active,
-			// then replace the transient DWM backdrop with live accent blur.
-			w.SetVibrancy(mygo.VibrancyAcrylic)
-			if setDWMAttribute(hwnd, dwmwaSystemBackdropType, dwmsbtNone) {
-				extendBackdropFrame(hwnd)
-				if !setWindowAccent(hwnd, accentPolicy{
-					state: accentAcrylicBlurBehind, flags: 2, gradientColor: acrylicGradientColor(cfg, dark),
-				}) {
-					// If the accent API is unavailable, retain the system material.
-					w.SetVibrancy(mygo.VibrancyAcrylic)
-				}
-			}
-			refreshBackdropFrame(hwnd)
-		}
+		w.SetVibrancy(material)
+		refreshBackdropFrame(hwnd)
+		w.Invalidate()
 	})
 }
 
@@ -121,37 +101,10 @@ func setDWMAttribute(hwnd, attr uintptr, value int32) bool {
 	return int32(hr) >= 0
 }
 
-type accentPolicy struct {
-	state, flags, gradientColor, animationID uint32
-}
-
-func setWindowAccent(hwnd uintptr, policy accentPolicy) bool {
-	if procSetCompositionAttribute.Find() != nil {
-		return false
-	}
-	data := struct {
-		attribute uint32
-		data      unsafe.Pointer
-		size      uintptr
-	}{wcaAccentPolicy, unsafe.Pointer(&policy), unsafe.Sizeof(policy)}
-	ok, _, _ := procSetCompositionAttribute.Call(hwnd, uintptr(unsafe.Pointer(&data)))
-	return ok != 0
-}
-
-func acrylicGradientColor(cfg theme.BackdropConfig, dark bool) uint32 {
-	opacity := float64(cfg.Normalized().ChassisOpacity)
-	alpha := max(1, uint32(math.Round(min(0.68, max(0.04, 0.06+opacity*0.54))*255)))
-	// ACCENT_POLICY uses AABBGGRR. Zero alpha would disable the blur.
-	rgb := uint32(0xF7F5F4)
-	if dark {
-		rgb = 0x171514
-	}
-	return alpha<<24 | rgb
-}
-
-func extendBackdropFrame(hwnd uintptr) {
-	margins := [4]int32{-1, -1, -1, -1}
-	procDwmExtendFrameIntoClient.Call(hwnd, uintptr(unsafe.Pointer(&margins)))
+func getDWMAttribute(hwnd, attr uintptr) (int32, bool) {
+	var value int32
+	hr, _, _ := procDwmGetWindowAttribute.Call(hwnd, attr, uintptr(unsafe.Pointer(&value)), unsafe.Sizeof(value))
+	return value, int32(hr) >= 0
 }
 
 func refreshBackdropFrame(hwnd uintptr) {

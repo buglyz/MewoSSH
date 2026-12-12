@@ -54,6 +54,7 @@ type MCPSettingsState struct {
 	AuditVerify     audit.VerifyResult
 	AuditHostFilter string
 	AuditResult     int
+	AuditPage       int
 	AuditLoading    bool
 	AuditError      string
 	auditQueryHost  string
@@ -826,15 +827,20 @@ func mcpCapabilityDescription(id, fallback string) string {
 	return fallback
 }
 
-const mcpAuditLimit = 50
+const (
+	mcpAuditLimit    = 200
+	mcpAuditPageSize = 6
+)
 
 func renderMCPAuditSettings(u *ui.Context, sp settingsPalette, st *MCPSettingsState, cb MCPSettingsCallbacks) {
 	refresh := func() {
+		st.AuditPage = 0
 		if cb.OnRefreshAudit != nil {
 			cb.OnRefreshAudit(st.AuditHostFilter)
 		}
 	}
 	rows := mcpAuditRows(st, cb)
+	start, end, page, totalPages := paginateRange(len(rows), mcpAuditPageSize, &st.AuditPage)
 	heading, verdict := mcpAuditVerdict(sp, st)
 	ui.Column(u).FillWidth().MinWidth(0).Gap(9).Children(func() {
 		ui.Row(u).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
@@ -865,11 +871,11 @@ func renderMCPAuditSettings(u *ui.Context, sp settingsPalette, st *MCPSettingsSt
 		ui.Row(u).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 			if mcpTextInput(u, sp, cb, "mcp-audit-host", trUI("按主机筛选"), trUI("按主机筛选"), &st.AuditHostFilter).
 				Grow(1).MinWidth(136).OnSubmit(refresh).Changed() {
-				st.CopiedAudit = false
+				st.CopiedAudit, st.AuditPage = false, 0
 			}
 			mcpSettingsSegments(u, sp, "mcp-audit-result", []string{trUI("全部"), trUI("允许"), trUI("已拦截")}, st.AuditResult, func(i int) {
 				if st.AuditResult != i {
-					st.AuditResult, st.CopiedAudit = i, false
+					st.AuditResult, st.CopiedAudit, st.AuditPage = i, false, 0
 				}
 			})
 		})
@@ -878,9 +884,12 @@ func renderMCPAuditSettings(u *ui.Context, sp settingsPalette, st *MCPSettingsSt
 			case st.AuditError != "":
 				mcpSectionMessage(u, sp, aiDisplayText(st.AuditError, cb.PrivacyMask), true, sp.Danger)
 			case len(rows) != 0:
-				for i, row := range rows {
+				for i, row := range rows[start:end] {
 					renderMCPAuditEntry(u.Key(row.Seq), sp, cb, row, i == 0)
 				}
+				renderSettingsPaginationBar(u, sp, "mcp-audit-pager", len(rows), page, totalPages, func(next int) {
+					st.AuditPage = next
+				})
 			case st.AuditLoading:
 				mcpSectionMessage(u, sp, trUI("正在读取审计日志…"), true, sp.TextMuted)
 			case strings.TrimSpace(st.AuditHostFilter) != st.auditQueryHost:

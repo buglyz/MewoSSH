@@ -127,25 +127,29 @@ func TestSettingsModalFixedSizeAcrossAllPages(t *testing.T) {
 			click("数据与同步")
 			c.SyncSettings.Backend, c.SyncSettings.SignedIn = SyncBackendMewoCloud, true
 			for i := range 24 {
+				c.SyncSettings.Devices = append(c.SyncSettings.Devices, SyncDeviceView{ID: fmt.Sprint(i), Name: fmt.Sprintf("设备 %02d", i), OS: "Windows"})
 				c.SyncSettings.Snapshots = append(c.SyncSettings.Snapshots, SyncSnapshotView{ID: fmt.Sprint(i), Label: fmt.Sprintf("快照 %02d", i)})
 			}
 			tt.Frame()
 			check("云端同步 · 快照列表")
-			const last = "快照 23"
+			if !tt.HasText("快照 00") || tt.HasText("快照 23") || !tt.HasText("下一页") {
+				t.Fatalf("snapshots should paginate on page 1: %v", tt.Texts())
+			}
+			const last = "设备 23"
 			if end, ok := tt.Access(last); !ok || !end.Offscreen {
-				t.Fatal("the end of the long snapshot list should start outside the viewport")
+				t.Fatal("the end of the long device list should start outside the viewport")
 			}
 			tt.Scroll(want.X+want.W*0.75, want.Y+want.H*0.5, 0, 10000)
 			check("云端同步 · 滚至列表末尾")
 			end, ok := tt.Access(last)
 			if !ok || end.Offscreen || end.Bounds.Y+end.Bounds.H > want.Y+want.H {
-				t.Fatalf("the last snapshot did not scroll into the dialog: %+v", end)
+				t.Fatalf("the last device did not scroll into the dialog: %+v", end)
 			}
 			click("关于")
 			click("数据与同步")
 			check("云端同步 · 返回列表")
 			if restored, ok := tt.Access(last); !ok || restored.Bounds != end.Bounds {
-				t.Fatalf("the snapshot scroll position changed: %v, want %v", restored.Bounds, end.Bounds)
+				t.Fatalf("the sync scroll position changed: %v, want %v", restored.Bounds, end.Bounds)
 			}
 		})
 	}
@@ -986,4 +990,46 @@ func TestSettingsAtMinimumWidthAndHighZoom(t *testing.T) {
 	checkRow("跟随系统", "深色", "浅色")
 	c.SettingsQuery = "scrollback"
 	checkRow("2 MiB", "5 MiB", "10 MiB", "20 MiB")
+}
+
+func TestSettingsTerminalFontSizePresetsSingleLine(t *testing.T) {
+	for _, size := range []struct {
+		name string
+		w, h int
+	}{{"desktop", 1200, 800}, {"compact", 420, 760}} {
+		t.Run(size.name, func(t *testing.T) {
+			c, _ := p3Controller(t)
+			c.openSettingsPage(settingsTerminal)
+			tt := ui.NewTesterWith(c.View, size.w, size.h, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+			// Scroll to bring the font size presets into view.
+			tt.Scroll(float32(size.w)*0.65, float32(size.h)*0.5, 0, 420)
+			tt.Frame()
+			var prev ui.Rect
+			for i, label := range []string{"9.5 pt", "10.5 pt", "12.5 pt", "14.0 pt"} {
+				btn, ok := tt.AccessByRole(ui.RoleButton, label)
+				if !ok || btn.Bounds.W <= 0 {
+					t.Fatalf("missing font preset %q", label)
+				}
+				if i > 0 {
+					if btn.Bounds.Y != prev.Y {
+						t.Fatalf("font preset %q wrapped onto another line: y=%.1f, prev y=%.1f", label, btn.Bounds.Y, prev.Y)
+					}
+					if btn.Bounds.X < prev.X+prev.W {
+						t.Fatalf("font preset %q overlapped previous preset: %+v vs %+v", label, btn.Bounds, prev)
+					}
+				}
+				prev = btn.Bounds
+			}
+		})
+	}
+}
+
+func TestSettingsGeneralHidesWorkspacesButton(t *testing.T) {
+	c, _ := p3Controller(t)
+	c.openSettingsPage(settingsGeneral)
+	tt := ui.NewTesterWith(c.View, 1200, 800, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleButton, "工作区"); ok {
+		t.Fatal("General settings header must not render the 工作区 button")
+	}
 }

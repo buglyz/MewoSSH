@@ -268,6 +268,80 @@ func TestMCPAuditFiltersAndClipboardPrivacy(t *testing.T) {
 	}
 }
 
+func TestMCPAuditPagination(t *testing.T) {
+	for _, size := range []struct {
+		name string
+		w, h int
+	}{{"desktop", 1200, 800}, {"compact", 420, 760}} {
+		t.Run(size.name, func(t *testing.T) {
+			entries := make([]audit.Entry, 0, 15)
+			for i := 15; i >= 1; i-- {
+				errMsg := ""
+				if i%3 == 0 {
+					errMsg = "该会话未开启 MCP 访问"
+				}
+				entries = append(entries, audit.Entry{
+					Seq:       uint64(i),
+					Source:    "mcp",
+					Action:    "exec",
+					Host:      "prod.example.test",
+					Summary:   fmt.Sprintf("audit-cmd-%02d", i),
+					Error:     errMsg,
+					Timestamp: "2026-12-12T10:00:00Z",
+				})
+			}
+			st := MCPSettingsState{
+				Subtab:       mcpAuditTab,
+				AuditVerify:  audit.VerifyResult{Valid: true, Count: len(entries)},
+				AuditEntries: entries,
+			}
+			var copied string
+			cb := MCPSettingsCallbacks{
+				OnCopyAudit: func(text string) { copied = text },
+			}
+			tt, scroll := newAIAndMCPSettingsTester(size.w, size.h, func(u *ui.Context, p theme.Palette) {
+				RenderMCPSettingsPage(u, p, &st, cb)
+			})
+			click := func(label string) { clickAIAndMCPSettings(t, tt, scroll, size.h, label) }
+
+			// Page 1 shows the first 6 newest entries (#15..#10), not #9.
+			if !tt.HasText("audit-cmd-15") || !tt.HasText("audit-cmd-10") || tt.HasText("audit-cmd-09") {
+				t.Fatalf("audit page 1 mismatch: %v", tt.Texts())
+			}
+			if prev, ok := tt.AccessByRole(ui.RoleButton, "上一页"); !ok || !prev.Disabled {
+				t.Fatalf("上一页 should be disabled on page 1: %+v", prev)
+			}
+
+			click("下一页")
+			if st.AuditPage != 1 || tt.HasText("audit-cmd-10") || !tt.HasText("audit-cmd-09") || !tt.HasText("audit-cmd-04") || tt.HasText("audit-cmd-03") {
+				t.Fatalf("audit page 2 mismatch (page=%d): %v", st.AuditPage, tt.Texts())
+			}
+
+			click("下一页")
+			if st.AuditPage != 2 || !tt.HasText("audit-cmd-03") || !tt.HasText("audit-cmd-01") || tt.HasText("audit-cmd-04") {
+				t.Fatalf("audit page 3 mismatch (page=%d): %v", st.AuditPage, tt.Texts())
+			}
+			if next, ok := tt.AccessByRole(ui.RoleButton, "下一页"); !ok || !next.Disabled {
+				t.Fatalf("下一页 should be disabled on the last page: %+v", next)
+			}
+
+			// Copying exports all matching verified entries, not just the visible page.
+			scroll.Y = 0
+			tt.Frame()
+			click("复制日志")
+			if !strings.Contains(copied, "#15 ·") || !strings.Contains(copied, "#1 ·") {
+				t.Fatalf("copy should include all filtered entries: %q", copied)
+			}
+
+			// Changing result filter resets back to page 1 (5 blocked entries fit on 1 page -> hides pager).
+			click("已拦截")
+			if st.AuditPage != 0 || !tt.HasText("audit-cmd-15") || tt.HasText("audit-cmd-14") || tt.HasText("下一页") {
+				t.Fatalf("changing filter did not reset pagination: page=%d texts=%v", st.AuditPage, tt.Texts())
+			}
+		})
+	}
+}
+
 func newAIAndMCPSettingsTester(w, h int, render func(*ui.Context, theme.Palette)) (*ui.Tester, *ui.ScrollState) {
 	assets.RegisterFonts()
 	scroll := new(ui.ScrollState)
