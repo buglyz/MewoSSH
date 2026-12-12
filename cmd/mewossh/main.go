@@ -33,7 +33,7 @@ const (
 	minWindowWidth  = 390
 	minWindowHeight = 520
 	appName         = "MewoSSH"
-	appVersion      = "2.0.9"
+	appVersion      = "2.0.10"
 )
 
 var smokeScenes = []string{"default", "splash", "terminal", "connecting", "hosts", "hosts-large", "split", "dual-split", "keys", "keys-dialog",
@@ -443,6 +443,13 @@ func main() {
 				}
 			})()
 		}
+		if !smoke {
+			defer mygo.App.OnActivate(func(hasVisibleWindows bool) {
+				if !hasVisibleWindows && ctrl.Win != nil && !ctrl.Win.IsDestroyed() {
+					ctrl.ShowMainWindow()
+				}
+			})()
+		}
 		if hostsSmoke || smokeScene == "settings-mcp" {
 			startupErr = seedSmokeHosts(ctx, ctrl)
 			if startupErr != nil {
@@ -489,7 +496,7 @@ func main() {
 			UseContentSize:  smoke,
 			MinWidth:        minWindowWidth,
 			MinHeight:       minWindowHeight,
-			TitleBarStyle:   mygo.TitleBarHidden,
+			TitleBarStyle:   mygo.TitleBarHiddenInset,
 			TitleBarHeight:  workspace.WorkspaceTitleBarHeight,
 			Transparent:     true,
 			Vibrancy:        ctrl.ResolvedVibrancy(),

@@ -259,8 +259,9 @@ func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette, allowD
 	bar := u.TitleBar()
 	h := workspaceTopBarHeight(bar, 42)
 
+	leftPad := bar.Left + 14
 	topbar := ui.Row(u.Key("workspace-topbar")).Height(h).FillWidth().Shrink(0).
-		Padding(0, bar.Right+12, 0, bar.Left+14).
+		Padding(0, bar.Right+12, 0, leftPad).
 		AlignItems(ui.Center)
 	if allowDrag {
 		topbar.DragWindow()
@@ -269,6 +270,11 @@ func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette, allowD
 		leftW := float32(210)
 		if !c.ShowWing {
 			leftW = 128
+		} else if leftCaptionBand(bar) {
+			// On macOS, native traffic lights occupy the leading inset of the
+			// title bar; tuck the sidebar toggle and brand into the remaining
+			// sidebar header width so the tab strip stays aligned with the stage.
+			leftW = max(136, 224-leftPad)
 		}
 		ui.Row(u).Width(leftW).FillHeight().Shrink(0).Gap(8).AlignItems(ui.Center).Transition(theme.TransMicro()).Children(func() {
 			sideBtn := applyPressMicro(ui.ButtonBase(u.Key("toggle-wing")).

@@ -1417,3 +1417,70 @@ func TestServerTableSortEndpointAndLogin(t *testing.T) {
 	order("按登录时间排序", "xena", "alex")
 	order("按登录时间排序", "alex", "xena")
 }
+
+func TestMacOSTrafficLightTopBarAdaptation(t *testing.T) {
+	macBar := ui.TitleBar{Height: WorkspaceTitleBarHeight, Left: 78, Bottom: 32}
+
+	t.Run("desktop clears traffic lights and aligns tabs with sidebar", func(t *testing.T) {
+		c, _ := p3Controller(t)
+		c.ShowWing = true
+		tt := ui.NewTesterWith(c.View, 1200, 800, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+		tt.SetTitleBar(macBar)
+		tt.Frame()
+
+		toggle, ok := tt.AccessByRole(ui.RoleButton, "切换侧边栏")
+		if !ok || toggle.Bounds.X < macBar.Left+10 {
+			t.Fatalf("sidebar toggle collides with macOS traffic lights: %+v", toggle)
+		}
+		if center := toggle.Bounds.Y + toggle.Bounds.H/2; math.Abs(float64(center-macBar.Height/2)) > 1.5 {
+			t.Fatalf("sidebar toggle center %.1f not aligned with macOS title bar center %.1f", center, macBar.Height/2)
+		}
+		hubTab, ok := tt.Find("工作台")
+		if !ok || hubTab.X < 210 || hubTab.X > 260 {
+			t.Fatalf("hub tab should align cleanly near the 220px sidebar boundary, got %+v", hubTab)
+		}
+
+		// Entering macOS full screen clears the traffic-light inset cleanly.
+		tt.SetTitleBar(ui.TitleBar{})
+		tt.Frame()
+		toggleFS, ok := tt.AccessByRole(ui.RoleButton, "切换侧边栏")
+		if !ok || toggleFS.Bounds.X >= macBar.Left {
+			t.Fatalf("full screen did not reclaim macOS traffic-light space: %+v", toggleFS)
+		}
+	})
+
+	t.Run("compact clears traffic lights at 125% zoom", func(t *testing.T) {
+		c, _ := p3Controller(t)
+		c.Prefs.UIZoom = 1.25
+		tt := ui.NewTesterWith(c.View, 420, 760, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+		zoomedBar := ui.TitleBar{Height: WorkspaceTitleBarHeight / 1.25, Left: 78 / 1.25, Bottom: 32 / 1.25}
+		tt.SetTitleBar(zoomedBar)
+		tt.Frame()
+
+		nav, ok := tt.AccessByRole(ui.RoleButton, "导航")
+		if !ok || nav.Bounds.X < zoomedBar.Left {
+			t.Fatalf("compact nav button collides with macOS traffic lights: %+v", nav)
+		}
+		if center := nav.Bounds.Y + nav.Bounds.H/2; math.Abs(float64(center-zoomedBar.Height/2)) > 1.5 {
+			t.Fatalf("compact nav center %.1f not aligned with macOS title bar center %.1f", center, zoomedBar.Height/2)
+		}
+	})
+
+	t.Run("detached window clears traffic lights", func(t *testing.T) {
+		c, _ := p3Controller(t)
+		tab := &SessionTab{ID: "det-mac", Title: "mac-server", State: SessionConnected}
+		tt := ui.NewTesterWith(func(u *ui.Context) {
+			c.renderDetachedWindowView(u, tab)
+		}, 960, 640, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+		tt.SetTitleBar(macBar)
+		tt.Frame()
+
+		title, ok := tt.Find("mac-server")
+		if !ok || title.X < macBar.Left+10 {
+			t.Fatalf("detached title collides with macOS traffic lights: %+v", title)
+		}
+		if center := title.Y + title.H/2; math.Abs(float64(center-macBar.Height/2)) > 2 {
+			t.Fatalf("detached title center %.1f not aligned with macOS title bar center %.1f", center, macBar.Height/2)
+		}
+	})
+}

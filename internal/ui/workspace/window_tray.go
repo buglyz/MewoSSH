@@ -311,7 +311,7 @@ func (c *Controller) PopOutSessionWindow(tab *SessionTab) {
 		Height:          720,
 		MinWidth:        720,
 		MinHeight:       460,
-		TitleBarStyle:   mygo.TitleBarHidden,
+		TitleBarStyle:   mygo.TitleBarHiddenInset,
 		TitleBarHeight:  WorkspaceTitleBarHeight,
 		Transparent:     true,
 		Vibrancy:        c.ResolvedVibrancy(),

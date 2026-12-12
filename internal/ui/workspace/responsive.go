@@ -31,9 +31,15 @@ func rightCaptionBand(bar ui.TitleBar) bool {
 	return bar.Right > 0 && bar.Height > 0 && bar.Bottom == bar.Height
 }
 
+func leftCaptionBand(bar ui.TitleBar) bool {
+	return bar.Left > 0 && bar.Height > 0
+}
+
 func workspaceTopBarHeight(bar ui.TitleBar, fallback float32) float32 {
-	if rightCaptionBand(bar) {
-		// mygo reports this in content units, including the current UI zoom.
+	if rightCaptionBand(bar) || leftCaptionBand(bar) {
+		// mygo reports this in content units, including the current UI zoom,
+		// so matching bar.Height keeps both Windows caption buttons and macOS
+		// traffic lights vertically centered in the top bar.
 		return bar.Height
 	}
 	return max(bar.Height, fallback)
@@ -103,6 +109,8 @@ func (c *Controller) renderCompactTopBar(u *ui.Context, p theme.Palette, navOpen
 	if rightCaptionBand(bar) {
 		// Keep 44 native DIPs for hit targets without outgrowing the caption at high UI zoom.
 		buttonSize, inset, gap = compactControlSize/u.Zoom(), 4, 2
+	} else if leftCaptionBand(bar) {
+		buttonSize, inset, gap = min(compactControlSize/u.Zoom(), max(28, bar.Height-4)), 6, 3
 	}
 	const brandSize, brandGap, titleSize, utilityCount = 20, 3, 13, 4
 	title, ink := "MewoSSH", p.TextPrimary
@@ -116,7 +124,7 @@ func (c *Controller) renderCompactTopBar(u *ui.Context, p theme.Palette, navOpen
 	contentWidth := w - bar.Left - bar.Right - 2*inset - (utilityCount+1)*gap
 	wordmarkWidth, _ := u.MeasureText(0, ui.Span{Text: "MewoSSH", Size: titleSize, Weight: 600})
 	utilityWidth := buttonSize
-	if rightCaptionBand(bar) || contentWidth < buttonSize*(utilityCount+1)+brandSize+brandGap {
+	if rightCaptionBand(bar) || leftCaptionBand(bar) || contentWidth < buttonSize*(utilityCount+1)+brandSize+brandGap {
 		// Leave room for the wordmark beside the fixed native controls. The
 		// navigation target keeps its full width; only the utility buttons contract.
 		utilityWidth = max(32/u.Zoom(), min(buttonSize, (contentWidth-buttonSize-brandSize-brandGap-wordmarkWidth-1)/utilityCount))
