@@ -106,11 +106,12 @@ func (c *Controller) renderProPlanModal(u *ui.Context, p theme.Palette) {
 			})
 			renderDialogBody(u, "pro-comparison", 138, func() {
 				ui.Column(u).FillWidth().Gap(12).Children(func() {
+					monthlyPrice, yearlyPrice := formatProCNYPrices(st.plan)
 					ui.Row(u).FillWidth().Padding(12).Gap(10).AlignItems(ui.Center).Wrap().
 						Radius(8).Background(sp.AccentSoft).Border(0.5, sp.AccentBorder).Children(func() {
-						ui.Text(u, trUI("¥18 / 月")).FontSize(20).FontWeight(650).TextColor(sp.Accent)
+						ui.Text(u, monthlyPrice).FontSize(20).FontWeight(650).TextColor(sp.Accent)
 						ui.Text(u, trUI("或")).FontSize(12).TextColor(sp.TextMuted)
-						ui.Text(u, trUI("¥168 / 年")).FontSize(20).FontWeight(650).TextColor(sp.Accent)
+						ui.Text(u, yearlyPrice).FontSize(20).FontWeight(650).TextColor(sp.Accent)
 					})
 					renderPlanComparison(u, sp, st.plan)
 					if st.loading {
@@ -141,6 +142,28 @@ func (c *Controller) renderProPlanModal(u *ui.Context, p theme.Palette) {
 	}
 }
 
+func formatProCNYPrices(plan mewosync.BillingPlanInfo) (string, string) {
+	monthly, yearly := 3.0, 15.0
+	for _, tier := range plan.Tiers {
+		if tier.ID == "pro" {
+			if tier.MonthlyPriceCNY > 0 {
+				monthly = tier.MonthlyPriceCNY
+			}
+			if tier.YearlyPriceCNY > 0 {
+				yearly = tier.YearlyPriceCNY
+			}
+			break
+		}
+	}
+	fmtNum := func(v float64) string {
+		if v == float64(int64(v)) {
+			return fmt.Sprintf("%d", int64(v))
+		}
+		return fmt.Sprintf("%.2g", v)
+	}
+	return fmt.Sprintf(trUI("¥%s / 月"), fmtNum(monthly)), fmt.Sprintf(trUI("¥%s / 年"), fmtNum(yearly))
+}
+
 func renderPlanComparison(u *ui.Context, sp settingsPalette, plan mewosync.BillingPlanInfo) {
 	values := [2][4]string{
 		{trUI("基础额度"), trUI("基础额度"), trUI("标准保留"), trUI("标准保留")},
@@ -154,7 +177,11 @@ func renderPlanComparison(u *ui.Context, sp settingsPalette, plan mewosync.Billi
 			continue
 		}
 		q := tier.Quotas
-		values[i][0] = fmt.Sprintf(trUI("%d 台设备"), q.MaxDevices)
+		if q.MaxDevices <= 0 {
+			values[i][0] = trUI("不限")
+		} else {
+			values[i][0] = fmt.Sprintf(trUI("%d 台设备"), q.MaxDevices)
+		}
 		values[i][1] = fmt.Sprintf(trUI("%d 份 / %s"), q.MaxSnapshots, mewosftp.FormatIECBytes(q.MaxSnapshotBytes))
 		values[i][2] = fmt.Sprintf(trUI("%d 天"), q.SnapshotRetentionDays)
 		values[i][3] = fmt.Sprintf(trUI("%d 天"), q.AuditRetentionDays)

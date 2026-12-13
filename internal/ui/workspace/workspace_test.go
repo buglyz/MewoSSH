@@ -339,7 +339,7 @@ func TestWorkspaceProPreviewAndPermanentRecord(t *testing.T) {
 	clickSettingsControl(t, tt, "查看套餐方案")
 	p3Apply(t, posted)
 	tt.Frame()
-	for _, label := range []string{"暂未开放售卖", "免费", "¥18 / 月", "¥168 / 年", "12 台设备", "120 天", "前往官网查看完整方案"} {
+	for _, label := range []string{"暂未开放售卖", "免费", "¥3 / 月", "¥15 / 年", "12 台设备", "120 天", "前往官网查看完整方案"} {
 		if !strings.Contains(strings.Join(tt.Texts(), "\n"), label) {
 			t.Fatalf("missing plan data: %q", label)
 		}

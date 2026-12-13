@@ -40,7 +40,7 @@ func TestCloudAuthV1(t *testing.T) {
 			if r.Header.Get("Authorization") != "Bearer access" {
 				t.Error("billing request omitted the session")
 			}
-			fmt.Fprint(w, `{"current_plan":"free","plan_status":"active","tiers":[{"id":"pro","monthly_price_cny":18,"yearly_price_cny":168,"quotas":{"max_devices":7,"max_snapshot_bytes":5368709120}}]}`)
+			fmt.Fprint(w, `{"current_plan":"free","plan_status":"active","tiers":[{"id":"pro","monthly_price_cny":3,"yearly_price_cny":15,"quotas":{"max_devices":0,"max_snapshot_bytes":5368709120}}]}`)
 		case "POST /api/v1/auth/login":
 			w.WriteHeader(http.StatusForbidden)
 			fmt.Fprint(w, `{"error":{"code":"email_not_verified","message":"private://user:sensitive@host"}}`)
@@ -68,7 +68,7 @@ func TestCloudAuthV1(t *testing.T) {
 	must(t, err)
 	plan, err := p.GetBillingPlan(ctx)
 	must(t, err)
-	if plan.CurrentPlan != "free" || len(plan.Tiers) != 1 || plan.Tiers[0].Quotas.MaxSnapshotBytes != 5<<30 || plan.Tiers[0].YearlyPriceCNY != 168 {
+	if plan.CurrentPlan != "free" || len(plan.Tiers) != 1 || plan.Tiers[0].Quotas.MaxSnapshotBytes != 5<<30 || plan.Tiers[0].MonthlyPriceCNY != 3 || plan.Tiers[0].YearlyPriceCNY != 15 {
 		t.Fatal("incorrect plan limits")
 	}
 	_, err = p.Login(ctx, "tester@example.test", "fixture", "test", "windows")
