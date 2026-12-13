@@ -13,6 +13,7 @@
   <a href="https://ssh.mewoo.us/#download"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-27272a?style=flat-square" alt="Windows macOS Linux"></a>
   <img src="https://img.shields.io/badge/Go-1.27%2B-00add8?style=flat-square" alt="Go 1.27+">
   <img src="https://img.shields.io/badge/runtime-Zero%20Electron-059669?style=flat-square" alt="Zero Electron">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-2563eb?style=flat-square" alt="License GPL-3.0"></a>
 </p>
 
 <p align="center">
@@ -71,6 +72,14 @@ CGO_ENABLED=0 go run -tags=mygo_nowebview ./cmd/mewossh --local-shell
 - [golang.org/x/crypto/ssh](https://pkg.go.dev/golang.org/x/crypto/ssh) + [pkg/sftp](https://github.com/pkg/sftp) + SQLite
 - [MewoCloud](https://github.com/znc15/MewoCloud)（零知识端到端加密同步服务端与 Web 控制台）
 
+## 贡献
+
+欢迎提交 Issue 或 Pull Request，参与开发前请先阅读 [贡献指南](CONTRIBUTING.md) 与 [工程指南](AGENTS.md)。
+
+## 安全
+
+如发现安全漏洞，请勿在公开渠道披露，请按 [安全策略](SECURITY.md) 通过 GitHub 私有安全公告上报。
+
 ## 感谢
 
 感谢以下社区、开源项目与字体作者的支持和贡献：
@@ -79,3 +88,7 @@ CGO_ENABLED=0 go run -tags=mygo_nowebview ./cmd/mewossh --local-shell
 - 感谢 [MyGo](https://github.com/egoist/mygo) 与 [Ghostty](https://ghostty.org/)（`libghostty-vt`）提供原生 GPU 渲染、终端引擎与跨平台桌面打包能力。
 - 感谢 [Go SSH](https://pkg.go.dev/golang.org/x/crypto/ssh) 与 [pkg/sftp](https://github.com/pkg/sftp) 提供底层 SSH 与 SFTP 协议实现。
 - 感谢 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)、[Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) 与 HarmonyOS Sans 提供终端与界面字体。
+
+## 许可证
+
+[GPL-3.0](LICENSE)
