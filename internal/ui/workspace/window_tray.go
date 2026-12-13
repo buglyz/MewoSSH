@@ -311,8 +311,9 @@ func (c *Controller) PopOutSessionWindow(tab *SessionTab) {
 		Height:          720,
 		MinWidth:        720,
 		MinHeight:       460,
-		TitleBarStyle:   mygo.TitleBarHiddenInset,
-		TitleBarHeight:  WorkspaceTitleBarHeight,
+		TitleBarStyle:        mygo.TitleBarHidden,
+		TrafficLightPosition: &mygo.Point{X: MacOSTrafficLightX, Y: MacOSTrafficLightY},
+		TitleBarHeight:       WorkspaceTitleBarHeight,
 		Transparent:     true,
 		Vibrancy:        c.ResolvedVibrancy(),
 		BackgroundColor: c.BackgroundColor(),
@@ -488,7 +489,7 @@ func (c *Controller) renderDetachedWindowView(u *ui.Context, tab *SessionTab) {
 			}
 			pin := applyPressMicro(u, ui.ButtonBase(u.Key("det-pin-"+tab.ID)).Height(28).MinWidth(28).Padding(0, 7).
 				Gap(5).Shrink(0).Radius(7).Border(1, border).Center().
-				Label(label).Tooltip(label).Selected(tab.DetachedPinned))
+				Label(label).Tooltip(label).AccessSelected(tab.DetachedPinned))
 			if tab.DetachedPinned {
 				pin.Background(p.AccentSoft)
 			} else if pin.Hovered() || pin.FocusVisible() {

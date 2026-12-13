@@ -142,7 +142,7 @@ func mcpSettingsSegments(u *ui.Context, sp settingsPalette, key string, labels [
 		for i, label := range labels {
 			active := i == selected
 			button := settingsPressMicro(u, ui.ButtonBase(u.Key(i)).Label(label).Height(28).Padding(0, 10).
-				Radius(5).Center().Selected(active).FocusRingColor(sp.Accent))
+				Radius(5).Center().AccessSelected(active).FocusRingColor(sp.Accent))
 			bg, ink := ui.Transparent, sp.TextSecondary
 			if active {
 				ink = sp.Accent

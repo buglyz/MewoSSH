@@ -157,7 +157,7 @@ func (c *Controller) renderSessionBottomLeftDock(u *ui.Context, p theme.Palette,
 						for idx, label := range []string{trUI("核心"), trUI("存储"), trUI("网络")} {
 							active := c.PerfPanelTab == idx
 							seg := applyPressMicro(u, ui.ButtonBase(u.Key(fmt.Sprintf("perf-seg-%d", idx))).
-								Label(label).Selected(active).MinWidth(controlSize(u, 0)).Height(controlSize(u, 21)).Padding(0, 5).Radius(5).AlignItems(ui.Center))
+								Label(label).AccessSelected(active).MinWidth(controlSize(u, 0)).Height(controlSize(u, 21)).Padding(0, 5).Radius(5).AlignItems(ui.Center))
 							col := p.TextSecondary
 							switch {
 							case seg.Pressed(), active && seg.Hovered():
@@ -1015,7 +1015,7 @@ func (c *Controller) renderServerInfoTabs(u *ui.Context, p theme.Palette) {
 		for idx, label := range serverTabs {
 			label = trUI(label)
 			active := c.ServerInfoPanel == idx
-			btn := applyPressMicro(u, ui.ButtonBase(u.Key(idx)).Label(label).Selected(active).Shrink(0).
+			btn := applyPressMicro(u, ui.ButtonBase(u.Key(idx)).Label(label).AccessSelected(active).Shrink(0).
 				Height(controlSize(u, 28)).Padding(0, 11).Radius(theme.RadiusGroup).AlignItems(ui.Center))
 			ink := p.TextSecondary
 			switch {

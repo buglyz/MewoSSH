@@ -90,7 +90,7 @@ func closeButton(c *ui.Context, p theme.Palette, key, label string, size float32
 }
 
 func renderBraunTrayNavRow(c *ui.Context, p theme.Palette, key string, icon *ui.SVG, label, badge string, active bool, onClick func()) {
-	row := ui.ButtonBase(c.Key(key)).Label(label).Selected(active).
+	row := ui.ButtonBase(c.Key(key)).Label(label).AccessSelected(active).
 		Height(controlSize(c, 31)).Padding(0, 8, 0, 0).Radius(8).FillWidth().AlignItems(ui.Center)
 	applyCardPressMicro(c, row, row.Pressed(), p.Accent)
 	if row.Pressed() {
@@ -137,7 +137,7 @@ func renderSegmentedPills(c *ui.Context, p theme.Palette, keyPrefix string, item
 		for i, label := range items {
 			idx := i
 			active := idx == activeIdx
-			seg := ui.ButtonBase(c.Key(fmt.Sprintf("%s-%d", keyPrefix, idx))).Label(label).Selected(active).
+			seg := ui.ButtonBase(c.Key(fmt.Sprintf("%s-%d", keyPrefix, idx))).Label(label).AccessSelected(active).
 				MinWidth(controlSize(c, 0)).Height(controlSize(c, 25)).Padding(0, 11).Radius(6).AlignItems(ui.Center)
 			applyPressMicro(c, seg)
 			if seg.Pressed() {

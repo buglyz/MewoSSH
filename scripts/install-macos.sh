@@ -3,7 +3,7 @@
 # Usage: curl -fsSL https://ssh.mewoo.us/downloads/install-macos.sh | sh
 set -eu
 
-DEFAULT_VERSION="2.0.11"
+DEFAULT_VERSION="2.0.12"
 BASE_URL="${MEWOSSH_DOWNLOAD_BASE_URL:-https://ssh.mewoo.us/downloads}"
 BASE_URL="${BASE_URL%/}"
 

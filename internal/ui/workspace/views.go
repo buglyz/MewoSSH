@@ -274,7 +274,7 @@ func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette, allowD
 			// On macOS, native traffic lights occupy the leading inset of the
 			// title bar; tuck the sidebar toggle and brand into the remaining
 			// sidebar header width so the tab strip stays aligned with the stage.
-			leftW = max(136, 224-leftPad)
+			leftW = max(132, 224-leftPad)
 		}
 		ui.Row(u).Width(leftW).FillHeight().Shrink(0).Gap(8).AlignItems(ui.Center).Transition(theme.TransMicro()).Children(func() {
 			sideBtn := applyPressMicro(u, ui.ButtonBase(u.Key("toggle-wing")).
@@ -634,7 +634,7 @@ func (c *Controller) renderPinnedNavRail(u *ui.Context, p theme.Palette) {
 		Transition(theme.TransSidebarWidth()).Children(func() {
 		button := func(key, label, tip string, icon *ui.SVG, active bool) ui.Element {
 			b := applyPressMicro(u, ui.ButtonBase(u.Key(key)).Size(36, 36).Shrink(0).Center().
-				Radius(theme.RadiusGroup).Label(trUI("常驻导航 · ") + label).Tooltip(tip).Selected(active).FocusRingColor(p.Accent))
+				Radius(theme.RadiusGroup).Label(trUI("常驻导航 · ") + label).Tooltip(tip).AccessSelected(active).FocusRingColor(p.Accent))
 			ink, marker := p.TextSecondary, ui.Transparent
 			switch {
 			case active:
@@ -1198,7 +1198,7 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette, b
 				if len(allTags) > 0 {
 					ui.Row(u).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Transition(theme.TransCollapseVertical()).Children(func() {
 						allBtn := applyPressMicro(u, ui.ButtonBase(u.Key("tagf-all")).Height(controlSize(u, 22)).Padding(0, 9).Radius(99).
-							Label(trUI("全部标签")).Selected(c.ActiveTagFilter == "").AlignItems(ui.Center))
+							Label(trUI("全部标签")).AccessSelected(c.ActiveTagFilter == "").AlignItems(ui.Center))
 						if c.ActiveTagFilter == "" {
 							allBtn.Background(p.RowSelect)
 						}
@@ -1210,7 +1210,7 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette, b
 							tag := tg
 							act := c.ActiveTagFilter == tag
 							chip := applyPressMicro(u, ui.ButtonBase(u.Key("tagf-"+tag)).Height(controlSize(u, 22)).Padding(0, 9).MaxWidth(220).
-								Label(trUI("筛选标签 ") + tag).Selected(act).Radius(99).AlignItems(ui.Center))
+								Label(trUI("筛选标签 ") + tag).AccessSelected(act).Radius(99).AlignItems(ui.Center))
 							if act {
 								chip.Background(p.LiveSoft)
 							} else {
@@ -2070,7 +2070,7 @@ func (c *Controller) renderSessionHeader(u *ui.Context, p theme.Palette, tab *Se
 		ui.Row(u).Gap(4).Shrink(0).AlignItems(ui.Center).Children(func() {
 			if c.StageMode != 2 {
 				find := splitIconButton(u, p, "sess-find-"+tab.ID, trUI("查找"), theme.IconSearch).
-					Tooltip(c.shortcutHint(trUI("查找 (Ctrl+F)"), "Ctrl+F")).Selected(c.TermFindOpen)
+					Tooltip(c.shortcutHint(trUI("查找 (Ctrl+F)"), "Ctrl+F")).AccessSelected(c.TermFindOpen)
 				if c.TermFindOpen {
 					find.Background(p.RowSelect)
 				}
@@ -2104,7 +2104,7 @@ func (c *Controller) renderSessionModes(u *ui.Context, p theme.Palette, tab *Ses
 			idx := i
 			act := c.StageMode == idx
 			seg := applyPressMicro(u, ui.ButtonBase(u.Key(fmt.Sprintf("smode-%s-%d", tab.ID, idx))).
-				Label(m).Selected(act).MinWidth(controlSize(u, 0)).Height(controlSize(u, 25)).Padding(0, 11).Gap(5).Radius(6).AlignItems(ui.Center))
+				Label(m).AccessSelected(act).MinWidth(controlSize(u, 0)).Height(controlSize(u, 25)).Padding(0, 11).Gap(5).Radius(6).AlignItems(ui.Center))
 			if narrowWorkspace(u) {
 				seg.Grow(1).Justify(ui.Center)
 			}
@@ -2317,7 +2317,7 @@ func (c *Controller) renderFileList(u *ui.Context, p theme.Palette, tab *Session
 		}
 		menuAvailable := !it.IsParent && idx < len(menus)
 		row := ui.ButtonBase(u.Key(it.FullPath)).Height(rowHeight).Padding(0, 8).Gap(6).Radius(6).
-			FillWidth().AlignItems(ui.Center).Selected(pane.selectedPath == it.FullPath)
+			FillWidth().AlignItems(ui.Center).AccessSelected(pane.selectedPath == it.FullPath)
 		switch {
 		case row.Pressed():
 			row.Background(p.TrayActive)
@@ -2697,7 +2697,7 @@ func (c *Controller) renderCommandCapsule(u *ui.Context, p theme.Palette, owner 
 		}
 
 		star := button("ws-cmd-star", trUI("收藏当前命令")).Size(height, height).Padding(0).
-			Tooltip(trUI("收藏当前命令")).Selected(starred).Disabled(!hasCmd || c.SnippetDrawer.Busy)
+			Tooltip(trUI("收藏当前命令")).AccessSelected(starred).Disabled(!hasCmd || c.SnippetDrawer.Busy)
 		icon, ink := "☆", p.TextMuted
 		if starred {
 			icon, ink = "★", p.Accent
@@ -2764,7 +2764,7 @@ func (c *Controller) renderCommandCapsule(u *ui.Context, p theme.Palette, owner 
 			})
 		}
 
-		bc := button("ws-bc-btn", trUI("命令群发")).Tooltip(trUI("命令群发")).Selected(c.BroadcastMode)
+		bc := button("ws-bc-btn", trUI("命令群发")).Tooltip(trUI("命令群发")).AccessSelected(c.BroadcastMode)
 		ink, label := p.TextSecondary, trUI("群发")
 		if c.BroadcastMode {
 			bc.Background(p.VermilionSoft)

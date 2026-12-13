@@ -183,7 +183,7 @@ func renderServerTable(u *ui.Context, p theme.Palette, key string, cols []server
 							ink := p.TextSecondary
 							descending := order.descending
 							if sortable {
-								cell.Selected(active)
+								cell.AccessSelected(active)
 								if active {
 									ink = p.Accent
 								}

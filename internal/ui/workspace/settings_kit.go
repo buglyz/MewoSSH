@@ -232,7 +232,7 @@ func renderSettingsFlatSegmented(u *ui.Context, sp settingsPalette, keyPrefix st
 	group.Children(func() {
 		draw := func(i int) {
 			active := i == activeIdx
-			b := settingsPressMicro(u, ui.ButtonBase(u.Key(strconv.Itoa(i))).Label(labels[i]).Selected(active).Height(28).
+			b := settingsPressMicro(u, ui.ButtonBase(u.Key(strconv.Itoa(i))).Label(labels[i]).AccessSelected(active).Height(28).
 				Padding(0, pad).Radius(5).Center().FocusRingColor(sp.Accent).Disabled(onSelect == nil))
 			if fullWidth {
 				b.FillWidth().MinWidth(0).Padding(0, 3)
@@ -297,7 +297,7 @@ func renderSettingsGrid(u *ui.Context, count, columns int, gap float32, draw fun
 }
 
 func settingsVisualChoice(u *ui.Context, sp settingsPalette, key, label string, selected bool) ui.Element {
-	b := settingsPressMicro(u, ui.ButtonBase(u.Key(key)).Label(label).Selected(selected).Radius(9).
+	b := settingsPressMicro(u, ui.ButtonBase(u.Key(key)).Label(label).AccessSelected(selected).Radius(9).
 		FocusRingColor(sp.Accent).MinWidth(0))
 	bg, line := sp.SidebarBg, sp.BorderDefault
 	switch {

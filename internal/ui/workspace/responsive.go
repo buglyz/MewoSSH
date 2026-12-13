@@ -22,6 +22,12 @@ const (
 	// WorkspaceTitleBarHeight also sizes the native Windows caption controls.
 	WorkspaceTitleBarHeight = 52
 
+	// MacOSTrafficLightX and MacOSTrafficLightY pin the macOS traffic lights
+	// inside a symmetric title bar (Height = buttonHeight + 2*Y) so their
+	// vertical center matches the top bar on macOS 13–26 and all UI zoom levels.
+	MacOSTrafficLightX = 18
+	MacOSTrafficLightY = 19
+
 	workspaceTrayWidth   float32 = 220
 	workspaceRailWidth   float32 = 52
 	workspaceIslandInset float32 = 10
@@ -90,7 +96,7 @@ func (c *Controller) canDockFilesRight(u *ui.Context, tab *SessionTab) bool {
 // get a complete finger target and a name independent of the icon.
 func compactIconButton(u *ui.Context, p theme.Palette, key, label string, icon *ui.SVG, selected bool) ui.Element {
 	b := applyPressMicro(u, ui.ButtonBase(u.Key(key)).Size(compactControlSize, compactControlSize).
-		Shrink(0).Radius(8).Label(label).Tooltip(label).Selected(selected))
+		Shrink(0).Radius(8).Label(label).Tooltip(label).AccessSelected(selected))
 	fg := p.TextSecondary
 	if b.Pressed() || selected {
 		b.Background(p.AccentSoft)
@@ -287,7 +293,7 @@ func (c *Controller) renderCompactSessionHeader(u *ui.Context, p theme.Palette, 
 		ui.Row(u).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Column(u).Grow(1).MinWidth(0).Children(func() { c.renderSessionModes(u, p, tab) })
 			if c.StageMode == 0 {
-				find := splitIconButton(u, p, "compact-term-find", c.shortcutHint(trUI("查找终端 (Ctrl+F)"), "Ctrl+F"), theme.IconSearch).Selected(c.TermFindOpen)
+				find := splitIconButton(u, p, "compact-term-find", c.shortcutHint(trUI("查找终端 (Ctrl+F)"), "Ctrl+F"), theme.IconSearch).AccessSelected(c.TermFindOpen)
 				if c.TermFindOpen {
 					find.Background(p.RowSelect)
 				}

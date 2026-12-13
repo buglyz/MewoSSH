@@ -176,7 +176,7 @@ func (c *Controller) renderRemoteSearch(u *ui.Context, p theme.Palette) {
 					idx := slices.Index(depths, s.options.MaxDepth)
 					renderSettingsFlatSegmented(u, sp, "depth", []string{trUI("本层"), trUI("4 层"), trUI("8 层")}, idx, false, func(i int) { s.options.MaxDepth = depths[i] })
 					sensitive := s.options.CaseSensitive
-					b := applyPressMicro(u, ui.ButtonBase(u.Key("case")).Label(trUI("区分大小写")).Tooltip(trUI("区分大小写")).Selected(sensitive).Size(36, 34).Radius(7).Center())
+					b := applyPressMicro(u, ui.ButtonBase(u.Key("case")).Label(trUI("区分大小写")).Tooltip(trUI("区分大小写")).AccessSelected(sensitive).Size(36, 34).Radius(7).Center())
 					ink := p.TextSecondary
 					if sensitive {
 						b.Background(p.AccentSoft)

@@ -34,7 +34,7 @@ const (
 	minWindowWidth  = 390
 	minWindowHeight = 520
 	appName         = "MewoSSH"
-	appVersion      = "2.0.11"
+	appVersion      = "2.0.12"
 )
 
 var smokeScenes = []string{"default", "splash", "terminal", "connecting", "hosts", "hosts-large", "split", "dual-split", "keys", "keys-dialog",
@@ -506,8 +506,9 @@ func main() {
 			UseContentSize:  smoke,
 			MinWidth:        minWindowWidth,
 			MinHeight:       minWindowHeight,
-			TitleBarStyle:   mygo.TitleBarHiddenInset,
-			TitleBarHeight:  workspace.WorkspaceTitleBarHeight,
+			TitleBarStyle:        mygo.TitleBarHidden,
+			TrafficLightPosition: &mygo.Point{X: workspace.MacOSTrafficLightX, Y: workspace.MacOSTrafficLightY},
+			TitleBarHeight:       workspace.WorkspaceTitleBarHeight,
 			Transparent:     true,
 			Vibrancy:        ctrl.ResolvedVibrancy(),
 			BackgroundColor: ctrl.BackgroundColor(),

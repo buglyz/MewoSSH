@@ -18,7 +18,7 @@ func sftpToolButton(u *ui.Context, p theme.Palette, key, label string, icon *ui.
 
 func sizedSFTPButton(u *ui.Context, p theme.Palette, key, label string, icon *ui.SVG, size float32, text, active, disabled bool) ui.Element {
 	btn := applyPressMicro(u, ui.ButtonBase(u.Key(key)).MinWidth(size).Height(size).Padding(0, 6).
-		Gap(5).Radius(6).Justify(ui.Center).AlignItems(ui.Center).Label(label).Tooltip(label).Disabled(disabled).Selected(active))
+		Gap(5).Radius(6).Justify(ui.Center).AlignItems(ui.Center).Label(label).Tooltip(label).Disabled(disabled).AccessSelected(active))
 	col := p.TextSecondary
 	switch {
 	case disabled:

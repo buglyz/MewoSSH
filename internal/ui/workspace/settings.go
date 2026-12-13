@@ -387,7 +387,7 @@ func (c *Controller) renderSettingsNav(u *ui.Context, sp settingsPalette, width 
 	draw := func(i int, icons bool) {
 		page := settingsPages[i]
 		active := c.SettingsPage == i && q == ""
-		b := ui.ButtonBase(u.Key(i)).Label(trUI(page.title)).Selected(active).FillWidth().MinWidth(0).
+		b := ui.ButtonBase(u.Key(i)).Label(trUI(page.title)).AccessSelected(active).FillWidth().MinWidth(0).
 			Height(40).Padding(0, 12).Gap(11).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRingColor(sp.Accent).
 			Transition(theme.TransSettingsControl())
 		bg, ink := ui.Transparent, sp.TextSecondary
@@ -803,7 +803,7 @@ func (c *Controller) renderSettingsTerminalPreview(u *ui.Context, sp settingsPal
 			Clip().Transition(theme.TransSettingsControl()).Children(func() {
 			for i, title := range []string{trUI("深色预览"), trUI("浅色预览")} {
 				b := settingsPressMicro(u, ui.ButtonBase(u.Key(i)).Height(22).Padding(0, 6).Radius(4).Center().
-					Label(title).Selected(i == active).FocusRingColor(sp.Accent))
+					Label(title).AccessSelected(i == active).FocusRingColor(sp.Accent))
 				ink := sp.TextSecondary
 				if i == active || b.Hovered() {
 					ink = sp.TextPrimary

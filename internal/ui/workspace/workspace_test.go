@@ -1482,33 +1482,48 @@ func TestServerTableSortEndpointAndLogin(t *testing.T) {
 }
 
 func TestMacOSTrafficLightTopBarAdaptation(t *testing.T) {
-	macBar := ui.TitleBar{Height: WorkspaceTitleBarHeight, Left: 78, Bottom: 32}
+	macBar := ui.TitleBar{
+		Height: float32(14 + 2*MacOSTrafficLightY),
+		Left:   80,
+		Bottom: float32(14 + MacOSTrafficLightY),
+	}
+	macSequoiaBar := ui.TitleBar{
+		Height: float32(12 + 2*MacOSTrafficLightY),
+		Left:   76,
+		Bottom: float32(12 + MacOSTrafficLightY),
+	}
 
 	t.Run("desktop clears traffic lights and aligns tabs with sidebar", func(t *testing.T) {
-		c, _ := p3Controller(t)
-		c.ShowWing = true
-		tt := ui.NewTesterWith(c.View, 1200, 800, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
-		tt.SetTitleBar(macBar)
-		tt.Frame()
+		for _, bar := range []ui.TitleBar{macBar, macSequoiaBar} {
+			c, _ := p3Controller(t)
+			c.ShowWing = true
+			tt := ui.NewTesterWith(c.View, 1200, 800, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+			tt.SetTitleBar(bar)
+			tt.Frame()
 
-		toggle, ok := tt.AccessByRole(ui.RoleButton, "切换侧边栏")
-		if !ok || toggle.Bounds.X < macBar.Left+10 {
-			t.Fatalf("sidebar toggle collides with macOS traffic lights: %+v", toggle)
-		}
-		if center := toggle.Bounds.Y + toggle.Bounds.H/2; math.Abs(float64(center-macBar.Height/2)) > 1.5 {
-			t.Fatalf("sidebar toggle center %.1f not aligned with macOS title bar center %.1f", center, macBar.Height/2)
-		}
-		hubTab, ok := tt.Find("工作台")
-		if !ok || hubTab.X < 210 || hubTab.X > 260 {
-			t.Fatalf("hub tab should align cleanly near the 220px sidebar boundary, got %+v", hubTab)
-		}
+			toggle, ok := tt.AccessByRole(ui.RoleButton, "切换侧边栏")
+			if !ok || toggle.Bounds.X < bar.Left+10 {
+				t.Fatalf("sidebar toggle collides with macOS traffic lights (bar=%+v): %+v", bar, toggle)
+			}
+			lightCenter := float32(MacOSTrafficLightY) + (bar.Bottom-float32(MacOSTrafficLightY))/2
+			if center := toggle.Bounds.Y + toggle.Bounds.H/2; math.Abs(float64(center-lightCenter)) > 1.0 {
+				t.Fatalf("sidebar toggle center %.1f not aligned with macOS traffic lights center %.1f (bar=%+v)", center, lightCenter, bar)
+			}
+			hubTab, ok := tt.Find("工作台")
+			if !ok || hubTab.X < 210 || hubTab.X > 260 {
+				t.Fatalf("hub tab should align cleanly near the 220px sidebar boundary, got %+v", hubTab)
+			}
+			if center := hubTab.Y + hubTab.H/2; math.Abs(float64(center-lightCenter)) > 1.5 {
+				t.Fatalf("hub tab center %.1f not aligned with macOS traffic lights center %.1f", center, lightCenter)
+			}
 
-		// Entering macOS full screen clears the traffic-light inset cleanly.
-		tt.SetTitleBar(ui.TitleBar{})
-		tt.Frame()
-		toggleFS, ok := tt.AccessByRole(ui.RoleButton, "切换侧边栏")
-		if !ok || toggleFS.Bounds.X >= macBar.Left {
-			t.Fatalf("full screen did not reclaim macOS traffic-light space: %+v", toggleFS)
+			// Entering macOS full screen clears the traffic-light inset cleanly.
+			tt.SetTitleBar(ui.TitleBar{})
+			tt.Frame()
+			toggleFS, ok := tt.AccessByRole(ui.RoleButton, "切换侧边栏")
+			if !ok || toggleFS.Bounds.X >= bar.Left {
+				t.Fatalf("full screen did not reclaim macOS traffic-light space: %+v", toggleFS)
+			}
 		}
 	})
 
@@ -1546,4 +1561,45 @@ func TestMacOSTrafficLightTopBarAdaptation(t *testing.T) {
 			t.Fatalf("detached title center %.1f not aligned with macOS title bar center %.1f", center, macBar.Height/2)
 		}
 	})
+}
+
+func TestSegmentedPillsPreserveSelectedTextContrast(t *testing.T) {
+	c, _ := p3Controller(t)
+	c.Prefs.FollowSystemTheme = false
+	c.Prefs.Dark = true
+	c.ActiveTabIdx = 0
+	c.HubSection = 1 // 密钥与凭据
+	c.KeysSubTab = 0
+
+	tt := ui.NewTesterWith(c.View, 1200, 800, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+
+	activeBtn, ok := tt.AccessByRole(ui.RoleButton, "SSH 密钥 (0)")
+	if !ok {
+		t.Fatal("active segmented pill button not found")
+	}
+	if !activeBtn.Checked && !activeBtn.Selected {
+		t.Fatalf("active segmented pill lost selected/checked accessibility state: %+v", activeBtn)
+	}
+
+	img := tt.Image()
+	b := activeBtn.Bounds
+	x0, y0 := int(b.X)+2, int(b.Y)+2
+	x1, y1 := int(b.X+b.W)-2, int(b.Y+b.H)-2
+	darkBgPixels, brightGlyphPixels := 0, 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			px := img.RGBAAt(x, y)
+			if px.G < 80 {
+				darkBgPixels++
+			}
+			if px.G > 140 {
+				brightGlyphPixels++
+			}
+		}
+	}
+	if darkBgPixels < 200 || brightGlyphPixels < 20 {
+		t.Fatalf("active segmented pill has broken fill/text contrast (darkBg=%d, brightGlyph=%d, bounds=%+v)",
+			darkBgPixels, brightGlyphPixels, b)
+	}
 }

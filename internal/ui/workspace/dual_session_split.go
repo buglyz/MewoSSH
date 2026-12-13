@@ -243,7 +243,7 @@ func splitIconButton(u *ui.Context, p theme.Palette, key, label string, icon *ui
 func (c *Controller) renderDualSplitToggle(u *ui.Context, p theme.Palette, tab *SessionTab) {
 	btn := applyPressMicro(u, ui.ButtonBase(u.Key("sess-dual-split-"+tab.ID)).
 		Size(26, 26).Shrink(0).Center().Radius(6).
-		Label(trUI("双会话分屏")).Tooltip(c.shortcutHint(trUI("左右双会话分屏 (Ctrl+Shift+L)"), "Ctrl+Shift+L")).Selected(c.SplitSessionMode))
+		Label(trUI("双会话分屏")).Tooltip(c.shortcutHint(trUI("左右双会话分屏 (Ctrl+Shift+L)"), "Ctrl+Shift+L")).AccessSelected(c.SplitSessionMode))
 	ink := p.TextSecondary
 	if c.SplitSessionMode {
 		btn.Background(p.AccentSoft)

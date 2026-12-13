@@ -141,7 +141,7 @@ func renderMultiImportSource(u *ui.Context, st *MultiImportModalState, cb MultiI
 			for _, source := range multiImportSources {
 				label := multiImportSourceBadge(source)
 				selected := active == source
-				chip := applyPressMicro(u, ui.ButtonBase(u.Key(source)).Label(label).Selected(selected).
+				chip := applyPressMicro(u, ui.ButtonBase(u.Key(source)).Label(label).AccessSelected(selected).
 					Height(controlSize(u, 28)).MinWidth(controlSize(u, 0)).Padding(0, 7).
 					Radius(6).AlignItems(ui.Center).Justify(ui.Center))
 				ink := p.TextSecondary
