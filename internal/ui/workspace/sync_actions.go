@@ -43,6 +43,7 @@ func (c *Controller) syncSettingsCallbacks() SyncSettingsCallbacks {
 	return SyncSettingsCallbacks{
 		PrivacyMask: c.PrivacyMask, OnChangeBackend: c.SetSyncBackend,
 		OnOpenAuth: c.OpenAuthModal, OnLogout: c.MewoCloudLogoutAsync, OnOpenWebConsole: c.OpenMewoCloudWebConsole,
+		OnOpenProPlan: c.OpenProPlanModal, CurrentPlan: c.ProPlanModal.plan.CurrentPlan,
 		OnSaveS3Config: c.SaveS3SyncConfigAsync, OnSaveWebDAVConfig: c.SaveWebDAVSyncConfigAsync,
 		OnOpenConflicts: c.OpenSyncConflictsModal, OnToggleAutoSync: c.SetSyncAutoSync, OnDetach: c.requestDetachSync,
 		OnSyncNow:         c.SyncNowAsync,
@@ -165,6 +166,8 @@ func syncActionError(err error) string {
 		return syncActionError(joined.Unwrap()[0])
 	}
 	switch {
+	case errors.Is(err, storage.ErrSyncConflictsPending), errors.Is(err, mewosync.ErrPendingConflicts):
+		return trUI("请先处理待解决的同步冲突")
 	case errors.Is(err, vault.ErrVaultLocked):
 		return trUI("请先解锁保险箱")
 	case errors.Is(err, mewosync.ErrSyncKeyLocked):
@@ -200,19 +203,34 @@ func (c *Controller) SetSyncBackend(choice SyncBackendChoice) {
 	default:
 		return
 	}
-	if choice != SyncBackendOff && !c.syncDestinationAllowed(choice) {
-		c.syncFailure("", mewosync.ErrDestinationChanged)
-		return
-	}
+	reset := choice != SyncBackendOff && !c.syncDestinationAllowed(choice)
+	c.switchSyncBackend(choice, reset, trUI("正在切换同步后端…"), trUI("已切换同步后端"))
+}
+
+func (c *Controller) switchSyncBackend(choice SyncBackendChoice, reset bool, loading, success string) {
 	c.pendingPKCE = syncPKCE{}
 	c.SyncSettings.clearSyncDrafts()
 	cfg := c.syncCfg
 	cfg.Backend = mewosync.BackendMode(choice)
-	if cfg.DeviceID == "" && (choice == SyncBackendS3 || choice == SyncBackendWebDAV) {
-		cfg.DeviceID = storage.NewID("dev")
-	}
-	c.runSyncJob(syncJobActivity, trUI("正在切换同步后端…"), trUI("已切换同步后端"), true,
-		func(ctx context.Context) (func(), error) { return c.saveSyncTarget(ctx, cfg, "", "") })
+	// Move the selection on tap. The committed config stays intact until the
+	// worker succeeds; roll the selection back if the conflict guard fires.
+	c.SyncSettings.Backend = choice
+	c.runSyncJob(syncJobActivity, loading, success, true, func(ctx context.Context) (func(), error) {
+		revert := func() { c.SyncSettings.Backend = SyncBackendChoice(c.syncCfg.Backend) }
+		if cfg.DeviceID == "" && (choice == SyncBackendS3 || choice == SyncBackendWebDAV) {
+			cfg.DeviceID = storage.NewID("dev")
+		}
+		if reset {
+			if err := c.Store.ResetSyncTracking(ctx); err != nil {
+				return revert, err
+			}
+		}
+		apply, err := c.saveSyncTarget(ctx, cfg, "", "")
+		if apply == nil {
+			return revert, err
+		}
+		return apply, err
+	})
 }
 
 func (c *Controller) SetSyncAutoSync(enabled bool) {
@@ -225,9 +243,10 @@ func (c *Controller) SetSyncAutoSync(enabled bool) {
 	if enabled {
 		msg = trUI("已开启自动同步")
 	}
+	c.SyncSettings.AutoSync = enabled
 	c.runSyncJob(syncJobActivity, trUI("正在保存同步设置…"), msg, !enabled, func(ctx context.Context) (func(), error) {
 		if err := c.Store.SetPreference(ctx, mewosync.ConfigPreferenceKey, cfg); err != nil {
-			return nil, err
+			return func() { c.SyncSettings.AutoSync = c.syncCfg.AutoSync }, err
 		}
 		return func() {
 			c.syncCfg.AutoSync, c.SyncSettings.AutoSync = enabled, enabled
@@ -240,21 +259,7 @@ func (c *Controller) requestDetachSync() {
 	if !c.syncCanStart() || !c.SyncSettings.Associated {
 		return
 	}
-	c.PendingCloseGuard = &PendingCloseGuardDialog{Title: trUI("解除同步关联？"),
-		Message:      trUI("本机和远端的记录均会保留。下次开启同步时会重新比对记录。"),
-		ConfirmLabel: trUI("解除关联"), OnConfirm: func() {
-			cfg := c.syncCfg
-			cfg.Backend = mewosync.BackendOff
-			c.runSyncJob(syncJobActivity, trUI("正在解除同步关联…"), trUI("已解除同步关联"), true, func(ctx context.Context) (func(), error) {
-				if err := c.Store.ResetSyncTracking(ctx); err != nil {
-					if errors.Is(err, storage.ErrSyncConflictsPending) {
-						err = mewosync.ErrPendingConflicts
-					}
-					return nil, err
-				}
-				return c.saveSyncTarget(ctx, cfg, "", "")
-			})
-		}}
+	c.switchSyncBackend(SyncBackendOff, true, trUI("正在解除同步关联…"), trUI("已解除同步关联"))
 }
 
 func normalizeSyncServer(server string) string {
@@ -293,6 +298,13 @@ func (c *Controller) StartMewoCloudBrowserLogin() {
 }
 
 func (c *Controller) startMewoCloudBrowserLogin(server, web string, open func(string) error) {
+	c.startCloudOAuth(server, web, "", open)
+}
+
+func (c *Controller) startCloudOAuth(server, web, provider string, open func(string) error) {
+	if provider != "" && provider != "github" && provider != "google" {
+		return
+	}
 	server = normalizeSyncServer(server)
 	if err := c.cloudLoginProblem(server, web); err != nil {
 		c.reportCloudAuthFailure(err, c.IsAuthModalOpen())
@@ -311,7 +323,11 @@ func (c *Controller) startMewoCloudBrowserLogin(server, web string, open func(st
 			return nil, err
 		}
 		query := url.Values{"state": {state}, "code_challenge": {challenge}, "device_name": {device}, "os": {runtime.GOOS}}
-		target := syncWebURL(server, web) + "/auth/desktop?" + query.Encode()
+		next := "/auth/desktop?" + query.Encode()
+		target := syncWebURL(server, web) + next
+		if provider != "" {
+			target = server + "/api/v1/auth/oauth/" + provider + "/start?" + url.Values{"next": {next}}.Encode()
+		}
 		return func() {
 			if c.Vault.IsLocked() || fromModal && (!st.Open || st.secretEdit != edit) {
 				return
@@ -361,12 +377,25 @@ func (c *Controller) HandleDeepLinkURL(rawURL string) {
 		return
 	}
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Scheme != "mewossh" || u.Host != "auth" || u.EscapedPath() != "/callback" ||
+	if err != nil || u.Scheme != "mewossh" || u.Host != "auth" ||
 		u.User != nil || u.Fragment != "" || u.Opaque != "" {
 		return
 	}
 	query, err := url.ParseQuery(u.RawQuery)
-	if err != nil || len(query["state"]) != 1 || len(query["code"]) != 1 || query.Get("code") == "" {
+	if err != nil {
+		return
+	}
+	if u.EscapedPath() == "/captcha" {
+		if len(query["challenge"]) == 1 && len(query["ticket"]) == 1 {
+			c.PostUI(func() {
+				if c.acceptCaptchaTicket(query.Get("challenge"), query.Get("ticket")) {
+					c.ShowMainWindow()
+				}
+			})
+		}
+		return
+	}
+	if u.EscapedPath() != "/callback" || len(query["state"]) != 1 || len(query["code"]) != 1 || query.Get("code") == "" {
 		return
 	}
 	c.PostUI(func() {
@@ -401,14 +430,14 @@ func (c *Controller) HandleDeepLinkURL(rawURL string) {
 }
 
 func (c *Controller) DirectMewoCloudLoginAsync(serverURL, email, password string) {
-	c.directMewoCloudAuth(serverURL, email, password, "", false, false)
+	c.directMewoCloudAuth(serverURL, email, password, "", false, false, mewosync.AuthOptions{})
 }
 
 func (c *Controller) DirectMewoCloudRegisterAsync(serverURL, email, password, displayName string) {
-	c.directMewoCloudAuth(serverURL, email, password, displayName, true, false)
+	c.directMewoCloudAuth(serverURL, email, password, displayName, true, false, mewosync.AuthOptions{})
 }
 
-func (c *Controller) directMewoCloudAuth(server, email, password, name string, register, fromModal bool) {
+func (c *Controller) directMewoCloudAuth(server, email, password, name string, register, fromModal bool, opts mewosync.AuthOptions) {
 	server = normalizeSyncServer(server)
 	if err := c.cloudLoginProblem(server, ""); err != nil {
 		c.reportCloudAuthFailure(err, fromModal)
@@ -422,15 +451,31 @@ func (c *Controller) directMewoCloudAuth(server, email, password, name string, r
 	}
 	c.runMewoCloudAuth(server, "", password, success, fromModal, func(ctx context.Context, cloud *mewosync.MewoCloudProvider) (mewosync.AuthSession, error) {
 		if register {
-			return cloud.Register(ctx, email, password, name, device, runtime.GOOS)
+			return cloud.RegisterWithOptions(ctx, email, password, name, device, runtime.GOOS, opts)
 		}
-		return cloud.Login(ctx, email, password, device, runtime.GOOS)
+		return cloud.LoginWithOptions(ctx, email, password, device, runtime.GOOS, opts)
 	})
 }
 
 func cloudAuthError(err error) string {
 	var status *mewosync.HTTPError
 	if errors.As(err, &status) {
+		switch status.Code {
+		case "email_not_verified", "email_verification_required":
+			return trUI("请先验证邮箱")
+		case "captcha_required":
+			return trUI("请重试并完成安全验证")
+		case "captcha_failed":
+			return trUI("安全验证失败，请重试")
+		case "cooldown_active":
+			return trUI("验证码已发送，请稍后重试")
+		case "invalid_verification_code", "verification_code_expired":
+			return trUI("验证码有误或已过期")
+		case "verification_attempts_exceeded":
+			return trUI("尝试次数过多，请重新发送验证码")
+		case "email_delivery_failed":
+			return trUI("验证码发送失败，请重试")
+		}
 		switch status.StatusCode {
 		case http.StatusConflict:
 			return trUI("该邮箱已注册，请直接登录")
@@ -455,7 +500,19 @@ func cloudAuthError(err error) string {
 func (c *Controller) reportCloudAuthFailure(err error, fromModal bool) {
 	message := cloudAuthError(err)
 	if fromModal {
-		c.SyncSettings.AuthModal.ServerError = message
+		st := &c.SyncSettings.AuthModal
+		st.ServerError = message
+		var status *mewosync.HTTPError
+		if errors.As(err, &status) {
+			switch status.Code {
+			case "email_not_verified", "email_verification_required", "invalid_verification_code":
+				st.NeedsEmailVerify = true
+			case "captcha_required", "captcha_failed":
+				st.AuthConfig.Geetest.Enabled = true
+			case "cooldown_active":
+				st.cooldownUntil = time.Now().Add(time.Minute)
+			}
+		}
 		c.SyncSettings.needsDetach = errors.Is(err, mewosync.ErrDestinationChanged)
 	} else {
 		c.syncFailure("", fmt.Errorf("sync: %s", message))
@@ -481,6 +538,12 @@ func (c *Controller) runMewoCloudAuth(server, web, accountPassword, success stri
 					c.reportCloudAuthFailure(vault.ErrVaultLocked, fromModal)
 				} else if !interrupted {
 					c.reportCloudAuthFailure(err, fromModal)
+					// Keep the masked password for the second step of the same login.
+					var status *mewosync.HTTPError
+					if fromModal && st.Open && !st.RegisterMode && st.NeedsEmailVerify && errors.As(err, &status) &&
+						(status.Code == "email_not_verified" || status.Code == "email_verification_required" || status.Code == "invalid_verification_code") {
+						st.Password = accountPassword
+					}
 				}
 			}, nil
 		}
@@ -998,6 +1061,16 @@ func (c *Controller) runSyncEngineJob(kind syncJobKind, loading, success string,
 			beforeDiskPrefs, prefsErr = c.readSyncTerminalPreferences(ctx)
 		}
 		result, actionErr := action(ctx, e)
+		var last LastSyncRecord
+		var recordErr error
+		if kind == syncJobOnce || kind == syncJobConflict && result != nil {
+			last = newLastSyncRecord(cfg.Backend, beforeRev, result, actionErr)
+			// Finishing a job during shutdown or vault lock still records the
+			// outcome. The foreground worker serializes these writes.
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			recordErr = c.Store.SetPreference(writeCtx, lastSyncPreferenceKey, last)
+			cancel()
+		}
 		var inspectRemote mewosync.RemoteProvider
 		if inventory || errors.Is(actionErr, mewosync.ErrSyncKeyLocked) || errors.Is(actionErr, mewosync.ErrRemoteNotFound) {
 			inspectRemote = remote
@@ -1015,8 +1088,11 @@ func (c *Controller) runSyncEngineJob(kind syncJobKind, loading, success string,
 				afterDiskPrefs, prefsErr = c.readSyncTerminalPreferences(ctx)
 			}
 		}
-		err := errors.Join(actionErr, readErr, catalogErr, prefsErr)
+		err := errors.Join(actionErr, recordErr, readErr, catalogErr, prefsErr)
 		return func() {
+			if last.AtMS > 0 {
+				c.SyncSettings.LastSyncRecord = last
+			}
 			c.applySyncReport(report)
 			if errors.Is(actionErr, mewosync.ErrSyncKeyLocked) {
 				c.SyncSettings.SyncUnlocked = false
@@ -1074,7 +1150,7 @@ func (c *Controller) RefreshSyncStateAsync() {
 func (c *Controller) syncVaultLocked() {
 	c.pendingPKCE = syncPKCE{}
 	c.SyncSettings.clearSyncDrafts()
-	c.SyncSettings.AuthModal.ClearSecrets()
+	c.SyncSettings.AuthModal.Reset()
 	c.stopSyncSSEWatcher()
 	if c.syncJobCancel != nil {
 		c.syncJobCancel()

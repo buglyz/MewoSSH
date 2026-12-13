@@ -94,7 +94,7 @@ func (s *s3Objects) request(ctx context.Context, method, key string, body []byte
 			}
 		}
 		res.Body.Close()
-		return nil, &HTTPError{res.StatusCode, op}
+		return nil, &HTTPError{StatusCode: res.StatusCode, operation: op}
 	}
 	return res, nil
 }

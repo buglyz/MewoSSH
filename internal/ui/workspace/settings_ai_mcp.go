@@ -141,7 +141,7 @@ func mcpSettingsSegments(u *ui.Context, sp settingsPalette, key string, labels [
 		Background(sp.SidebarBg).Border(1, sp.BorderDefault).Clip().Transition(theme.TransSettingsControl()).Children(func() {
 		for i, label := range labels {
 			active := i == selected
-			button := settingsPressMicro(ui.ButtonBase(u.Key(i)).Label(label).Height(28).Padding(0, 10).
+			button := settingsPressMicro(u, ui.ButtonBase(u.Key(i)).Label(label).Height(28).Padding(0, 10).
 				Radius(5).Center().Selected(active).FocusRingColor(sp.Accent))
 			bg, ink := ui.Transparent, sp.TextSecondary
 			if active {
@@ -253,6 +253,7 @@ func mcpSwitchRow(u *ui.Context, sp settingsPalette, key, label string, on, dang
 	row := settingsRowRule(ui.ButtonBase(u.Key(key)).Role(ui.RoleSwitch).Label(label).Checked(on).Disabled(disabled).
 		DimDisabled(false).FillWidth().MinHeight(controlSize(u, 42)).Padding(11, 16).Gap(14).AlignItems(ui.Center).FocusRingColor(sp.Accent), sp, first)
 	hovered, pressed := !disabled && row.Hovered(), !disabled && row.Pressed()
+	applyCardPressMicro(u, row, pressed, sp.Accent)
 	switch {
 	case pressed:
 		row.Background(sp.HoverBg)
@@ -1077,6 +1078,7 @@ func aiMCPSettingsSwitch(u *ui.Context, p theme.Palette, key, label string, ink 
 		MinHeight(controlSize(u, 38)).Padding(0, 10).Gap(6).Radius(8).FillWidth().AlignItems(ui.Center).
 		Transition(theme.TransSettingsControl())
 	hovered, pressed := !disabled && row.Hovered(), !disabled && row.Pressed()
+	applyCardPressMicro(u, row, pressed, p.Accent)
 	if pressed {
 		row.Background(p.AccentSoft)
 	} else if hovered {

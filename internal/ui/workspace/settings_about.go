@@ -129,7 +129,7 @@ func (c *Controller) checkForUpdates(check func(context.Context) (*mygo.Update, 
 
 func (c *Controller) renderSettingsAbout(u *ui.Context, sp settingsPalette, matches settingsSections) {
 	if matches.has(0) {
-		renderSettingsAboutHero(u, sp)
+		c.renderSettingsAboutHero(u, sp)
 	}
 	if matches.has(1) {
 		c.renderSettingsUpdate(u, sp)
@@ -155,7 +155,7 @@ func (c *Controller) renderSettingsAbout(u *ui.Context, sp settingsPalette, matc
 	}
 }
 
-func renderSettingsAboutHero(u *ui.Context, sp settingsPalette) {
+func (c *Controller) renderSettingsAboutHero(u *ui.Context, sp settingsPalette) {
 	settingsSectionCard(u, sp).Children(func() {
 		ui.Row(u).FillWidth().Padding(22, 20).Gap(16).AlignItems(ui.Center).Children(func() {
 			ui.Box(u).Size(52, 52).Shrink(0).Center().Radius(12).
@@ -171,6 +171,15 @@ func renderSettingsAboutHero(u *ui.Context, sp settingsPalette) {
 					}
 				})
 				ui.Text(u, trUI("SSH 与 SFTP 远程工作台")).FontSize(12.5).TextColor(sp.TextSecondary)
+				link := settingsPressMicro(u, ui.ButtonBase(u.Key("about-pro")).Label("MewoCloud Pro").
+					AlignSelf(ui.Start).Height(26).Gap(4).AlignItems(ui.Center).FocusRingColor(sp.Accent))
+				link.Children(func() {
+					ui.Text(u, "MewoCloud Pro").FontSize(12).FontWeight(600).TextColor(sp.Accent)
+					ui.Icon(u, theme.IconChevronR).FontSize(12).TextColor(sp.Accent)
+				})
+				if link.Clicked() {
+					c.OpenProPlanModal()
+				}
 			})
 		})
 		compact := compactWorkspace(u)

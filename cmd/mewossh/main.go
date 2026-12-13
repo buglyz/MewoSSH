@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,7 +40,7 @@ const (
 var smokeScenes = []string{"default", "splash", "terminal", "connecting", "hosts", "hosts-large", "split", "dual-split", "keys", "keys-dialog",
 	"tunnels", "transfers", "settings", "settings-light", "settings-search", "settings-appearance", "settings-terminal", "settings-general",
 	"settings-mcp", "settings-mcp-client", "settings-mcp-tools", "settings-mcp-audit", "settings-sync", "settings-auth", "settings-auth-login", "sync-conflicts",
-	"about", "settings-about", "close-prompt", "sftp", "server-info", "server-info-ip",
+	"about", "settings-about", "settings-pro", "close-prompt", "sftp", "server-info", "server-info-ip",
 	"new-host", "host-advanced", "wallpaper", "vibrancy", "snippets", "multi-import"}
 
 func parseSmokeSize(value string) (width, height int, err error) {
@@ -187,6 +188,10 @@ func prepareSmokeScene(ctrl *workspace.Controller, scene string) error {
 		ctrl.SettingsOpen = false
 		ctrl.SyncSettings.BrowserLoginUnavailable = false
 		ctrl.OpenAuthModal(scene == "settings-auth")
+		ctrl.SyncSettings.AuthModal.AuthConfig.OAuth.Google = true
+	case "settings-pro":
+		ctrl.OpenSyncSettingsPage()
+		ctrl.OpenProPlanModal()
 	case "settings-sync", "sync-conflicts":
 		prepareSyncSmokeScene(ctrl, scene)
 	case "keys-dialog":
@@ -258,6 +263,8 @@ func prepareSyncSmokeScene(ctrl *workspace.Controller, scene string) {
 		Backend: workspace.SyncBackendMewoCloud, AutoSync: true, Associated: true,
 		SignedIn: true, UserEmail: "operator@example.test", EnvelopeInitialized: true, SyncUnlocked: true,
 		ConflictCount: 1, ServerRev: 43, PendingChanges: 2, LastSyncText: "12-06 18:29",
+		LastSyncRecord: workspace.LastSyncRecord{AtMS: time.Date(2026, 12, 6, 18, 29, 0, 0, time.Local).UnixMilli(),
+			Backend: "mewocloud", Outcome: "conflict", ServerRev: 43, PushedCount: 2, PulledCount: 5, ConflictCount: 1},
 		RemoteServerRev: 43, RemoteStatusKnown: true, RemoteUpdatedAtText: "2026-12-06 18:28:32",
 		Devices: []workspace.SyncDeviceView{
 			{ID: "smoke-windows", Name: "运维工作站", OS: "Windows", LastSeen: "12-06 18:29", Current: true},
@@ -341,6 +348,9 @@ func main() {
 	if handled, code := dispatchSubcommand(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr); handled {
 		os.Exit(code)
 	}
+	if _, set := os.LookupEnv("GOMEMLIMIT"); !set {
+		debug.SetMemoryLimit(56 << 20)
+	}
 	dataDirFlag := flag.String("data-dir", "", "Custom directory for mewossh.db and device KEK")
 	openLocalFlag := flag.Bool("local-shell", false, "Automatically open a local shell tab on launch")
 	smokeShotFlag := flag.String("smoke-shot", "", "Capture production app window PNG for verification and exit")
@@ -409,7 +419,7 @@ func main() {
 		mygo.App.SetVersion(appVersion)
 	}
 	mygo.Use(updateui.New(updater.Options{Icon: assets.AppIconPNG()}))
-	assets.RegisterFonts()
+	assets.RegisterDesktopFonts()
 
 	// Open the profile and read on-disk terminal color schemes before
 	// starting the native event loop.
@@ -513,6 +523,9 @@ func main() {
 			ctrl.InitSystemTray(assets.TrayIconPNG())
 			ctrl.AttachMainWindowGuards(win)
 			ctrl.RefreshSyncStateAsync()
+			// Return temporary font, icon and first-frame allocations once the
+			// splash has settled, without stalling the native event loop.
+			time.AfterFunc(2*time.Second, debug.FreeOSMemory)
 		}
 		win.OnClosed(func() {
 			if stopUpdaterWatch != nil {

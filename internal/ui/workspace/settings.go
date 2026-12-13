@@ -63,7 +63,7 @@ var settingsPages = [...]struct {
 		"数据与同步", theme.IconArchive,
 		[]settingsSearchSection{
 			{"本地数据与备份", "数据文件 数据库 复制路径 导出备份 恢复备份 导入 mwb backup"},
-			{"云端同步", "sync 同步引擎 MewoCloud S3 R2 OSS WebDAV 账号 登录 注册 退出登录 网页控制台 版本状态 立即同步 自动创建快照 自动同步 差异合并 冲突 解除同步关联"},
+			{"云端同步", "sync 同步引擎 MewoCloud S3 R2 OSS WebDAV 账号 登录 注册 退出登录 网页控制台 版本状态 立即同步 自动创建快照 自动同步 差异合并 冲突 解除同步关联 最近同步记录 永久保留 Pro 套餐 方案 plans pricing last result"},
 			{"授权设备", "MewoCloud 当前设备 撤销授权 device"},
 			{"历史快照", "快照 回滚 snapshot"},
 		},
@@ -79,7 +79,7 @@ var settingsPages = [...]struct {
 	settingsAbout: {
 		"关于", theme.IconInfo,
 		[]settingsSearchSection{
-			{"MewoSSH", "版本 终端引擎 运行时架构 设计语言 libghostty-vt Pure Go CGO Flat Obsidian"},
+			{"MewoSSH", "版本 终端引擎 运行时架构 设计语言 libghostty-vt Pure Go CGO Flat Obsidian MewoCloud Pro 套餐"},
 			{"软件更新", "版本 检查更新 查看更新 自动检查更新 自动下载并安装更新 更新内容 更新日志 发布说明 changelog release notes"},
 			{"快捷键", "自定义快捷键 录制 快捷键冲突 hotkeys 全局搜索 搜索远端文件 Ctrl+Shift+F 新建主机 本机终端 命令片段与收藏 分屏 独立窗口 专注模式 Ctrl shortcut"},
 		},
@@ -229,6 +229,7 @@ func (c *Controller) renderSettingsModal(u *ui.Context, p theme.Palette, openPro
 		})
 	})
 	c.RenderAuthModalOverlay(u, p)
+	c.renderProPlanModal(u, p)
 	if !c.SettingsOpen {
 		c.settingsOpenFromTopBar = false
 		c.BackdropPreview = false
@@ -386,8 +387,9 @@ func (c *Controller) renderSettingsNav(u *ui.Context, sp settingsPalette, width 
 	draw := func(i int, icons bool) {
 		page := settingsPages[i]
 		active := c.SettingsPage == i && q == ""
-		b := settingsPressMicro(ui.ButtonBase(u.Key(i)).Label(trUI(page.title)).Selected(active).FillWidth().MinWidth(0).
-			Height(40).Padding(0, 12).Gap(11).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRingColor(sp.Accent))
+		b := ui.ButtonBase(u.Key(i)).Label(trUI(page.title)).Selected(active).FillWidth().MinWidth(0).
+			Height(40).Padding(0, 12).Gap(11).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRingColor(sp.Accent).
+			Transition(theme.TransSettingsControl())
 		bg, ink := ui.Transparent, sp.TextSecondary
 		if b.Hovered() || b.Pressed() {
 			bg, ink = sp.HoverBg, sp.TextPrimary
@@ -398,7 +400,9 @@ func (c *Controller) renderSettingsNav(u *ui.Context, sp settingsPalette, width 
 		if compact {
 			b.Height(controlSize(u, 34)).Justify(ui.Center).Padding(0, 3).Gap(5)
 		}
-		b.Background(bg).Border(1, ui.Transparent).Children(func() {
+		b.Background(bg).Border(0.5, ui.Transparent)
+		applyCardPressMicro(u, b, b.Pressed(), sp.Accent)
+		b.Children(func() {
 			if active {
 				renderSettingsSelectionPill(u, settingsNavPillMatch{compact}, 8, sp.AccentSoft, ui.Transparent)
 			}
@@ -798,7 +802,7 @@ func (c *Controller) renderSettingsTerminalPreview(u *ui.Context, sp settingsPal
 		ui.Row(u.Key(key)).Shrink(0).Gap(2).Padding(2).Radius(5).Background(sp.ElevatedBg).
 			Clip().Transition(theme.TransSettingsControl()).Children(func() {
 			for i, title := range []string{trUI("深色预览"), trUI("浅色预览")} {
-				b := settingsPressMicro(ui.ButtonBase(u.Key(i)).Height(22).Padding(0, 6).Radius(4).Center().
+				b := settingsPressMicro(u, ui.ButtonBase(u.Key(i)).Height(22).Padding(0, 6).Radius(4).Center().
 					Label(title).Selected(i == active).FocusRingColor(sp.Accent))
 				ink := sp.TextSecondary
 				if i == active || b.Hovered() {
@@ -991,7 +995,7 @@ func (c *Controller) renderTermSizeSetting(u *ui.Context, sp settingsPalette) {
 			ui.Row(u).Height(32).Radius(7).Background(sp.SidebarBg).Border(1, sp.BorderDefault).Clip().AlignItems(ui.Stretch).
 				Children(func() {
 					change := func(key, label, glyph string, delta float32, disabled bool) {
-						b := settingsPressMicro(ui.ButtonBase(u.Key(key)).Width(30).Label(label).Tooltip(label).Disabled(disabled).
+						b := settingsPressMicro(u, ui.ButtonBase(u.Key(key)).Width(30).Label(label).Tooltip(label).Disabled(disabled).
 							Center().FocusRingColor(sp.Accent))
 						if b.Hovered() || b.Pressed() {
 							b.Background(sp.ElevatedBg)

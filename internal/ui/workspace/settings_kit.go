@@ -155,7 +155,9 @@ func renderSettingsSwitchRow(u *ui.Context, sp settingsPalette, key, title, desc
 	} else if hovered {
 		row.Background(sp.ElevatedBg)
 	}
-	settingsRowRule(row, sp, first).Children(func() {
+	settingsRowRule(row, sp, first)
+	applyCardPressMicro(u, row, pressed, sp.Accent)
+	row.Children(func() {
 		renderSettingsRowInfo(u, sp, title, desc, badge)
 		renderSettingsSwitchTrack(u, sp, ui.Row(u.Key("switch-track")), on, false, hovered, pressed)
 	})
@@ -169,7 +171,7 @@ func renderSettingsSwitchTrack(u *ui.Context, sp settingsPalette, track ui.Eleme
 	}
 	targetX := float32(0)
 	if on {
-		targetX = 16 // 36 - two 1px borders - two 2px insets - 14px knob.
+		targetX = 16 // 36 - two 3px insets (including rim) - 14px knob.
 		bg, rim, ink = sp.Accent, sp.Accent, ui.Hex("#FFFFFF")
 		if danger {
 			bg, rim = sp.Danger, sp.Danger
@@ -178,20 +180,23 @@ func renderSettingsSwitchTrack(u *ui.Context, sp settingsPalette, track ui.Eleme
 			bg = bg.Mix(sp.CardBg, 0.08)
 		}
 	}
-	spring := theme.AnimSettingsControl.Spring
-	spring.Bounce = 0.14
-	knobX := track.Spring("switch-knob-x", targetX, spring)
+	knobX := track.Spring("switch-knob-x", targetX, theme.AnimSettingsControl.Spring)
 	targetPress := float32(0)
 	if pressed {
 		targetPress = 1
+		rim = sp.Accent
 	}
-	press := track.AnimateTo("switch-knob-press", targetPress, theme.AnimMicro)
-	track.Size(36, 20).Shrink(0).Radius(10).Padding(2).AlignItems(ui.Center).
-		Background(bg).Border(1, rim).Justify(ui.Start).Transition(theme.TransSettingsControl()).Children(func() {
+	press := track.AnimateTo("switch-knob-press", targetPress, theme.AnimSettingsControl)
+	if u.Preferences().ReduceMotion {
+		knobX, press = targetX, 0
+	}
+	track.Size(36, 20).Shrink(0).Radius(10).Padding(2.5).AlignItems(ui.Center).
+		Background(bg).Border(0.5, rim).Justify(ui.Start).Transition(theme.TransSettingsControl()).Children(func() {
 		knob := ui.Box(u.Key("knob")).Size(14, 14).Shrink(0).Radius(7).Background(ink).
 			Transition(theme.TransSettingsControl())
 		if press != 0 {
-			knob.Scale(1+0.06*press, 1-0.04*press)
+			knob.Scale(1+0.24*press, 1-0.09*press)
+			knobX += (1 - knobX/8) * press * 1.6
 		}
 		if knobX != 0 {
 			knob.Translate(knobX, 0)
@@ -205,8 +210,11 @@ type settingsSegPillMatch struct{ prefix string }
 // Match moves the selection under the labels without lifting it out of the track.
 func renderSettingsSelectionPill(u *ui.Context, match any, radius float32, bg, line ui.Color) {
 	// An absolute child otherwise paints above the button's flowing label.
-	ui.Box(u.Key("pill")).Absolute().Left(0).Top(0).Right(0).Bottom(0).ZIndex(-1).Radius(radius).
-		Background(bg).Border(1, line).Transition(ui.ElementTransition{Match: match, Animation: &theme.AnimSettingsControl})
+	pill := ui.Box(u.Key("pill")).Absolute().Left(0).Top(0).Right(0).Bottom(0).ZIndex(-1).Radius(radius).
+		Background(bg).Border(0.5, line)
+	if !u.Preferences().ReduceMotion {
+		pill.Transition(ui.ElementTransition{Match: match, Animation: &theme.AnimSettingsControl})
+	}
 }
 
 func renderSettingsFlatSegmented(u *ui.Context, sp settingsPalette, keyPrefix string, labels []string,
@@ -224,7 +232,7 @@ func renderSettingsFlatSegmented(u *ui.Context, sp settingsPalette, keyPrefix st
 	group.Children(func() {
 		draw := func(i int) {
 			active := i == activeIdx
-			b := settingsPressMicro(ui.ButtonBase(u.Key(strconv.Itoa(i))).Label(labels[i]).Selected(active).Height(28).
+			b := settingsPressMicro(u, ui.ButtonBase(u.Key(strconv.Itoa(i))).Label(labels[i]).Selected(active).Height(28).
 				Padding(0, pad).Radius(5).Center().FocusRingColor(sp.Accent).Disabled(onSelect == nil))
 			if fullWidth {
 				b.FillWidth().MinWidth(0).Padding(0, 3)
@@ -236,7 +244,11 @@ func renderSettingsFlatSegmented(u *ui.Context, sp settingsPalette, keyPrefix st
 			} else if hover {
 				bg, ink = sp.HoverBg, sp.TextPrimary
 			}
-			b.Background(bg).Border(1, ui.Transparent).Children(func() {
+			rim := ui.Transparent
+			if b.Pressed() {
+				bg, rim = sp.AccentSoft, sp.AccentBorder
+			}
+			b.Background(bg).Border(0.5, rim).Children(func() {
 				if active {
 					line := sp.BorderDefault
 					if hover {
@@ -285,7 +297,7 @@ func renderSettingsGrid(u *ui.Context, count, columns int, gap float32, draw fun
 }
 
 func settingsVisualChoice(u *ui.Context, sp settingsPalette, key, label string, selected bool) ui.Element {
-	b := settingsPressMicro(ui.ButtonBase(u.Key(key)).Label(label).Selected(selected).Radius(9).
+	b := settingsPressMicro(u, ui.ButtonBase(u.Key(key)).Label(label).Selected(selected).Radius(9).
 		FocusRingColor(sp.Accent).MinWidth(0))
 	bg, line := sp.SidebarBg, sp.BorderDefault
 	switch {
@@ -300,8 +312,8 @@ func settingsVisualChoice(u *ui.Context, sp settingsPalette, key, label string, 
 	return b.Background(bg).Border(1, line)
 }
 
-func settingsPressMicro(b ui.Element) ui.Element {
-	return applyPressMicro(b).Transition(theme.TransSettingsControl())
+func settingsPressMicro(u *ui.Context, b ui.Element) ui.Element {
+	return applyPressMicro(u, b).Transition(theme.TransSettingsControl())
 }
 
 func settingsSelectionMark(scale float32) ui.ElementTransition {
@@ -357,7 +369,7 @@ const (
 )
 
 func settingsButton(u *ui.Context, sp settingsPalette, key, text string, kind settingsButtonKind, icon *ui.SVG, busy, disabled bool) ui.Element {
-	b := settingsPressMicro(ui.ButtonBase(u.Key(key)).Label(text).Height(32).Padding(0, 11).Gap(6).Radius(7).
+	b := settingsPressMicro(u, ui.ButtonBase(u.Key(key)).Label(text).Height(32).Padding(0, 11).Gap(6).Radius(7).
 		Shrink(0).Center().Disabled(disabled || busy).FocusRingColor(sp.Accent))
 	bg, line, ink, weight := sp.ElevatedBg, sp.BorderDefault, sp.TextPrimary, 500
 	switch kind {
@@ -378,7 +390,10 @@ func settingsButton(u *ui.Context, sp settingsPalette, key, text string, kind se
 			bg, line, ink = sp.HoverBg, sp.BorderStrong, sp.TextPrimary
 		}
 	}
-	b.Background(bg).Border(1, line).Children(func() {
+	if b.Pressed() && !disabled && !busy {
+		bg, line = bg.Mix(ink, 0.10), ink.Alpha(0.46)
+	}
+	b.Background(bg).Border(0.5, line).Children(func() {
 		if busy {
 			ui.Spinner(u).FontSize(12).TextColor(ink)
 		} else if icon != nil {
@@ -390,7 +405,7 @@ func settingsButton(u *ui.Context, sp settingsPalette, key, text string, kind se
 }
 
 func settingsIconButton(u *ui.Context, sp settingsPalette, key, label string, icon *ui.SVG, size float32) ui.Element {
-	b := settingsPressMicro(ui.ButtonBase(u.Key(key)).Size(size, size).Shrink(0).Label(label).Tooltip(label).Radius(7).
+	b := settingsPressMicro(u, ui.ButtonBase(u.Key(key)).Size(size, size).Shrink(0).Label(label).Tooltip(label).Radius(7).
 		FocusRingColor(sp.Accent).Center())
 	ink, line, bg := sp.TextSecondary, ui.Transparent, ui.Transparent
 	if b.Hovered() || b.Pressed() {

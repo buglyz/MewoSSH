@@ -37,8 +37,9 @@ func (c *Controller) renderHubStatus(u *ui.Context, p theme.Palette) {
 }
 
 func hubStatusMetric(u *ui.Context, p theme.Palette, key, label, action string, icon *ui.SVG, count int, active bool) bool {
-	b := applyPressMicro(ui.ButtonBase(u.Key(key)).Grow(1).MinWidth(0).MinHeight(52).Radius(6).Padding(6, 7).
-		Label(action).Tooltip(action).AccessSelected(active))
+	b := ui.ButtonBase(u.Key(key)).Grow(1).MinWidth(0).MinHeight(52).Radius(6).Padding(6, 7).
+		Label(action).Tooltip(action).AccessSelected(active).Transition(theme.TransSettingsControl())
+	applyCardPressMicro(u, b, b.Pressed(), p.Accent)
 	bg := p.SubSheet
 	switch {
 	case active || b.Pressed():

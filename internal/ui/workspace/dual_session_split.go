@@ -231,7 +231,7 @@ func renderDualSessionBadge(u *ui.Context, p theme.Palette, right, focused bool)
 }
 
 func splitIconButton(u *ui.Context, p theme.Palette, key, label string, icon *ui.SVG) ui.Element {
-	btn := applyPressMicro(ui.ButtonBase(u.Key(key)).Size(26, 26).Shrink(0).Radius(6).Center().
+	btn := applyPressMicro(u, ui.ButtonBase(u.Key(key)).Size(26, 26).Shrink(0).Radius(6).Center().
 		Label(label).Tooltip(label))
 	if btn.Hovered() || btn.FocusVisible() {
 		btn.Background(p.Hover)
@@ -241,7 +241,7 @@ func splitIconButton(u *ui.Context, p theme.Palette, key, label string, icon *ui
 }
 
 func (c *Controller) renderDualSplitToggle(u *ui.Context, p theme.Palette, tab *SessionTab) {
-	btn := applyPressMicro(ui.ButtonBase(u.Key("sess-dual-split-"+tab.ID)).
+	btn := applyPressMicro(u, ui.ButtonBase(u.Key("sess-dual-split-"+tab.ID)).
 		Size(26, 26).Shrink(0).Center().Radius(6).
 		Label(trUI("双会话分屏")).Tooltip(c.shortcutHint(trUI("左右双会话分屏 (Ctrl+Shift+L)"), "Ctrl+Shift+L")).Selected(c.SplitSessionMode))
 	ink := p.TextSecondary
@@ -353,7 +353,7 @@ func (c *Controller) renderDualSessionHeader(u *ui.Context, p theme.Palette, sid
 		focus.OnClick(func() { c.focusSplitSide(right) })
 		c.renderDualSessionSwitcher(u, p, side, tab, right)
 		if right {
-			swap := applyPressMicro(ui.ButtonBase(u.Key("dual-swap")).Size(26, 26).Shrink(0).Radius(6).
+			swap := applyPressMicro(u, ui.ButtonBase(u.Key("dual-swap")).Size(26, 26).Shrink(0).Radius(6).
 				Center().Label(trUI("互换左右")).Tooltip(trUI("互换左右")))
 			if swap.Hovered() || swap.FocusVisible() {
 				swap.Background(p.Hover)
@@ -370,7 +370,7 @@ func (c *Controller) renderDualSessionSwitcher(u *ui.Context, p theme.Palette, s
 	open := ui.Local(root, "open", func() bool { return false })
 	root.Children(func() {
 		menu := ui.MenuBase(u.Key("dual-select-"+tab.ID), open)
-		trigger := applyPressMicro(menu.Trigger.Height(26).Padding(0, 7).Gap(4).Shrink(0).
+		trigger := applyPressMicro(u, menu.Trigger.Height(26).Padding(0, 7).Gap(4).Shrink(0).
 			Label(trUI("选择会话…")).AlignItems(ui.Center).Radius(6))
 		if trigger.Hovered() || trigger.FocusVisible() || *open {
 			trigger.Background(p.Hover)
@@ -477,7 +477,7 @@ func (c *Controller) renderRightSplitPicker(u *ui.Context, p theme.Palette, left
 }
 
 func renderDualPickerRow(u *ui.Context, p theme.Palette, key, title, endpoint string, icon *ui.SVG, pick func()) {
-	btn := applyPressMicro(ui.ButtonBase(u.Key(key)).Height(39).FillWidth().Padding(0, 8).
+	btn := applyPressMicro(u, ui.ButtonBase(u.Key(key)).Height(39).FillWidth().Padding(0, 8).
 		Gap(8).AlignItems(ui.Center).Radius(6).Label(title))
 	if btn.Hovered() || btn.FocusVisible() {
 		btn.Background(p.Hover)

@@ -514,7 +514,7 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 									break
 								}
 							}
-							kBtn := applyPressMicro(ui.ButtonBase(u.Key("hf-key-cycle")).Height(36).Padding(0, 12).Radius(8).
+							kBtn := applyPressMicro(u, ui.ButtonBase(u.Key("hf-key-cycle")).Height(36).Padding(0, 12).Radius(8).
 								Background(p.SubSheet).Border(1, p.BorderStrong).FillWidth().AlignItems(ui.Center))
 							kBtn.Children(func() {
 								ui.Icon(u, theme.IconKey).FontSize(13).TextColor(p.TextSecondary).MarginRight(8)
@@ -556,7 +556,7 @@ func (c *Controller) renderHostFormModal(u *ui.Context, p theme.Palette) {
 								break
 							}
 						}
-						pBtn := applyPressMicro(ui.ButtonBase(u.Key("hf-proxy-cycle")).Height(36).Padding(0, 12).Radius(8).
+						pBtn := applyPressMicro(u, ui.ButtonBase(u.Key("hf-proxy-cycle")).Height(36).Padding(0, 12).Radius(8).
 							Background(p.SubSheet).Border(1, p.BorderStrong).FillWidth().AlignItems(ui.Center))
 						pBtn.Children(func() {
 							ui.Icon(u, theme.IconRoute).FontSize(13).TextColor(p.TextSecondary).MarginRight(8)
@@ -686,7 +686,7 @@ func (c *Controller) renderPendingHostKeyModal(u *ui.Context, p theme.Palette) {
 						ui.Text(u, trUI("新指纹")).FontSize(11).FontWeight(600).TextColor(p.Vermilion)
 						ui.Text(u, pr.Fingerprint).Font(theme.ContextMono(u)).FontSize(12).FontWeight(600).TextColor(p.Vermilion)
 					})
-					ackRow := applyPressMicro(ui.ButtonBase(u.Key("phk-ack")).Padding(6, 8).Gap(8).Radius(7).FillWidth().AlignItems(ui.Center))
+					ackRow := applyPressMicro(u, ui.ButtonBase(u.Key("phk-ack")).Padding(6, 8).Gap(8).Radius(7).FillWidth().AlignItems(ui.Center))
 					ackRow.Children(func() {
 						renderCheckSquare(u, p, dlg.RiskAck, p.Vermilion)
 						ui.Text(u, trUI("确认服务器已重装或轮换密钥，覆盖旧指纹")).FontSize(11.5).TextColor(p.TextPrimary)
@@ -699,7 +699,7 @@ func (c *Controller) renderPendingHostKeyModal(u *ui.Context, p theme.Palette) {
 				ui.Row(u).Height(52).Padding(0, 20).Gap(10).
 					BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 					Children(func() {
-						updBtn := applyPressMicro(ui.ButtonBase(u.Key("phk-upd")).Height(32).Padding(0, 13).Radius(7).Disabled(!dlg.RiskAck).AlignItems(ui.Center))
+						updBtn := applyPressMicro(u, ui.ButtonBase(u.Key("phk-upd")).Height(32).Padding(0, 13).Radius(7).Disabled(!dlg.RiskAck).AlignItems(ui.Center))
 						if dlg.RiskAck {
 							updBtn.Background(p.Vermilion)
 						} else {
@@ -717,7 +717,7 @@ func (c *Controller) renderPendingHostKeyModal(u *ui.Context, p theme.Palette) {
 							dlg.DecisionCh <- mewossh.HostKeyTrustPersist
 						}
 
-						abortBtn := applyPressMicro(ui.ButtonBase(u.Key("phk-abort")).Height(32).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center).AutoFocus())
+						abortBtn := applyPressMicro(u, ui.ButtonBase(u.Key("phk-abort")).Height(32).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center).AutoFocus())
 						abortBtn.Children(func() { ui.Text(u, trUI("断开")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 						if abortBtn.Clicked() {
 							c.PendingHostKey = nil
@@ -736,21 +736,21 @@ func (c *Controller) renderPendingHostKeyModal(u *ui.Context, p theme.Palette) {
 				ui.Row(u).Height(52).Padding(0, 20).Gap(10).
 					BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 					Children(func() {
-						cBtn := applyPressMicro(ui.ButtonBase(u.Key("phk-cancel")).Height(32).Padding(0, 13).Radius(7).AlignItems(ui.Center))
+						cBtn := applyPressMicro(u, ui.ButtonBase(u.Key("phk-cancel")).Height(32).Padding(0, 13).Radius(7).AlignItems(ui.Center))
 						cBtn.Children(func() { ui.Text(u, trUI("取消")).FontSize(12).TextColor(p.TextSecondary) })
 						if cBtn.Clicked() {
 							c.PendingHostKey = nil
 							dlg.DecisionCh <- mewossh.HostKeyReject
 						}
 
-						onceBtn := applyPressMicro(ui.ButtonBase(u.Key("phk-once")).Height(32).Padding(0, 13).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
+						onceBtn := applyPressMicro(u, ui.ButtonBase(u.Key("phk-once")).Height(32).Padding(0, 13).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
 						onceBtn.Children(func() { ui.Text(u, trUI("仅本次")).FontSize(12).TextColor(p.TextPrimary) })
 						if onceBtn.Clicked() {
 							c.PendingHostKey = nil
 							dlg.DecisionCh <- mewossh.HostKeyTrustOnce
 						}
 
-						okBtn := applyPressMicro(ui.ButtonBase(u.Key("phk-trust")).Height(32).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center).AutoFocus())
+						okBtn := applyPressMicro(u, ui.ButtonBase(u.Key("phk-trust")).Height(32).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center).AutoFocus())
 						okBtn.Children(func() { ui.Text(u, trUI("信任并连接")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 						if okBtn.Clicked() {
 							c.PendingHostKey = nil
@@ -792,7 +792,7 @@ func (c *Controller) renderPendingAuthModal(u *ui.Context, p theme.Palette) {
 					renderCredentialInput(u, p, "pauth-in", dlg.PromptLabel, "", &dlg.InputValue)
 				}
 				if dlg.ConnID != "" {
-					svRow := applyPressMicro(ui.ButtonBase(u.Key("pauth-save")).Padding(6, 8).Gap(8).Radius(6).AlignItems(ui.Center))
+					svRow := applyPressMicro(u, ui.ButtonBase(u.Key("pauth-save")).Padding(6, 8).Gap(8).Radius(6).AlignItems(ui.Center))
 					svRow.Children(func() {
 						renderCheckSquare(u, p, dlg.SaveToVault, p.Live)
 						ui.Text(u, trUI("保存至本地保险箱")).FontSize(11.5).TextColor(p.TextSecondary)
@@ -805,13 +805,13 @@ func (c *Controller) renderPendingAuthModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(50).Padding(0, 20).Gap(10).
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
-					cBtn := applyPressMicro(ui.ButtonBase(u.Key("pauth-c")).Height(31).Padding(0, 13).Radius(7).AlignItems(ui.Center))
+					cBtn := applyPressMicro(u, ui.ButtonBase(u.Key("pauth-c")).Height(31).Padding(0, 13).Radius(7).AlignItems(ui.Center))
 					cBtn.Children(func() { ui.Text(u, trUI("取消")).FontSize(12).TextColor(p.TextSecondary) })
 					if cBtn.Clicked() {
 						c.PendingAuth = nil
 						dlg.ReplyCh <- authReply{ok: false}
 					}
-					okBtn := applyPressMicro(ui.ButtonBase(u.Key("pauth-ok")).Height(31).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
+					okBtn := applyPressMicro(u, ui.ButtonBase(u.Key("pauth-ok")).Height(31).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
 					okBtn.Children(func() { ui.Text(u, trUI("确定")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 					if okBtn.Clicked() {
 						val := dlg.InputValue
@@ -866,7 +866,7 @@ func (c *Controller) renderConflictModal(u *ui.Context, p theme.Palette) {
 					})
 				})
 
-				allRow := applyPressMicro(ui.ButtonBase(u.Key("cf-apply-all")).Padding(6, 8).Gap(8).Radius(6).AlignItems(ui.Center))
+				allRow := applyPressMicro(u, ui.ButtonBase(u.Key("cf-apply-all")).Padding(6, 8).Gap(8).Radius(6).AlignItems(ui.Center))
 				allRow.Children(func() {
 					renderCheckSquare(u, p, dlg.ApplyToAll, p.Live)
 					ui.Text(u, trUI("应用到后续同名冲突")).FontSize(11.5).TextColor(p.TextSecondary)
@@ -885,25 +885,25 @@ func (c *Controller) renderConflictModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(52).Padding(0, 20).Gap(8).
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
-					skipB := applyPressMicro(ui.ButtonBase(u.Key("cf-skip")).Height(31).Padding(0, 12).Radius(7).Border(1, p.BorderSubtle).AlignItems(ui.Center))
+					skipB := applyPressMicro(u, ui.ButtonBase(u.Key("cf-skip")).Height(31).Padding(0, 12).Radius(7).Border(1, p.BorderSubtle).AlignItems(ui.Center))
 					skipB.Children(func() { ui.Text(u, trUI("跳过")).FontSize(12).TextColor(p.TextSecondary) })
 					if skipB.Clicked() {
 						reply(mewosftp.ConflictSkip)
 					}
 
-					renB := applyPressMicro(ui.ButtonBase(u.Key("cf-rename")).Height(31).Padding(0, 12).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
+					renB := applyPressMicro(u, ui.ButtonBase(u.Key("cf-rename")).Height(31).Padding(0, 12).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
 					renB.Children(func() { ui.Text(u, trUI("重命名")).FontSize(12).TextColor(p.TextPrimary) })
 					if renB.Clicked() {
 						reply(mewosftp.ConflictRename)
 					}
 
-					resB := applyPressMicro(ui.ButtonBase(u.Key("cf-resume")).Height(31).Padding(0, 12).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
+					resB := applyPressMicro(u, ui.ButtonBase(u.Key("cf-resume")).Height(31).Padding(0, 12).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
 					resB.Children(func() { ui.Text(u, trUI("续传")).FontSize(12).TextColor(p.Live) })
 					if resB.Clicked() {
 						reply(mewosftp.ConflictResume)
 					}
 
-					owB := applyPressMicro(ui.ButtonBase(u.Key("cf-overwrite")).Height(31).Padding(0, 15).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
+					owB := applyPressMicro(u, ui.ButtonBase(u.Key("cf-overwrite")).Height(31).Padding(0, 15).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
 					owB.Children(func() { ui.Text(u, trUI("覆盖")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 					if owB.Clicked() {
 						reply(mewosftp.ConflictOverwrite)
@@ -960,13 +960,13 @@ func (c *Controller) renderMultilinePasteModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(50).Padding(0, 20).Gap(10).
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
-					cBtn := applyPressMicro(ui.ButtonBase(u.Key("mlp-cancel")).Height(31).Padding(0, 13).Radius(7).AlignItems(ui.Center))
+					cBtn := applyPressMicro(u, ui.ButtonBase(u.Key("mlp-cancel")).Height(31).Padding(0, 13).Radius(7).AlignItems(ui.Center))
 					cBtn.Children(func() { ui.Text(u, trUI("取消")).FontSize(12).TextColor(p.TextSecondary) })
 					if cBtn.Clicked() {
 						c.PendingPaste = nil
 					}
 
-					stripBtn := applyPressMicro(ui.ButtonBase(u.Key("mlp-strip")).Height(31).Padding(0, 13).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
+					stripBtn := applyPressMicro(u, ui.ButtonBase(u.Key("mlp-strip")).Height(31).Padding(0, 13).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
 					stripBtn.Children(func() { ui.Text(u, trUI("去除末尾换行")).FontSize(12).TextColor(p.TextPrimary) })
 					if stripBtn.Clicked() {
 						clean := strings.TrimRight(dlg.RawText, "\r\n")
@@ -977,7 +977,7 @@ func (c *Controller) renderMultilinePasteModal(u *ui.Context, p theme.Palette) {
 						}
 					}
 
-					rawBtn := applyPressMicro(ui.ButtonBase(u.Key("mlp-raw")).Height(31).Padding(0, 15).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
+					rawBtn := applyPressMicro(u, ui.ButtonBase(u.Key("mlp-raw")).Height(31).Padding(0, 15).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
 					rawBtn.Children(func() { ui.Text(u, trUI("原样粘贴")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 					if rawBtn.Clicked() {
 						txt := dlg.RawText
@@ -1031,7 +1031,7 @@ func (c *Controller) renderClosePromptModal(u *ui.Context, p theme.Palette) {
 						})
 				}
 
-				remBtn := applyPressMicro(ui.ButtonBase(u.Key("cp-remember")).FillWidth().Padding(8, 10).Gap(9).Radius(8).
+				remBtn := applyPressMicro(u, ui.ButtonBase(u.Key("cp-remember")).FillWidth().Padding(8, 10).Gap(9).Radius(8).
 					AlignItems(ui.Center).Justify(ui.Start).Role(ui.RoleCheckBox).Checked(c.ClosePromptRemember).
 					Label(trUI("记住我的选择")))
 				if remBtn.Hovered() || remBtn.FocusVisible() {
@@ -1052,7 +1052,7 @@ func (c *Controller) renderClosePromptModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Padding(12, 20).Gap(8).Wrap().
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
-					cancelBtn := applyPressMicro(ui.ButtonBase(u.Key("cp-cancel")).Height(32).Padding(0, 13).Radius(7).
+					cancelBtn := applyPressMicro(u, ui.ButtonBase(u.Key("cp-cancel")).Height(32).Padding(0, 13).Radius(7).
 						Border(1, p.BorderStrong).AlignItems(ui.Center).Label(trUI("取消")))
 					if cancelBtn.Hovered() || cancelBtn.FocusVisible() {
 						cancelBtn.Background(p.Hover)
@@ -1062,7 +1062,7 @@ func (c *Controller) renderClosePromptModal(u *ui.Context, p theme.Palette) {
 						open = false
 					}
 
-					quitBtn := applyPressMicro(ui.ButtonBase(u.Key("cp-quit")).Height(32).Padding(0, 14).Radius(7).
+					quitBtn := applyPressMicro(u, ui.ButtonBase(u.Key("cp-quit")).Height(32).Padding(0, 14).Radius(7).
 						Border(1, p.Vermilion).AlignItems(ui.Center).Label(trUI("直接退出")))
 					if quitBtn.Hovered() || quitBtn.FocusVisible() {
 						quitBtn.Background(p.VermilionSoft)
@@ -1074,7 +1074,7 @@ func (c *Controller) renderClosePromptModal(u *ui.Context, p theme.Palette) {
 					}
 
 					trayInk := flatSettingsPalette(p).AccentOn
-					trayBtn := applyPressMicro(ui.ButtonBase(u.Key("cp-tray")).Height(32).Padding(0, 15).Radius(7).
+					trayBtn := applyPressMicro(u, ui.ButtonBase(u.Key("cp-tray")).Height(32).Padding(0, 15).Radius(7).
 						Background(p.Accent).AlignItems(ui.Center).AutoFocus().Label(trUI("最小化到托盘")))
 					trayBtn.Children(func() {
 						ui.Text(u, trUI("最小化到托盘")).FontSize(12).FontWeight(600).TextColor(trayInk).SingleLine()
@@ -1115,13 +1115,13 @@ func renderCloseGuardModal(u *ui.Context, p theme.Palette, guard **PendingCloseG
 			ui.Row(u).Height(50).Padding(0, 20).Gap(10).
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
-					cBtn := applyPressMicro(ui.ButtonBase(u.Key("cg-cancel")).Height(31).Padding(0, 14).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center).AutoFocus())
+					cBtn := applyPressMicro(u, ui.ButtonBase(u.Key("cg-cancel")).Height(31).Padding(0, 14).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center).AutoFocus())
 					cBtn.Children(func() { ui.Text(u, trUI("取消")).FontSize(12).TextColor(p.TextPrimary) })
 					if cBtn.Clicked() {
 						*guard = nil
 					}
 
-					okBtn := applyPressMicro(ui.ButtonBase(u.Key("cg-confirm")).Height(31).Padding(0, 15).Radius(7).Background(p.Vermilion).AlignItems(ui.Center))
+					okBtn := applyPressMicro(u, ui.ButtonBase(u.Key("cg-confirm")).Height(31).Padding(0, 15).Radius(7).Background(p.Vermilion).AlignItems(ui.Center))
 					okBtn.Children(func() { ui.Text(u, dlg.ConfirmLabel).FontSize(12).FontWeight(600).TextColor(ui.Hex("#FFFFFF")) })
 					if okBtn.Clicked() {
 						fn := dlg.OnConfirm
@@ -1165,7 +1165,7 @@ func (c *Controller) renderSSHConfigImportModal(u *ui.Context, p theme.Palette) 
 							for i := range c.ImportList {
 								idx := i
 								cand := &c.ImportList[idx]
-								row := applyPressMicro(ui.ButtonBase(u.Key(fmt.Sprintf("ws-imp-%d", idx))).
+								row := applyPressMicro(u, ui.ButtonBase(u.Key(fmt.Sprintf("ws-imp-%d", idx))).
 									Height(38).Padding(0, 12).Gap(10).Radius(8).Background(p.SubSheet).FillWidth().AlignItems(ui.Center))
 								row.Children(func() {
 									renderCheckSquare(u, p, cand.Selected, p.Live)
@@ -1185,14 +1185,14 @@ func (c *Controller) renderSSHConfigImportModal(u *ui.Context, p theme.Palette) 
 			ui.Row(u).Height(50).Padding(0, 20).Gap(10).
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
-					cBtn := applyPressMicro(ui.ButtonBase(u.Key("ws-imp-c")).Height(31).Padding(0, 13).Radius(7).AlignItems(ui.Center))
+					cBtn := applyPressMicro(u, ui.ButtonBase(u.Key("ws-imp-c")).Height(31).Padding(0, 13).Radius(7).AlignItems(ui.Center))
 					cBtn.Children(func() { ui.Text(u, trUI("关闭")).FontSize(12).TextColor(p.TextSecondary) })
 					if cBtn.Clicked() {
 						c.ImportModalOpen = false
 					}
 
 					if len(c.ImportList) > 0 {
-						okBtn := applyPressMicro(ui.ButtonBase(u.Key("ws-imp-ok")).Height(31).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
+						okBtn := applyPressMicro(u, ui.ButtonBase(u.Key("ws-imp-ok")).Height(31).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
 						okBtn.Children(func() { ui.Text(u, trUI("导入所选")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 						if okBtn.Clicked() {
 							candidates, folderID := slices.Clone(c.ImportList), c.ActiveFolderID
@@ -1414,7 +1414,7 @@ func (c *Controller) renderKeyModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(50).Padding(0, 20).Gap(10).
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
-					okBtn := applyPressMicro(ui.ButtonBase(u.Key("ws-kg-go")).Height(31).Padding(0, 16).Gap(6).Radius(7).
+					okBtn := applyPressMicro(u, ui.ButtonBase(u.Key("ws-kg-go")).Height(31).Padding(0, 16).Gap(6).Radius(7).
 						Background(p.InvertBg).AlignItems(ui.Center).Disabled(c.KeyModal.Busy))
 					lb := trUI("生成")
 					if c.KeyModal.ModeIdx == 1 {
@@ -1585,12 +1585,12 @@ func (c *Controller) renderFolderModal(u *ui.Context, p theme.Palette) {
 				renderFormInputRow(u, p, "fld-in-name", trUI("名称"), trUI("生产集群"), &c.FolderModal.Name, false)
 			})
 			ui.Row(u).Height(48).Padding(0, 20).Gap(10).BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-				cB := applyPressMicro(ui.ButtonBase(u.Key("fld-c")).Height(30).Padding(0, 12).Radius(6).AlignItems(ui.Center))
+				cB := applyPressMicro(u, ui.ButtonBase(u.Key("fld-c")).Height(30).Padding(0, 12).Radius(6).AlignItems(ui.Center))
 				cB.Children(func() { ui.Text(u, trUI("取消")).FontSize(12).TextColor(p.TextSecondary) })
 				if cB.Clicked() {
 					c.FolderModal.Open = false
 				}
-				okB := applyPressMicro(ui.ButtonBase(u.Key("fld-ok")).Height(30).Padding(0, 15).Radius(6).Background(p.InvertBg).AlignItems(ui.Center))
+				okB := applyPressMicro(u, ui.ButtonBase(u.Key("fld-ok")).Height(30).Padding(0, 15).Radius(6).Background(p.InvertBg).AlignItems(ui.Center))
 				okB.Children(func() { ui.Text(u, trUI("创建")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 				if okB.Clicked() && strings.TrimSpace(c.FolderModal.Name) != "" {
 					draft := core.Folder{ParentID: c.FolderModal.ParentID, Name: strings.TrimSpace(c.FolderModal.Name)}
@@ -1656,7 +1656,7 @@ func (c *Controller) renderBackupModal(u *ui.Context, p theme.Palette) {
 				}
 			})
 			ui.Row(u).Height(50).Padding(0, 20).Gap(10).BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-				goBtn := applyPressMicro(ui.ButtonBase(u.Key("mwb-go")).Height(31).Padding(0, 16).Gap(6).Radius(7).
+				goBtn := applyPressMicro(u, ui.ButtonBase(u.Key("mwb-go")).Height(31).Padding(0, 16).Gap(6).Radius(7).
 					Background(p.InvertBg).AlignItems(ui.Center).Disabled(c.BackupModal.Busy))
 				lb := trUI("导出…")
 				if c.BackupModal.IsImport {
@@ -1811,7 +1811,7 @@ func (c *Controller) renderSFTPPromptModal(u *ui.Context, p theme.Palette) {
 			})
 			ui.Row(u).Height(controlSize(u, 30)+18).Padding(0, 18).Gap(8).BorderWidth(1, 0, 0, 0).
 				BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-				cancel := applyPressMicro(ui.ButtonBase(u.Key("sftp-pr-cancel")).Height(controlSize(u, 30)).Padding(0, 13).Radius(7).
+				cancel := applyPressMicro(u, ui.ButtonBase(u.Key("sftp-pr-cancel")).Height(controlSize(u, 30)).Padding(0, 13).Radius(7).
 					Border(1, p.BorderStrong).AlignItems(ui.Center))
 				if cancel.Hovered() {
 					cancel.Background(p.Hover)
@@ -1821,7 +1821,7 @@ func (c *Controller) renderSFTPPromptModal(u *ui.Context, p theme.Palette) {
 					st.Open = false
 				}
 				disabled := st.Busy || st.Kind != "delete" && strings.TrimSpace(st.InputName) == ""
-				ok := applyPressMicro(ui.ButtonBase(u.Key("sftp-pr-ok")).Height(controlSize(u, 30)).MinWidth(65).Padding(0, 13).Gap(6).
+				ok := applyPressMicro(u, ui.ButtonBase(u.Key("sftp-pr-ok")).Height(controlSize(u, 30)).MinWidth(65).Padding(0, 13).Gap(6).
 					Radius(7).Justify(ui.Center).AlignItems(ui.Center).Disabled(disabled))
 				bg, fg := p.InvertBg, p.InvertFg
 				if disabled {
@@ -1909,7 +1909,7 @@ func (c *Controller) renderChmodModal(u *ui.Context, p theme.Palette) {
 						ui.Row(u).Gap(12).Children(func() {
 							for pIdx, pm := range perms {
 								bit := r*3 + pIdx
-								b := applyPressMicro(ui.ButtonBase(u.Key(fmt.Sprintf("ws-chm-%d", bit))).Padding(4, 7).Gap(5).Radius(5).AlignItems(ui.Center))
+								b := applyPressMicro(u, ui.ButtonBase(u.Key(fmt.Sprintf("ws-chm-%d", bit))).Padding(4, 7).Gap(5).Radius(5).AlignItems(ui.Center))
 								b.Children(func() {
 									renderCheckSquare(u, p, c.ChmodModal.Bits[bit], p.Live)
 									ui.Text(u, pm).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextSecondary)
@@ -1931,7 +1931,7 @@ func (c *Controller) renderChmodModal(u *ui.Context, p theme.Palette) {
 			ui.Row(u).Height(50).Padding(0, 20).Gap(10).
 				BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Justify(ui.End).AlignItems(ui.Center).
 				Children(func() {
-					okBtn := applyPressMicro(ui.ButtonBase(u.Key("ws-chm-apply")).Height(31).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
+					okBtn := applyPressMicro(u, ui.ButtonBase(u.Key("ws-chm-apply")).Height(31).Padding(0, 16).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
 					okBtn.Children(func() { ui.Text(u, trUI("应用")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 					if okBtn.Clicked() {
 						tab := c.ChmodModal.Tab

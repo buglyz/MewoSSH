@@ -17,7 +17,7 @@ func TestDesktopBudgetFollowsTerminalLifetime(t *testing.T) {
 		}
 	}
 	c.Splash.Active = true
-	check("startup", 0, 0)
+	check("startup", 0, 68<<20)
 	c.Splash.Active = false
 	check("hub", 0, 68<<20)
 	tab := &workspace.SessionTab{State: workspace.SessionConnecting}

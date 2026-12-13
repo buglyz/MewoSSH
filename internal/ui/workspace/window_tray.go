@@ -486,7 +486,7 @@ func (c *Controller) renderDetachedWindowView(u *ui.Context, tab *SessionTab) {
 			if tab.DetachedPinned {
 				label, ink, border = trUI("取消置顶"), p.Accent, p.Accent
 			}
-			pin := applyPressMicro(ui.ButtonBase(u.Key("det-pin-"+tab.ID)).Height(28).MinWidth(28).Padding(0, 7).
+			pin := applyPressMicro(u, ui.ButtonBase(u.Key("det-pin-"+tab.ID)).Height(28).MinWidth(28).Padding(0, 7).
 				Gap(5).Shrink(0).Radius(7).Border(1, border).Center().
 				Label(label).Tooltip(label).Selected(tab.DetachedPinned))
 			if tab.DetachedPinned {
@@ -503,7 +503,7 @@ func (c *Controller) renderDetachedWindowView(u *ui.Context, tab *SessionTab) {
 			if pin.Clicked() {
 				c.SetDetachedWindowPinned(tab, !tab.DetachedPinned)
 			}
-			dock := applyPressMicro(ui.ButtonBase(u.Key("det-dock-back-"+tab.ID)).Height(28).Padding(0, 9).
+			dock := applyPressMicro(u, ui.ButtonBase(u.Key("det-dock-back-"+tab.ID)).Height(28).Padding(0, 9).
 				Shrink(0).Radius(7).Border(1, p.BorderSubtle).Center().Label(trUI("合并回主窗口")))
 			if dock.Hovered() || dock.FocusVisible() {
 				dock.Background(p.Hover)

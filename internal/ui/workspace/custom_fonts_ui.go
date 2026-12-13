@@ -188,7 +188,7 @@ func (c *Controller) renderCustomFontSettings(u *ui.Context, sp settingsPalette,
 	}
 	panel.Children(func() {
 		title := trUI("本机自定义字体")
-		trigger := settingsPressMicro(ui.ButtonBase(u.Key("pref-custom-fonts-toggle")).FillWidth().Padding(13, 16).
+		trigger := settingsPressMicro(u, ui.ButtonBase(u.Key("pref-custom-fonts-toggle")).FillWidth().Padding(13, 16).
 			Label(title).Gap(9).AlignItems(ui.Center).FocusRingColor(sp.Accent))
 		if trigger.Hovered() || trigger.Pressed() {
 			trigger.Background(sp.ElevatedBg)

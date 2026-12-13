@@ -207,7 +207,7 @@ func (c *Controller) renderAccentSetting(u *ui.Context, sp settingsPalette) {
 				if color, ok := parseRGBHex(draft.text); ok {
 					swatch = color
 				}
-				well := settingsPressMicro(ui.ButtonBase(u.Key("accent-well")).Size(23, 23).Shrink(0).Radius(6).Background(swatch).Border(1, sp.BorderDefault).Center().Label(trUI("选择强调色")).Tooltip(trUI("选择强调色")))
+				well := settingsPressMicro(u, ui.ButtonBase(u.Key("accent-well")).Size(23, 23).Shrink(0).Radius(6).Background(swatch).Border(1, sp.BorderDefault).Center().Label(trUI("选择强调色")).Tooltip(trUI("选择强调色")))
 				well.Children(func() {
 					ink := ui.Hex("#FFFFFF")
 					if 299*int(swatch.R)+587*int(swatch.G)+114*int(swatch.B) >= 140000 {
@@ -255,7 +255,7 @@ func (c *Controller) renderAccentSetting(u *ui.Context, sp settingsPalette) {
 		renderSettingsReveal(u, "accent-swatches", draft.palette, func() {
 			ui.Row(u).Gap(5).Wrap().PaddingTop(4).Children(func() {
 				for _, hex := range []string{"#37D1AE", "#2ABCD0", "#60A5FA", "#818CF8", "#B48CF5", "#F080AD", "#FA8062", "#E8B449"} {
-					chip := settingsPressMicro(ui.ButtonBase(u.Key(hex)).Size(24, 24).Radius(12).Background(ui.Hex(hex)).Label(hex).Tooltip(hex))
+					chip := settingsPressMicro(u, ui.ButtonBase(u.Key(hex)).Size(24, 24).Radius(12).Background(ui.Hex(hex)).Label(hex).Tooltip(hex))
 					if chip.Hovered() || chip.Focused() {
 						chip.Border(2, sp.TextPrimary)
 					}

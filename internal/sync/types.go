@@ -201,6 +201,100 @@ type AccountInfo struct {
 	DeviceID string      `json:"device_id"`
 }
 
+type AuthConfig struct {
+	Geetest struct {
+		Enabled   bool   `json:"enabled"`
+		CaptchaID string `json:"captcha_id"`
+	} `json:"geetest"`
+	OAuth struct {
+		GitHub bool `json:"github"`
+		Google bool `json:"google"`
+	} `json:"oauth"`
+	EmailVerification struct {
+		Required       bool `json:"required"`
+		SMTPConfigured bool `json:"smtp_configured"`
+		CodeTTLSec     int  `json:"code_ttl_sec"`
+		CooldownSec    int  `json:"cooldown_sec"`
+	} `json:"email_verification"`
+	Billing struct {
+		ProEnabled bool `json:"pro_enabled"`
+		SalesOpen  bool `json:"sales_open"`
+	} `json:"billing"`
+}
+
+type CaptchaPayload struct {
+	Ticket        string `json:"ticket,omitempty"`
+	LotNumber     string `json:"lot_number,omitempty"`
+	CaptchaOutput string `json:"captcha_output,omitempty"`
+	PassToken     string `json:"pass_token,omitempty"`
+	GenTime       string `json:"gen_time,omitempty"`
+}
+
+type AuthOptions struct {
+	VerificationCode       string          `json:"verification_code,omitempty"`
+	EmailVerificationToken string          `json:"email_verification_token,omitempty"`
+	Captcha                *CaptchaPayload `json:"captcha,omitempty"`
+}
+
+type EmailCodeResponse struct {
+	Sent           bool   `json:"sent"`
+	DeliveryStatus string `json:"delivery_status"`
+	CooldownSec    int    `json:"cooldown_sec"`
+	ExpiresInSec   int    `json:"expires_in_sec"`
+	Message        string `json:"message"`
+	DevCode        string `json:"dev_code,omitempty"`
+}
+
+type EmailVerifyResponse struct {
+	Verified               bool   `json:"verified"`
+	EmailVerificationToken string `json:"email_verification_token"`
+}
+
+type CaptchaChallenge struct {
+	ChallengeID  string `json:"challenge_id"`
+	VerifyURL    string `json:"verify_url"`
+	ExpiresInSec int    `json:"expires_in_sec"`
+}
+
+type CaptchaStatus struct {
+	Status string `json:"status"`
+	Ticket string `json:"ticket"`
+}
+
+type PlanQuota struct {
+	MaxDevices            int   `json:"max_devices"`
+	MaxSnapshots          int   `json:"max_snapshots"`
+	MaxSnapshotBytes      int64 `json:"max_snapshot_bytes"`
+	SnapshotRetentionDays int   `json:"snapshot_retention_days"`
+	AuditRetentionDays    int   `json:"audit_retention_days"`
+}
+
+type PlanTierInfo struct {
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	MonthlyPriceCNY float64   `json:"monthly_price_cny"`
+	YearlyPriceCNY  float64   `json:"yearly_price_cny"`
+	MonthlyPriceUSD float64   `json:"monthly_price_usd"`
+	YearlyPriceUSD  float64   `json:"yearly_price_usd"`
+	SalesOpen       bool      `json:"sales_open"`
+	ComingSoon      bool      `json:"coming_soon"`
+	Quotas          PlanQuota `json:"quotas"`
+}
+
+type BillingPlanInfo struct {
+	CurrentPlan    string `json:"current_plan"`
+	PlanStatus     string `json:"plan_status"`
+	SalesOpen      bool   `json:"sales_open"`
+	ComingSoon     bool   `json:"coming_soon"`
+	WaitlistJoined bool   `json:"waitlist_joined"`
+	Usage          struct {
+		ActiveDevices int   `json:"active_devices"`
+		Snapshots     int   `json:"snapshots"`
+		SnapshotBytes int64 `json:"snapshot_bytes"`
+	} `json:"usage"`
+	Tiers []PlanTierInfo `json:"tiers"`
+}
+
 type AuthSession struct {
 	AccessToken      string      `json:"access_token"`
 	RefreshToken     string      `json:"refresh_token"`

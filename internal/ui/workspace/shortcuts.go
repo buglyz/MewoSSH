@@ -195,7 +195,7 @@ func (c *Controller) renderShortcutEditor(u *ui.Context, p theme.Palette) {
 			ui.Scroll(u.Key("shortcut-list")).Grow(1).MinHeight(0).FillWidth().Padding(0, 8, 0, 0).Children(func() {
 				for _, item := range shortcutActions {
 					key := c.shortcut(item.keys)
-					b := applyPressMicro(ui.ButtonBase(u.Key(item.keys)).Label(trUI("修改：")+trUI(item.label)).FillWidth().Height(44).Padding(0, 9).Gap(6).AlignItems(ui.Center).Radius(7))
+					b := applyPressMicro(u, ui.ButtonBase(u.Key(item.keys)).Label(trUI("修改：")+trUI(item.label)).FillWidth().Height(44).Padding(0, 9).Gap(6).AlignItems(ui.Center).Radius(7))
 					if item.keys == st.target {
 						b.Background(p.AccentSoft)
 					} else if b.Hovered() {

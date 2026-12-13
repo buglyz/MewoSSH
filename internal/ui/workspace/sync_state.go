@@ -17,13 +17,70 @@ import (
 	mewosftp "mewossh/internal/sftp"
 	"mewossh/internal/storage"
 	mewosync "mewossh/internal/sync"
+	"mewossh/internal/vault"
 )
 
 const syncDefaultIntervalSec = 60
+const lastSyncPreferenceKey = "mewossh.sync.last_result"
+
+// LastSyncRecord is profile-local and independent of the active sync cursor.
+type LastSyncRecord struct {
+	AtMS            int64  `json:"at_ms"`
+	Backend         string `json:"backend"`
+	Outcome         string `json:"outcome"`
+	ServerRev       int64  `json:"server_rev"`
+	PushedCount     int    `json:"pushed_count"`
+	PulledCount     int    `json:"pulled_count"`
+	ConflictCount   int    `json:"conflict_count"`
+	SnapshotCreated bool   `json:"snapshot_created"`
+	SnapshotID      string `json:"snapshot_id,omitempty"`
+	Summary         string `json:"summary"`
+}
+
+func newLastSyncRecord(backend mewosync.BackendMode, rev int64, result *mewosync.SyncResult, err error) LastSyncRecord {
+	r := LastSyncRecord{AtMS: time.Now().UnixMilli(), Backend: string(backend), ServerRev: rev, Outcome: "success"}
+	if result != nil {
+		r.ServerRev = max(rev, result.ServerRevAfter)
+		r.PushedCount, r.PulledCount, r.ConflictCount = result.PushedCount, result.PulledCount, result.ConflictCount
+		r.SnapshotCreated = result.SnapshotCreated
+		if result.Snapshot != nil && len(result.Snapshot.ID) <= 256 &&
+			strings.Trim(result.Snapshot.ID, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == "" {
+			r.SnapshotID = vault.SanitizeLogText(result.Snapshot.ID)
+		}
+	}
+	switch {
+	case errors.Is(err, mewosync.ErrPendingConflicts), err == nil && r.ConflictCount > 0:
+		r.Outcome = "conflict"
+	case err != nil:
+		r.Outcome = "error"
+	}
+	// Never persist arbitrary server diagnostics, endpoint URLs or user labels.
+	r.Summary = vault.SanitizeLogText(r.summary())
+	return r
+}
+
+func (r LastSyncRecord) summary() string {
+	s := fmt.Sprintf(trUI("推送 %d 项，拉取 %d 项"), r.PushedCount, r.PulledCount)
+	switch {
+	case r.Outcome == "error":
+		return s + trUI("，同步未完成")
+	case r.ConflictCount > 0:
+		return s + fmt.Sprintf(trUI("，待合并 %d 项"), r.ConflictCount)
+	case r.SnapshotCreated:
+		return s + trUI("，已创建快照")
+	}
+	return s
+}
 
 // LoadSyncState hydrates the profile before the native event loop. The remote
 // refresh runs separately, after the window can receive PostUI updates.
 func (c *Controller) LoadSyncState(ctx context.Context) {
+	var last LastSyncRecord
+	if found, err := c.Store.GetPreference(ctx, lastSyncPreferenceKey, &last); err != nil {
+		c.SyncSettings.StatusText, c.SyncSettings.StatusIsError = trUI("读取最近同步记录失败"), true
+	} else if found && last.AtMS > c.SyncSettings.LastSyncRecord.AtMS {
+		c.SyncSettings.LastSyncRecord = last
+	}
 	cfg := mewosync.SyncConfig{Backend: mewosync.BackendOff, SyncIntervalSec: syncDefaultIntervalSec}
 	if _, err := c.Store.GetPreference(ctx, mewosync.ConfigPreferenceKey, &cfg); err != nil {
 		c.SyncSettings.StatusText, c.SyncSettings.StatusIsError = trUI("读取同步设置失败"), true
@@ -66,6 +123,7 @@ func (c *Controller) applySyncConfig(cfg mewosync.SyncConfig) {
 
 func (c *Controller) installSyncRemote(e *mewosync.Engine, remote mewosync.RemoteProvider) {
 	if c.syncRemote != remote {
+		c.ProPlanModal.plan = mewosync.BillingPlanInfo{}
 		st := &c.SyncSettings
 		st.Devices, st.Snapshots, st.SnapshotPage = nil, nil, 0
 		st.RemoteServerRev, st.RemoteUpdatedAtText, st.HasRemoteUpdate, st.RemoteStatusKnown = 0, "", false, false
@@ -434,7 +492,7 @@ func (c *Controller) applySyncReport(r syncReport) {
 			st.LastSyncText = syncDate(time.UnixMilli(r.state.LastSyncAt))
 		}
 		st.EnvelopeInitialized, st.SyncUnlocked = r.initialized, r.unlocked && c.syncRemote != nil
-		if r.state.LastError != "" && st.StatusText == "" {
+		if r.state.LastError != "" && st.Backend != SyncBackendOff && st.LastSyncRecord.AtMS == 0 && st.StatusText == "" {
 			st.StatusText, st.StatusIsError = trUI("上次同步未完成"), true
 		}
 	}

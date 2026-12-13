@@ -485,8 +485,9 @@ func (c *Controller) renderForwardRow(u *ui.Context, p theme.Palette, pf core.Po
 		status = fmt.Sprintf(trUI("%d 连接 · %s/s · 累计 %s"), st.ActiveConns, mewosftp.FormatIECBytes(st.BytesPerSec), mewosftp.FormatIECBytes(st.TotalBytes))
 		statusInk = p.Live
 	}
-	ui.Row(u.Key("pf-row-"+pf.ID)).Padding(9, 12).Gap(8).Radius(9).FillWidth().AlignItems(ui.Center).
-		Background(p.SubSheet).Border(1, p.BorderSubtle).Children(func() {
+	row := ui.Row(u.Key("pf-row-"+pf.ID)).Padding(9, 12).Gap(8).Radius(9).FillWidth().AlignItems(ui.Center).
+		Background(p.SubSheet).Border(0.5, p.BorderSubtle).Transition(theme.TransSettingsControl())
+	row.Children(func() {
 		ui.Column(u).Grow(1).MinWidth(0).Gap(4).Children(func() {
 			ui.Row(u).Gap(7).AlignItems(ui.Center).Children(func() {
 				ui.Text(u, "-"+pf.Kind).Font(theme.ContextMono(u)).FontSize(11).FontWeight(600).TextColor(p.Live)
@@ -528,6 +529,7 @@ func (c *Controller) renderForwardRow(u *ui.Context, p theme.Palette, pf core.Po
 		}
 		sw := ui.ButtonBase(u.Key("pf-sw-" + pf.ID)).Label(label).Tooltip(label).Padding(3).Radius(12).Disabled(busy)
 		hovered, pressed := sw.Hovered(), sw.Pressed()
+		applyCardPressMicro(u, row, pressed || row.Pressed(), p.Accent)
 		sw.Children(func() {
 			if busy {
 				ui.Row(u).Size(30, 16).AlignItems(ui.Center).Justify(ui.Center).Children(func() {

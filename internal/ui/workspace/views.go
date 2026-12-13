@@ -239,13 +239,13 @@ func (c *Controller) renderDetachedPlaceholderIsland(u *ui.Context, p theme.Pale
 		ui.Column(u).MaxWidth(400).Padding(22, 26).Gap(14).Radius(12).Background(p.SubSheet).Transition(theme.TransModalPanel()).Children(func() {
 			ui.Text(u, c.displaySessionName(tab)+trUI(" · 独立窗口运行中")).FontSize(14).FontWeight(600).TextColor(p.TextPrimary)
 			ui.Row(u).Gap(10).Children(func() {
-				focBtn := applyPressMicro(ui.ButtonBase(u.Key("det-focus-"+tab.ID)).Height(32).Padding(0, 14).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
+				focBtn := applyPressMicro(u, ui.ButtonBase(u.Key("det-focus-"+tab.ID)).Height(32).Padding(0, 14).Radius(7).Border(1, p.BorderStrong).AlignItems(ui.Center))
 				focBtn.Children(func() { ui.Text(u, trUI("定位窗口")).FontSize(12).TextColor(p.TextPrimary) })
 				if focBtn.Clicked() && tab.DetachedWin != nil && !tab.DetachedWin.IsDestroyed() {
 					c.PopOutSessionWindow(tab)
 				}
 
-				dockBtn := applyPressMicro(ui.ButtonBase(u.Key("det-dock-"+tab.ID)).Height(32).Padding(0, 15).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
+				dockBtn := applyPressMicro(u, ui.ButtonBase(u.Key("det-dock-"+tab.ID)).Height(32).Padding(0, 15).Radius(7).Background(p.InvertBg).AlignItems(ui.Center))
 				dockBtn.Children(func() { ui.Text(u, trUI("合并回主窗口")).FontSize(12).FontWeight(600).TextColor(p.InvertFg) })
 				if dockBtn.Clicked() {
 					c.DockBackSession(tab)
@@ -277,7 +277,7 @@ func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette, allowD
 			leftW = max(136, 224-leftPad)
 		}
 		ui.Row(u).Width(leftW).FillHeight().Shrink(0).Gap(8).AlignItems(ui.Center).Transition(theme.TransMicro()).Children(func() {
-			sideBtn := applyPressMicro(ui.ButtonBase(u.Key("toggle-wing")).
+			sideBtn := applyPressMicro(u, ui.ButtonBase(u.Key("toggle-wing")).
 				Padding(6).Radius(7).Label(trUI("切换侧边栏")).Tooltip(c.shortcutHint(trUI("切换侧边栏 (Ctrl+B)"), "Ctrl+B")))
 			if sideBtn.Hovered() {
 				sideBtn.Background(p.Hover)
@@ -303,7 +303,7 @@ func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette, allowD
 		ui.ScrollHorizontal(u.Key("workspace-tab-strip")).Height(34).Shrink(1).MinWidth(0).Scrollbars(false).Children(func() {
 			ui.Row(u).Height(34).Gap(3).AlignItems(ui.Center).Children(func() {
 				hubActive := c.ActiveTabIdx == 0
-				hubTab := applyPressMicro(ui.ButtonBase(u.Key("ctab-hub")).Height(29).Padding(0, 10).Gap(6).Radius(7).AlignItems(ui.Center))
+				hubTab := applyPressMicro(u, ui.ButtonBase(u.Key("ctab-hub")).Height(29).Padding(0, 10).Gap(6).Radius(7).AlignItems(ui.Center))
 				if hubActive {
 					hubTab.Background(p.TrayActive)
 				} else if hubTab.Hovered() {
@@ -338,7 +338,7 @@ func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette, allowD
 						tab.Background(p.Hover)
 					}
 					tab.Children(func() {
-						clickArea := applyPressMicro(ui.ButtonBase(u.Key("sess-sel-" + s.ID)).
+						clickArea := applyPressMicro(u, ui.ButtonBase(u.Key("sess-sel-" + s.ID)).
 							Height(27).Gap(6).AlignItems(ui.Center).Label(name).AccessSelected(active))
 						clickArea.Children(func() {
 							if s.State == SessionConnecting {
@@ -414,7 +414,7 @@ func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette, allowD
 				if sizedSFTPButton(u, p, "open-library", trUI("工作区"), theme.IconArchive, 27, false, c.libraryDialog.open, false).Clicked() {
 					c.openLibrary(nil)
 				}
-				locBtn := applyPressMicro(ui.ButtonBase(u.Key("top-local-shell")).Height(27).Padding(0, 8).Gap(5).Radius(7).
+				locBtn := applyPressMicro(u, ui.ButtonBase(u.Key("top-local-shell")).Height(27).Padding(0, 8).Gap(5).Radius(7).
 					AlignItems(ui.Center).Label(trUI("新建本机终端")).Tooltip(c.shortcutHint(trUI("新建本机终端 (Ctrl+T)"), "Ctrl+T")))
 				if locBtn.Hovered() {
 					locBtn.Background(p.Hover)
@@ -426,7 +426,7 @@ func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette, allowD
 					c.OpenLocalShellTab()
 				}
 
-				plusBtn := applyPressMicro(ui.ButtonBase(u.Key("top-new-ssh")).Padding(5, 7).Radius(7).Label(trUI("新建主机")).Tooltip(c.shortcutHint(trUI("新建主机 (Ctrl+N)"), "Ctrl+N")))
+				plusBtn := applyPressMicro(u, ui.ButtonBase(u.Key("top-new-ssh")).Padding(5, 7).Radius(7).Label(trUI("新建主机")).Tooltip(c.shortcutHint(trUI("新建主机 (Ctrl+N)"), "Ctrl+N")))
 				if plusBtn.Hovered() {
 					plusBtn.Background(p.Hover)
 				}
@@ -448,7 +448,7 @@ func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette, allowD
 		ui.Row(u).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
 			// Live Transfer Queue Trigger & Anchored Popover
 			runningCnt, speedSum := c.transferSummary()
-			xferBtn := applyPressMicro(ui.ButtonBase(u.Key("top-xfer")).Height(28).Padding(0, 9).Gap(6).Radius(7).
+			xferBtn := applyPressMicro(u, ui.ButtonBase(u.Key("top-xfer")).Height(28).Padding(0, 9).Gap(6).Radius(7).
 				AlignItems(ui.Center).Label(trUI("传输队列")).Tooltip(trUI("传输队列")))
 			if c.ShowTransfers {
 				xferBtn.Background(p.LiveSoft).Border(1, p.Live)
@@ -470,7 +470,7 @@ func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette, allowD
 			c.renderAnchoredTransferPopover(u, p, xferBtn)
 
 			// Privacy Shutter
-			privBtn := applyPressMicro(ui.ButtonBase(u.Key("top-privacy")).Height(28).Padding(0, 8).Gap(5).Radius(7).
+			privBtn := applyPressMicro(u, ui.ButtonBase(u.Key("top-privacy")).Height(28).Padding(0, 8).Gap(5).Radius(7).
 				AlignItems(ui.Center).Label(trUI("隐私脱敏")).Tooltip(trUI("切换地址脱敏")))
 			if c.PrivacyMask {
 				privBtn.Background(p.VermilionSoft)
@@ -498,7 +498,7 @@ func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette, allowD
 			if !p.Dark {
 				thIcon = theme.IconMoon
 			}
-			thBtn := applyPressMicro(ui.ButtonBase(u.Key("top-theme")).Size(28, 28).Center().
+			thBtn := applyPressMicro(u, ui.ButtonBase(u.Key("top-theme")).Size(28, 28).Center().
 				Radius(7).Label(trUI("切换主题")).Tooltip(trUI("切换深色 / 浅色主题")))
 			if thBtn.Hovered() {
 				thBtn.Background(p.Hover)
@@ -511,7 +511,7 @@ func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette, allowD
 			}
 
 			// Preferences Trigger
-			prefBtn := applyPressMicro(ui.ButtonBase(u.Key("top-settings")).Size(28, 28).Center().
+			prefBtn := applyPressMicro(u, ui.ButtonBase(u.Key("top-settings")).Size(28, 28).Center().
 				Radius(7).Label(trUI("设置")).Tooltip(c.shortcutHint(trUI("设置 (Ctrl+,)"), "Ctrl+,")))
 			if prefBtn.Hovered() {
 				prefBtn.Background(p.Hover)
@@ -523,7 +523,7 @@ func (c *Controller) renderSeamlessTopBar(u *ui.Context, p theme.Palette, allowD
 				c.OpenSettingsFromTopBar()
 			}
 
-			cmdBtn := applyPressMicro(ui.ButtonBase(u.Key("top-cmdk")).Height(28).Padding(0, 9).Gap(6).Radius(7).
+			cmdBtn := applyPressMicro(u, ui.ButtonBase(u.Key("top-cmdk")).Height(28).Padding(0, 9).Gap(6).Radius(7).
 				Border(1, p.BorderSubtle).AlignItems(ui.Center).Label(trUI("搜索")).Tooltip(c.shortcutHint(trUI("搜索 (Ctrl+K)"), "Ctrl+K")))
 			if cmdBtn.Hovered() {
 				cmdBtn.Background(p.Hover)
@@ -569,8 +569,8 @@ func (c *Controller) renderTopAccount(u *ui.Context, p theme.Palette, width, hei
 		}
 	}
 
-	btn := applyPressMicro(ui.ButtonBase(u.Key(key)).Height(height).Shrink(0).
-		Radius(7).AlignItems(ui.Center).Justify(ui.Center).Label(label).Tooltip(tip))
+	btn := ui.ButtonBase(u.Key(key)).Height(height).Shrink(0).
+		Radius(7).AlignItems(ui.Center).Justify(ui.Center).Label(label).Tooltip(tip).Transition(theme.TransMicro())
 	switch {
 	case width > 0:
 		btn.Size(width, height).Padding(0).Gap(3)
@@ -582,6 +582,7 @@ func (c *Controller) renderTopAccount(u *ui.Context, p theme.Palette, width, hei
 	if !login {
 		btn.Border(1, p.BorderSubtle)
 	}
+	applyCardPressMicro(u, btn, btn.Pressed(), p.Accent)
 	if btn.Hovered() || btn.FocusVisible() {
 		btn.Background(p.Hover)
 	} else if login {
@@ -632,7 +633,7 @@ func (c *Controller) renderPinnedNavRail(u *ui.Context, p theme.Palette) {
 		Radius(theme.RadiusSurface).Background(p.SubSheet).Border(1, p.BorderSubtle).
 		Transition(theme.TransSidebarWidth()).Children(func() {
 		button := func(key, label, tip string, icon *ui.SVG, active bool) ui.Element {
-			b := applyPressMicro(ui.ButtonBase(u.Key(key)).Size(36, 36).Shrink(0).Center().
+			b := applyPressMicro(u, ui.ButtonBase(u.Key(key)).Size(36, 36).Shrink(0).Center().
 				Radius(theme.RadiusGroup).Label(trUI("常驻导航 · ") + label).Tooltip(tip).Selected(active).FocusRingColor(p.Accent))
 			ink, marker := p.TextSecondary, ui.Transparent
 			switch {
@@ -754,7 +755,7 @@ func (c *Controller) renderHostGroups(u *ui.Context, p theme.Palette, done func(
 	ui.Column(u).Gap(2).Transition(theme.TransCollapseVertical()).Children(func() {
 		ui.Row(u).Padding(0, 8, 4, 8).AlignItems(ui.Center).Children(func() {
 			ui.Text(u, trUI("分组")).FontSize(11).FontWeight(500).TextColor(p.TextMuted).Grow(1)
-			nf := applyPressMicro(ui.ButtonBase(u.Key("tray-new-folder")).MinWidth(controlSize(u, 20)).MinHeight(controlSize(u, 20)).
+			nf := applyPressMicro(u, ui.ButtonBase(u.Key("tray-new-folder")).MinWidth(controlSize(u, 20)).MinHeight(controlSize(u, 20)).
 				Padding(2, 4).Radius(4).Label(trUI("新建主机分组")).Tooltip(trUI("新建主机分组")))
 			if nf.Hovered() {
 				nf.Background(p.Hover)
@@ -820,7 +821,7 @@ func (c *Controller) renderFolderTreeRows(u *ui.Context, p theme.Palette, parent
 
 		ui.Row(u.Key("fld-wrap-" + fld.ID)).AlignItems(ui.Center).PaddingLeft(float32(depth * 10)).Transition(theme.TransCollapseVertical()).Children(func() {
 			if hasSub {
-				tog := applyPressMicro(ui.ButtonBase(u.Key("fld-exp-"+fld.ID)).Size(controlSize(u, 18), controlSize(u, 26)).
+				tog := applyPressMicro(u, ui.ButtonBase(u.Key("fld-exp-"+fld.ID)).Size(controlSize(u, 18), controlSize(u, 26)).
 					Radius(4).Justify(ui.Center).AlignItems(ui.Center).Label(trUI("下级分组 ") + fld.Name).Expanded(!collapsed))
 				ic := theme.IconChevronD
 				if collapsed {
@@ -883,7 +884,7 @@ func (c *Controller) renderSessionSidebar(u *ui.Context, p theme.Palette) {
 					ui.Column(u).Gap(4).Transition(theme.TransCollapseVertical()).Children(func() {
 						ui.Row(u).PaddingX(8).AlignItems(ui.Center).Children(func() {
 							ui.Text(u, trUI("端口转发")).FontSize(11).FontWeight(500).TextColor(p.TextMuted).Grow(1)
-							more := applyPressMicro(ui.ButtonBase(u.Key("tray-tun-more")).Padding(2, 4).Radius(4))
+							more := applyPressMicro(u, ui.ButtonBase(u.Key("tray-tun-more")).Padding(2, 4).Radius(4))
 							more.Children(func() { ui.Text(u, trUI("管理 →")).FontSize(10.5).TextColor(p.TextMuted) })
 							if more.Clicked() {
 								c.SwitchActiveTab(0)
@@ -895,7 +896,8 @@ func (c *Controller) renderSessionSidebar(u *ui.Context, p theme.Palette) {
 							rule := c.ForwardRules[i]
 							st := c.Tunnels.Stats(rule.ID)
 							busy := c.ConnectingTunnels[rule.ID]
-							tRow := applyPressMicro(ui.ButtonBase(u.Key("tr-pf-"+rule.ID)).Padding(6, 8).Radius(7).FillWidth())
+							tRow := ui.ButtonBase(u.Key("tr-pf-"+rule.ID)).Padding(6, 8).Radius(7).FillWidth().Transition(theme.TransMicro())
+							applyCardPressMicro(u, tRow, tRow.Pressed(), p.Accent)
 							if tRow.Hovered() {
 								tRow.Background(p.Hover)
 							}
@@ -934,7 +936,7 @@ func (c *Controller) renderSessionSidebar(u *ui.Context, p theme.Palette) {
 func (c *Controller) renderSidebarSessionRow(u *ui.Context, p theme.Palette, tab *SessionTab, idx int, inSplit, right bool) (closeRequested bool) {
 	focused := c.FocusedSession() == tab
 	name := c.displaySessionTabLabel(tab)
-	row := applyPressMicro(ui.ButtonBase(u.Key("tray-sess-"+tab.ID)).FillWidth().MinWidth(0).Height(32).
+	row := applyPressMicro(u, ui.ButtonBase(u.Key("tray-sess-"+tab.ID)).FillWidth().MinWidth(0).Height(32).
 		Padding(0, 8).Gap(8).Radius(7).AlignItems(ui.Center).Label(name).AccessSelected(focused))
 	if focused {
 		row.Background(p.TrayActive)
@@ -1073,7 +1075,7 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette, b
 					})
 					ui.Spacer(u)
 
-					rfBtn := applyPressMicro(ui.ButtonBase(u.Key("dir-refresh")).Size(32, 32).Radius(7).Border(1, p.BorderSubtle).Justify(ui.Center).AlignItems(ui.Center).Tooltip(trUI("刷新列表")))
+					rfBtn := applyPressMicro(u, ui.ButtonBase(u.Key("dir-refresh")).Size(32, 32).Radius(7).Border(1, p.BorderSubtle).Justify(ui.Center).AlignItems(ui.Center).Tooltip(trUI("刷新列表")))
 					if rfBtn.Hovered() {
 						rfBtn.Background(p.Hover)
 					}
@@ -1088,7 +1090,7 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette, b
 						c.TriggerHubRefresh()
 					}
 
-					locBtn := applyPressMicro(ui.ButtonBase(u.Key("dir-local-term")).Height(32).Padding(0, 12).Gap(6).Radius(7).
+					locBtn := applyPressMicro(u, ui.ButtonBase(u.Key("dir-local-term")).Height(32).Padding(0, 12).Gap(6).Radius(7).
 						Border(1, p.BorderStrong).AlignItems(ui.Center))
 					if locBtn.Hovered() {
 						locBtn.Background(p.Hover)
@@ -1101,7 +1103,7 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette, b
 						c.OpenLocalShellTab()
 					}
 
-					bakBtn := applyPressMicro(ui.ButtonBase(u.Key("dir-mwb-bak")).Height(32).Padding(0, 11).Gap(5).Radius(7).
+					bakBtn := applyPressMicro(u, ui.ButtonBase(u.Key("dir-mwb-bak")).Height(32).Padding(0, 11).Gap(5).Radius(7).
 						Border(1, p.BorderSubtle).AlignItems(ui.Center).Tooltip(trUI("导出或恢复加密备份 (.mwb)")))
 					if bakBtn.Hovered() {
 						bakBtn.Background(p.Hover)
@@ -1114,7 +1116,7 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette, b
 						c.BackupModal = BackupModalState{Open: true}
 					}
 
-					impBtn := applyPressMicro(ui.ButtonBase(u.Key("dir-import-cfg")).Label(trUI("导入主机")).Height(32).Padding(0, 12).Gap(6).Radius(7).
+					impBtn := applyPressMicro(u, ui.ButtonBase(u.Key("dir-import-cfg")).Label(trUI("导入主机")).Height(32).Padding(0, 12).Gap(6).Radius(7).
 						Border(1, p.BorderStrong).AlignItems(ui.Center))
 					if impBtn.Hovered() {
 						impBtn.Background(p.Hover)
@@ -1127,7 +1129,7 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette, b
 						c.OpenMultiImportModal()
 					}
 
-					newBtn := applyPressMicro(ui.ButtonBase(u.Key("dir-new-host")).Height(36).Padding(0, 14).Gap(6).Radius(8).
+					newBtn := applyPressMicro(u, ui.ButtonBase(u.Key("dir-new-host")).Height(36).Padding(0, 14).Gap(6).Radius(8).
 						Background(p.InvertBg).AlignItems(ui.Center))
 					newBtn.Children(func() {
 						ui.Icon(u, theme.IconPlus).FontSize(13).TextColor(p.InvertFg)
@@ -1195,7 +1197,7 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette, b
 				allTags := c.AllUniqueTags()
 				if len(allTags) > 0 {
 					ui.Row(u).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Transition(theme.TransCollapseVertical()).Children(func() {
-						allBtn := applyPressMicro(ui.ButtonBase(u.Key("tagf-all")).Height(controlSize(u, 22)).Padding(0, 9).Radius(99).
+						allBtn := applyPressMicro(u, ui.ButtonBase(u.Key("tagf-all")).Height(controlSize(u, 22)).Padding(0, 9).Radius(99).
 							Label(trUI("全部标签")).Selected(c.ActiveTagFilter == "").AlignItems(ui.Center))
 						if c.ActiveTagFilter == "" {
 							allBtn.Background(p.RowSelect)
@@ -1207,7 +1209,7 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette, b
 						for _, tg := range allTags {
 							tag := tg
 							act := c.ActiveTagFilter == tag
-							chip := applyPressMicro(ui.ButtonBase(u.Key("tagf-"+tag)).Height(controlSize(u, 22)).Padding(0, 9).MaxWidth(220).
+							chip := applyPressMicro(u, ui.ButtonBase(u.Key("tagf-"+tag)).Height(controlSize(u, 22)).Padding(0, 9).MaxWidth(220).
 								Label(trUI("筛选标签 ") + tag).Selected(act).Radius(99).AlignItems(ui.Center))
 							if act {
 								chip.Background(p.LiveSoft)
@@ -1244,7 +1246,7 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette, b
 						return
 					}
 					ui.Row(u).Gap(10).Children(func() {
-						b1 := applyPressMicro(ui.ButtonBase(u.Key("empty-new")).Height(33).Padding(0, 15).Gap(6).Radius(8).
+						b1 := applyPressMicro(u, ui.ButtonBase(u.Key("empty-new")).Height(33).Padding(0, 15).Gap(6).Radius(8).
 							Background(p.InvertBg).AlignItems(ui.Center))
 						b1.Children(func() {
 							ui.Icon(u, theme.IconPlus).FontSize(13).TextColor(p.InvertFg)
@@ -1254,7 +1256,7 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette, b
 							c.OpenNewHostModal()
 						}
 
-						b2 := applyPressMicro(ui.ButtonBase(u.Key("empty-imp")).Height(33).Padding(0, 14).Radius(8).
+						b2 := applyPressMicro(u, ui.ButtonBase(u.Key("empty-imp")).Height(33).Padding(0, 14).Radius(8).
 							Border(1, p.BorderStrong).AlignItems(ui.Center))
 						if b2.Hovered() {
 							b2.Background(p.Hover)
@@ -1266,7 +1268,7 @@ func (c *Controller) renderHostDirectoryIsland(u *ui.Context, p theme.Palette, b
 							c.ScanLocalSSHConfig()
 						}
 
-						b3 := applyPressMicro(ui.ButtonBase(u.Key("empty-loc")).Height(33).Padding(0, 14).Gap(6).Radius(8).
+						b3 := applyPressMicro(u, ui.ButtonBase(u.Key("empty-loc")).Height(33).Padding(0, 14).Gap(6).Radius(8).
 							Border(1, p.BorderSubtle).AlignItems(ui.Center))
 						if b3.Hovered() {
 							b3.Background(p.Hover)
@@ -1374,7 +1376,7 @@ func (c *Controller) renderKeyDropZone(u *ui.Context, p theme.Palette, key strin
 			} else {
 				ui.Icon(u, theme.IconKey).FontSize(14).TextColor(p.TextSecondary)
 				ui.Text(u, trUI("拖拽私钥文件至此导入 (OpenSSH / PEM / .ppk)")).FontSize(12.5).FontWeight(500).TextColor(p.TextPrimary)
-				pickBtn := applyPressMicro(ui.ButtonBase(u.Key(key+"-pick")).Height(24).Padding(0, 9).Radius(5).Border(1, p.BorderStrong).AlignItems(ui.Center))
+				pickBtn := applyPressMicro(u, ui.ButtonBase(u.Key(key+"-pick")).Height(24).Padding(0, 9).Radius(5).Border(1, p.BorderStrong).AlignItems(ui.Center))
 				pickBtn.Children(func() { ui.Text(u, trUI("选择文件")).FontSize(11.5).TextColor(p.TextSecondary) })
 				if pickBtn.Clicked() {
 					c.ImportPrivateKeyFileDialog()
@@ -1452,7 +1454,7 @@ func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette, backd
 					if compact {
 						help()
 					}
-					lockBtn := applyPressMicro(ui.ButtonBase(u.Key("vault-lock-now")).Height(controlSize(u, 32)).Padding(0, 12).Gap(6).Radius(7).
+					lockBtn := applyPressMicro(u, ui.ButtonBase(u.Key("vault-lock-now")).Height(controlSize(u, 32)).Padding(0, 12).Gap(6).Radius(7).
 						Border(1, p.BorderStrong).AlignItems(ui.Center).Disabled(c.VaultBusy))
 					if lockBtn.Hovered() {
 						lockBtn.Background(p.Hover)
@@ -1468,7 +1470,7 @@ func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette, backd
 						c.RefreshTrayMenu()
 					}
 
-					pasteKeyBtn := applyPressMicro(ui.ButtonBase(u.Key("key-paste-open")).Height(controlSize(u, 32)).Padding(0, 12).Radius(7).
+					pasteKeyBtn := applyPressMicro(u, ui.ButtonBase(u.Key("key-paste-open")).Height(controlSize(u, 32)).Padding(0, 12).Radius(7).
 						Border(1, p.BorderSubtle).AlignItems(ui.Center))
 					if pasteKeyBtn.Hovered() {
 						pasteKeyBtn.Background(p.Hover)
@@ -1480,7 +1482,7 @@ func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette, backd
 						c.KeyModal = KeyModalState{Open: true, ModeIdx: 1, Name: "imported-key", GroupID: c.keyGroupForNewKey()}
 					}
 
-					genBtn := applyPressMicro(ui.ButtonBase(u.Key("key-gen-open")).Height(controlSize(u, 32)).Padding(0, 14).Gap(6).Radius(7).
+					genBtn := applyPressMicro(u, ui.ButtonBase(u.Key("key-gen-open")).Height(controlSize(u, 32)).Padding(0, 14).Gap(6).Radius(7).
 						Background(p.InvertBg).AlignItems(ui.Center))
 					genBtn.Children(func() {
 						ui.Icon(u, theme.IconPlus).FontSize(13).TextColor(p.InvertFg)
@@ -1573,7 +1575,7 @@ func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette, backd
 											})
 										}
 
-										delBtn := applyPressMicro(ui.ButtonBase(u.Key("del-pk")).Height(30).Padding(0, 10).Gap(5).Radius(7).
+										delBtn := applyPressMicro(u, ui.ButtonBase(u.Key("del-pk")).Height(30).Padding(0, 10).Gap(5).Radius(7).
 											Border(1, p.BorderSubtle).AlignItems(ui.Center))
 										if delBtn.Hovered() {
 											delBtn.Background(p.VermilionSoft)
@@ -1613,7 +1615,7 @@ func (c *Controller) renderVaultKeysIsland(u *ui.Context, p theme.Palette, backd
 									ui.Text(u, vault.RedactDisplay(item.HostPort, c.PrivacyMask)).Width(220).Font(theme.ContextMono(u)).FontSize(12).TextColor(p.TextPrimary).SingleLine()
 									ui.Text(u, item.KeyType).Width(100).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextSecondary)
 									ui.Text(u, item.FingerprintSHA256).Grow(1).Font(theme.ContextMono(u)).FontSize(11.5).TextColor(p.TextMuted).SingleLine()
-									rmBtn := applyPressMicro(ui.ButtonBase(u.Key("kh-rm-"+item.HostPort)).Height(24).Padding(0, 8).Radius(5).Border(1, p.BorderSubtle).AlignItems(ui.Center))
+									rmBtn := applyPressMicro(u, ui.ButtonBase(u.Key("kh-rm-"+item.HostPort)).Height(24).Padding(0, 8).Radius(5).Border(1, p.BorderSubtle).AlignItems(ui.Center))
 									rmBtn.Children(func() { ui.Text(u, trUI("移除")).FontSize(11).TextColor(p.TextSecondary) })
 									if rmBtn.Clicked() {
 										c.removeAsset(c.Store.DeleteKnownHost, item.HostPort, trUI("已移除指纹记录"), func() {
@@ -1675,6 +1677,7 @@ func (c *Controller) renderManagedKeyRow(u *ui.Context, p theme.Palette, keyRec 
 	row.Children(func() {
 		pick := ui.ButtonBase(u.Key("krow-"+keyRec.ID)).Grow(1).MinWidth(0).Height(44).Padding(0, 10).
 			Gap(8).AlignItems(ui.Center).Label(keyRec.Name).AccessSelected(selected)
+		applyCardPressMicro(u, row, pick.Pressed(), p.Accent)
 		pick.Children(func() {
 			ui.Icon(u, theme.IconKey).FontSize(14).TextColor(p.TextSecondary).Shrink(0)
 			ui.Column(u).Grow(1).MinWidth(0).Gap(3).Children(func() {
@@ -1725,7 +1728,7 @@ func (c *Controller) renderTunnelsHubIsland(u *ui.Context, p theme.Palette, back
 				ui.Spacer(u)
 
 				if c.TunnelsSub == 0 {
-					addBtn := applyPressMicro(ui.ButtonBase(u.Key("tun-hub-add")).Height(controlSize(u, 32)).Padding(0, 14).Gap(6).Radius(7).
+					addBtn := applyPressMicro(u, ui.ButtonBase(u.Key("tun-hub-add")).Height(controlSize(u, 32)).Padding(0, 14).Gap(6).Radius(7).
 						Background(p.InvertBg).AlignItems(ui.Center))
 					addBtn.Children(func() {
 						ui.Icon(u, theme.IconPlus).FontSize(13).TextColor(p.InvertFg)
@@ -1738,7 +1741,7 @@ func (c *Controller) renderTunnelsHubIsland(u *ui.Context, p theme.Palette, back
 						}
 					}
 				} else {
-					addPrx := applyPressMicro(ui.ButtonBase(u.Key("prx-hub-add")).Height(controlSize(u, 32)).Padding(0, 14).Gap(6).Radius(7).
+					addPrx := applyPressMicro(u, ui.ButtonBase(u.Key("prx-hub-add")).Height(controlSize(u, 32)).Padding(0, 14).Gap(6).Radius(7).
 						Background(p.InvertBg).AlignItems(ui.Center))
 					addPrx.Children(func() {
 						ui.Icon(u, theme.IconPlus).FontSize(13).TextColor(p.InvertFg)
@@ -1780,7 +1783,7 @@ func (c *Controller) renderTunnelsHubIsland(u *ui.Context, p theme.Palette, back
 								addr := displayNetworkEndpoint(item.Host, item.Port, c.PrivacyMask)
 								ui.Text(u, addr).Grow(1).MinWidth(0).Font(theme.ContextMono(u)).FontSize(12).
 									TextColor(p.TextSecondary).SingleLine().Ellipsis("…").Tooltip(addr)
-								edBtn := applyPressMicro(ui.ButtonBase(u.Key("prx-ed-"+item.ID)).Height(26).Padding(0, 9).Radius(6).Border(1, p.BorderSubtle).AlignItems(ui.Center))
+								edBtn := applyPressMicro(u, ui.ButtonBase(u.Key("prx-ed-"+item.ID)).Height(26).Padding(0, 9).Radius(6).Border(1, p.BorderSubtle).AlignItems(ui.Center))
 								edBtn.Children(func() { ui.Text(u, trUI("编辑")).FontSize(11).TextColor(p.TextSecondary) })
 								if edBtn.Clicked() {
 									pIdx := 0
@@ -1797,7 +1800,7 @@ func (c *Controller) renderTunnelsHubIsland(u *ui.Context, p theme.Palette, back
 										Username:  item.Username,
 									}
 								}
-								rmBtn := applyPressMicro(ui.ButtonBase(u.Key("prx-rm-"+item.ID)).Height(26).Padding(0, 9).Radius(6).Border(1, p.BorderSubtle).AlignItems(ui.Center))
+								rmBtn := applyPressMicro(u, ui.ButtonBase(u.Key("prx-rm-"+item.ID)).Height(26).Padding(0, 9).Radius(6).Border(1, p.BorderSubtle).AlignItems(ui.Center))
 								rmBtn.Children(func() { ui.Text(u, trUI("删除")).FontSize(11).TextColor(p.TextMuted) })
 								if rmBtn.Clicked() {
 									c.removeAsset(c.Store.DeleteProxy, item.ID, trUI("已删除代理：")+item.Name, func() {
@@ -1834,6 +1837,7 @@ func renderPrefSwitchCompact(u *ui.Context, p theme.Palette, key, title string, 
 		Transition(theme.TransMicro())
 	hov := row.Hovered()
 	prs := row.Pressed()
+	applyCardPressMicro(u, row, prs, p.Accent)
 	if prs {
 		row.Background(p.AccentSoft)
 	} else if hov {
@@ -1872,7 +1876,7 @@ func (c *Controller) renderSessionIsland(u *ui.Context, p theme.Palette, tab *Se
 				ui.Icon(u, theme.IconBroadcast).FontSize(13.5).TextColor(p.Vermilion)
 				ui.Text(u, fmt.Sprintf(trUI("群发模式 · 已选 %d 个会话"), cnt)).
 					FontSize(12).FontWeight(600).TextColor(p.Vermilion).Grow(1).SingleLine()
-				disarm := applyPressMicro(ui.ButtonBase(u.Key("bc-disarm")).Height(controlSize(u, 22)).Padding(0, 9).Radius(5).Background(p.Vermilion).AlignItems(ui.Center))
+				disarm := applyPressMicro(u, ui.ButtonBase(u.Key("bc-disarm")).Height(controlSize(u, 22)).Padding(0, 9).Radius(5).Background(p.Vermilion).AlignItems(ui.Center))
 				disarm.Children(func() { ui.Text(u, trUI("退出群发")).FontSize(11).FontWeight(600).TextColor(p.InvertFg) })
 				if disarm.Clicked() {
 					c.BroadcastMode = false
@@ -1954,11 +1958,11 @@ func (c *Controller) renderSessionClipboardBanner(u *ui.Context, p theme.Palette
 		Transition(theme.TransCollapseVertical()).Children(func() {
 		ui.Icon(u, theme.IconShield).FontSize(13).TextColor(p.Vermilion)
 		ui.Text(u, trUI("远端程序请求读取剪贴板")).FontSize(11.5).TextColor(p.TextPrimary).Grow(1).MinWidth(0).SingleLine()
-		deny := applyPressMicro(ui.ButtonBase(u.Key("osc52-deny-"+tab.ID)).Height(controlSize(u, 23)).
+		deny := applyPressMicro(u, ui.ButtonBase(u.Key("osc52-deny-"+tab.ID)).Height(controlSize(u, 23)).
 			Padding(0, 9).Radius(5).Border(1, p.BorderSubtle).AlignItems(ui.Center))
 		deny.Children(func() { ui.Text(u, trUI("拒绝")).FontSize(11).TextColor(p.TextSecondary) })
 		deny.OnClick(func() { tab.ClipboardReq = nil; req.Deny() })
-		allow := applyPressMicro(ui.ButtonBase(u.Key("osc52-allow-"+tab.ID)).Height(controlSize(u, 23)).
+		allow := applyPressMicro(u, ui.ButtonBase(u.Key("osc52-allow-"+tab.ID)).Height(controlSize(u, 23)).
 			Padding(0, 10).Radius(5).Background(p.InvertBg).AlignItems(ui.Center))
 		allow.Children(func() { ui.Text(u, trUI("允许")).FontSize(11).FontWeight(600).TextColor(p.InvertFg) })
 		allow.OnClick(func() { tab.ClipboardReq = nil; req.Allow() })
@@ -2099,7 +2103,7 @@ func (c *Controller) renderSessionModes(u *ui.Context, p theme.Palette, tab *Ses
 		for i, m := range modes {
 			idx := i
 			act := c.StageMode == idx
-			seg := applyPressMicro(ui.ButtonBase(u.Key(fmt.Sprintf("smode-%s-%d", tab.ID, idx))).
+			seg := applyPressMicro(u, ui.ButtonBase(u.Key(fmt.Sprintf("smode-%s-%d", tab.ID, idx))).
 				Label(m).Selected(act).MinWidth(controlSize(u, 0)).Height(controlSize(u, 25)).Padding(0, 11).Gap(5).Radius(6).AlignItems(ui.Center))
 			if narrowWorkspace(u) {
 				seg.Grow(1).Justify(ui.Center)
@@ -2178,7 +2182,7 @@ func (c *Controller) renderTermFindStrip(u *ui.Context, p theme.Palette, term in
 				ui.Text(u, cntTxt).Font(theme.ContextMono(u)).FontSize(11).TextColor(p.TextMuted).
 					ContentTransition(ui.ContentTransition{Numeric: true})
 			}
-			nBtn := applyPressMicro(ui.ButtonBase(u.Key("tfind-n")).Height(controlSize(u, 23)).MinWidth(controlSize(u, 23)).Label(trUI("下一项匹配")).Padding(0, 7).Radius(5))
+			nBtn := applyPressMicro(u, ui.ButtonBase(u.Key("tfind-n")).Height(controlSize(u, 23)).MinWidth(controlSize(u, 23)).Label(trUI("下一项匹配")).Padding(0, 7).Radius(5))
 			nBtn.Children(func() { ui.Text(u, "↓").FontSize(11).TextColor(p.TextSecondary) })
 			if nBtn.Clicked() {
 				term.SearchNext()
@@ -2521,7 +2525,7 @@ func (c *Controller) renderEditorPane(u *ui.Context, p theme.Palette, tab *Sessi
 			saveLabel = trUI("确认覆盖")
 		}
 		disabled := ed.Saving || !dirty
-		btn := applyPressMicro(ui.ButtonBase(u.Key("ed-save")).Height(size).MinWidth(size).Padding(0, 12).Gap(5).
+		btn := applyPressMicro(u, ui.ButtonBase(u.Key("ed-save")).Height(size).MinWidth(size).Padding(0, 12).Gap(5).
 			Radius(theme.RadiusGroup).AlignItems(ui.Center).Justify(ui.Center).Disabled(disabled).Label(saveLabel).Tooltip(saveLabel))
 		bg, ink := p.InvertBg, p.InvertFg
 		if disabled {
@@ -2624,7 +2628,7 @@ func (c *Controller) renderCommandCapsule(u *ui.Context, p theme.Palette, owner 
 
 	height := controlSize(u, 25)
 	button := func(key, label string) ui.Element {
-		b := applyPressMicro(ui.ButtonBase(u.Key(key)).Label(label).Height(height).Padding(0, 7).
+		b := applyPressMicro(u, ui.ButtonBase(u.Key(key)).Label(label).Height(height).Padding(0, 7).
 			Gap(4).Radius(6).Center().Shrink(0))
 		if b.Hovered() || b.Pressed() || b.FocusVisible() {
 			b.Background(p.Hover)
@@ -2925,7 +2929,7 @@ func (c *Controller) renderAnchoredTransferPopover(u *ui.Context, p theme.Palett
 			ui.Row(u).AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Text(u, trUI("传输队列")).FontSize(12.5).FontWeight(600).TextColor(p.TextPrimary).Grow(1)
 				if hasFinished {
-					clrBtn := applyPressMicro(ui.ButtonBase(u.Key("xf-clear")).Height(controlSize(u, 22)).Padding(0, 7).Radius(5))
+					clrBtn := applyPressMicro(u, ui.ButtonBase(u.Key("xf-clear")).Height(controlSize(u, 22)).Padding(0, 7).Radius(5))
 					clrBtn.Children(func() { ui.Text(u, trUI("清理已结束")).FontSize(11).TextColor(p.TextMuted) })
 					if clrBtn.Clicked() {
 						c.TransfersMu.Lock()

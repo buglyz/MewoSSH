@@ -61,7 +61,7 @@ func (w *webDAVObjects) request(ctx context.Context, method, path string, body [
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		res.Body.Close()
-		return nil, &HTTPError{res.StatusCode, op}
+		return nil, &HTTPError{StatusCode: res.StatusCode, operation: op}
 	}
 	return res, nil
 }

@@ -42,23 +42,39 @@ type ToastNotice struct {
 	Text string
 }
 
-// applyPressMicro adds unified hover/color transition and subtle tactile press scale (0.975) to any button.
-func applyPressMicro(btn ui.Element) ui.Element {
+func applyPressMicro(u *ui.Context, btn ui.Element) ui.Element {
 	btn.Transition(theme.TransMicro())
-	targetScale := float32(1.0)
 	if btn.Pressed() {
-		targetScale = 0.975
+		btn.Opacity(0.89)
 	}
-	sc := btn.AnimateTo("press-scale", targetScale, theme.AnimMicro)
-	if sc != 1.0 && sc > 0.5 {
+	pressScale(u, btn, btn.Pressed(), 0.965)
+	return btn
+}
+
+func pressScale(u *ui.Context, btn ui.Element, pressed bool, depth float32) {
+	if u.Preferences().ReduceMotion {
+		return
+	}
+	target, anim := float32(1), theme.AnimSettingsControl
+	if pressed {
+		target, anim = depth, theme.AnimPress
+	}
+	if sc := btn.AnimateTo("press-scale", target, anim); sc != 1 && sc > 0.5 {
 		btn.Scale(sc, sc)
 	}
-	return btn
+}
+
+// Use the actual hit target's state, also for rows with independent child actions.
+func applyCardPressMicro(u *ui.Context, card ui.Element, pressed bool, accent ui.Color) {
+	pressScale(u, card, pressed, 0.988)
+	if pressed {
+		card.Border(0.5, accent.Alpha(0.62))
+	}
 }
 
 func closeButton(c *ui.Context, p theme.Palette, key, label string, size float32) ui.Element {
 	hit := controlSize(c, size)
-	btn := applyPressMicro(ui.ButtonBase(c.Key(key)).Size(hit, hit).Shrink(0).Radius(6).
+	btn := applyPressMicro(c, ui.ButtonBase(c.Key(key)).Size(hit, hit).Shrink(0).Radius(6).
 		Label(label).Tooltip(label).FocusRingColor(p.Accent))
 	ink, bg, border := p.TextSecondary, p.SubSheet, p.BorderSubtle
 	switch {
@@ -76,7 +92,7 @@ func closeButton(c *ui.Context, p theme.Palette, key, label string, size float32
 func renderBraunTrayNavRow(c *ui.Context, p theme.Palette, key string, icon *ui.SVG, label, badge string, active bool, onClick func()) {
 	row := ui.ButtonBase(c.Key(key)).Label(label).Selected(active).
 		Height(controlSize(c, 31)).Padding(0, 8, 0, 0).Radius(8).FillWidth().AlignItems(ui.Center)
-	applyPressMicro(row)
+	applyCardPressMicro(c, row, row.Pressed(), p.Accent)
 	if row.Pressed() {
 		row.Background(p.RowSelect)
 	} else if active {
@@ -113,7 +129,7 @@ func renderBraunTrayNavRow(c *ui.Context, p theme.Palette, key string, icon *ui.
 }
 
 func renderSegmentedPills(c *ui.Context, p theme.Palette, keyPrefix string, items []string, activeIdx int, onSelect func(int)) ui.Element {
-	group := ui.Row(c).Padding(2).Gap(2).Radius(theme.RadiusGroup).Background(p.SubSheet).Border(1, p.BorderSubtle).Transition(theme.TransSurface())
+	group := ui.Row(c.Key(keyPrefix)).Padding(2).Gap(2).Radius(theme.RadiusGroup).Background(p.SubSheet).Border(0.5, p.BorderSubtle).Clip().Transition(theme.TransSurface())
 	if compactWorkspace(c) {
 		group.Wrap().FillWidth().MinWidth(0)
 	}
@@ -123,20 +139,19 @@ func renderSegmentedPills(c *ui.Context, p theme.Palette, keyPrefix string, item
 			active := idx == activeIdx
 			seg := ui.ButtonBase(c.Key(fmt.Sprintf("%s-%d", keyPrefix, idx))).Label(label).Selected(active).
 				MinWidth(controlSize(c, 0)).Height(controlSize(c, 25)).Padding(0, 11).Radius(6).AlignItems(ui.Center)
-			applyPressMicro(seg)
+			applyPressMicro(c, seg)
 			if seg.Pressed() {
-				seg.Background(p.TrayActive)
-			} else if active {
-				seg.Background(p.AccentSoft)
-			} else if seg.Hovered() {
+				seg.Background(p.Accent.Alpha(0.18))
+			} else if !active && seg.Hovered() {
 				seg.Background(p.Hover)
 			}
 			seg.Children(func() {
 				col := p.TextSecondary
 				if active {
 					col = p.Accent
+					renderSettingsSelectionPill(c, settingsSegPillMatch{keyPrefix}, 6, p.AccentSoft, p.Accent.Alpha(0.24))
 				}
-				txt := ui.Text(c, label).FontSize(11.5).TextColor(col).SingleLine()
+				txt := ui.Text(c, label).FontSize(12).TextColor(col).SingleLine()
 				if active {
 					txt.FontWeight(600)
 				}
@@ -300,9 +315,12 @@ func renderStyledSwitch(c *ui.Context, p theme.Palette, on, hovered, pressed boo
 		targetPress = 1
 	}
 
-	sw := ui.Box(c).Size(w, h).Radius(h / 2).Shrink(0)
-	pos := sw.AnimateTo("sw-pos", targetPos, theme.AnimMicro)
-	pressAmt := sw.AnimateTo("sw-press", targetPress, theme.AnimMicro)
+	sw := ui.Box(c.Key("switch-track")).Size(w, h).Radius(h / 2).Shrink(0)
+	pos := sw.AnimateTo("sw-pos", targetPos, theme.AnimSettingsControl)
+	pressAmt := sw.AnimateTo("sw-press", targetPress, theme.AnimSettingsControl)
+	if c.Preferences().ReduceMotion {
+		pos, pressAmt = targetPos, 0
+	}
 
 	onCol := p.Accent
 	if p.Dark {
@@ -338,14 +356,17 @@ func renderStyledSwitch(c *ui.Context, p theme.Palette, on, hovered, pressed boo
 	rimCol := rimOff.Mix(rimOn, clampedPos)
 	thumbCol := thumbOff.Mix(ui.Hex("#FFFFFF"), clampedPos)
 
-	sw.Background(trackCol).Border(1, rimCol)
+	if pressed {
+		rimCol = p.Accent.Alpha(0.65)
+	}
+	sw.Background(trackCol).Border(0.5, rimCol)
 	sw.Draw(func(pt *ui.Painter, r ui.Rect) {
 		d := r.H - 2*inset
-		stretch := min(max(pressAmt, 0), 1) * (d * 0.16)
+		stretch := min(max(pressAmt, 0), 1) * (d * 0.24)
 		kw := d + stretch
 		travel := max(0, r.W-2*inset-kw)
 		kx := r.X + inset + clampedPos*travel
-		knob := ui.Rect{X: kx, Y: r.Y + inset, W: kw, H: d}
+		knob := ui.Rect{X: kx, Y: r.Y + inset + stretch*0.16, W: kw, H: d-stretch*0.32}
 
 		pt.Shadow(knob, d/2, 0, 1.2, 3.2, 0, ui.RGBA(0, 0, 0, 0.28))
 		pt.Fill(knob, thumbCol, d/2)
@@ -355,7 +376,7 @@ func renderStyledSwitch(c *ui.Context, p theme.Palette, on, hovered, pressed boo
 // renderHelpPopoverBtn tucks secondary help tips into an on-demand animated '?' popover, keeping main views clean.
 func renderHelpPopoverBtn(c *ui.Context, p theme.Palette, key string, open *bool, title string, lines []string) {
 	btn := ui.ButtonBase(c.Key(key)).Size(26, 26).Radius(7).Justify(ui.Center).AlignItems(ui.Center).Tooltip(trUI("查看说明"))
-	applyPressMicro(btn)
+	applyPressMicro(c, btn)
 	if *open || btn.Hovered() {
 		btn.Background(p.Hover)
 	}

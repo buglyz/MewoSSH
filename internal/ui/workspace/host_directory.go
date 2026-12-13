@@ -233,8 +233,10 @@ func (c *Controller) renderHostDirectoryRow(u *ui.Context, p theme.Palette, surf
 		connect := ui.ButtonBase(u.Key("conn-row-" + cn.ID)).Grow(1).MinWidth(0).MinHeight(48).
 			Label(trUI("连接主机 ") + name).AccessSelected(selected).Background(ui.Transparent).FocusRingColor(p.Accent).
 			Grid().ColumnTracks(columns...).Gap(12).AlignItems(ui.Center)
+		pressed := connect.Pressed() || row.Pressed()
+		applyCardPressMicro(u, row, pressed, p.Accent)
 		switch {
-		case connect.Pressed() || row.Pressed():
+		case pressed:
 			row.Background(p.RowSelect.Mix(p.Accent, 0.08))
 		case selected:
 			row.Background(p.RowSelect)
@@ -308,7 +310,7 @@ func (c *Controller) handleHostRowInput(u *ui.Context, row ui.Element, cn core.C
 }
 
 func (c *Controller) renderHostNewConnectionButton(u *ui.Context, p theme.Palette, cn core.Connection, idx int, name string, width, height float32) {
-	newTab := applyPressMicro(ui.ButtonBase(u.Key("conn-new-tab-"+cn.ID)).Size(width, height).Shrink(0).Center().
+	newTab := applyPressMicro(u, ui.ButtonBase(u.Key("conn-new-tab-"+cn.ID)).Size(width, height).Shrink(0).Center().
 		Radius(6).Label(trUI("新建同主机连接 ") + name).Tooltip(trUI("在当前窗口新建同主机连接")).FocusRingColor(p.Accent))
 	ink := p.TextSecondary
 	if newTab.Pressed() || newTab.Hovered() || newTab.FocusVisible() {

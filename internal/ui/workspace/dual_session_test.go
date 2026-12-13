@@ -431,6 +431,7 @@ func TestDualSessionRightPickerStartsLocalShell(t *testing.T) {
 }
 
 func TestDualSessionTopAccountEntry(t *testing.T) {
+	routeP3Cloud(t, p3Cloud(t, nil).URL)
 	for _, tc := range []struct {
 		name    string
 		width   int

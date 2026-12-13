@@ -21,6 +21,16 @@ var syncTestSizes = []struct {
 	{"compact", 420, 760},
 }
 
+func TestLastSyncRecordDoesNotStoreRemoteDiagnostics(t *testing.T) {
+	result := &mewosync.SyncResult{SnapshotCreated: true, Snapshot: &mewosync.SnapshotMeta{
+		ID: "https://private.example/snapshot?ticket=raw-secret", Label: "private-label",
+	}, SnapshotSkippedReason: "raw-diagnostic"}
+	last := newLastSyncRecord(mewosync.BackendMewoCloud, 1, result, fmt.Errorf("sync: raw-secret"))
+	if last.SnapshotID != "" || last.Outcome != "error" || strings.Contains(last.Summary, "raw-") || strings.Contains(last.Summary, "private") {
+		t.Fatal("snapshot or server content escaped into the permanent result")
+	}
+}
+
 func TestRenderSyncSettingsPage(t *testing.T) {
 	for _, size := range syncTestSizes {
 		t.Run(size.name, func(t *testing.T) {
@@ -72,6 +82,9 @@ func TestRenderSyncSettingsPage(t *testing.T) {
 				t.Fatalf("account card opened the wrong auth modes: %v", authModes)
 			}
 			click("MewoCloud")
+			if st.Backend != SyncBackendMewoCloud || tt.HasText("解除同步关联？") {
+				t.Fatal("backend selection should not require confirmation")
+			}
 			if _, ok := tt.AccessByRole(ui.RoleTextField, "邮箱"); ok {
 				t.Fatal("MewoCloud account form was embedded in the page")
 			}
@@ -106,6 +119,9 @@ func TestRenderSyncSettingsPage(t *testing.T) {
 			}
 			click("处理冲突")
 			click("自动同步")
+			if !st.AutoSync {
+				t.Fatal("auto-sync was not enabled in one click")
+			}
 			click("撤销授权")
 			click("回滚")
 			if console != 1 || logout != 1 || syncNow != 1 || conflicts != 1 || !st.AutoSync ||
@@ -127,6 +143,9 @@ func TestRenderSyncSettingsPage(t *testing.T) {
 
 			top()
 			click("S3 / R2 / OSS")
+			if st.Backend != SyncBackendS3 {
+				t.Fatal("S3 selection should apply on the first click")
+			}
 			assertSettingsHiddenText(t, tt, s3URL, "192.168.50.33")
 			assertSyncStoredField(t, tt, "Secret Access Key")
 			click("路径式寻址")

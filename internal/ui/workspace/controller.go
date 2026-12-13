@@ -535,6 +535,7 @@ type Controller struct {
 	mcpPageVisible bool
 
 	SyncSettings        SyncSettingsState
+	ProPlanModal        ProPlanModal
 	SyncConflict        SyncConflictModalState
 	syncCfg             mewosync.SyncConfig
 	syncEngine          *mewosync.Engine
@@ -550,6 +551,7 @@ type Controller struct {
 	syncInventoryQueued bool
 	syncRefreshNeeded   bool
 	pendingPKCE         syncPKCE
+	openAuthURL         func(string) error // injectable system browser for native auth tests
 
 	KeyModal        KeyModalState
 	TunnelModal     TunnelDraft
@@ -566,7 +568,7 @@ type Controller struct {
 }
 
 func NewController(ctx context.Context, dataDir string) (*Controller, error) {
-	assets.RegisterFonts()
+	assets.RegisterDesktopFonts()
 
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err

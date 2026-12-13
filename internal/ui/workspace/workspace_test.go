@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -309,6 +310,68 @@ func TestWorkbenchChromeCentersOnNativeCaption(t *testing.T) {
 				t.Fatalf("top bar settings trigger failed: %v", err)
 			}
 		})
+	}
+}
+
+func TestWorkspaceProPreviewAndPermanentRecord(t *testing.T) {
+	srv := p3Cloud(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != "GET" || r.URL.Path != "/api/v1/billing/plan" {
+			return false
+		}
+		fmt.Fprint(w, `{"current_plan":"free","sales_open":false,"tiers":[{"id":"free","quotas":{"max_devices":3,"max_snapshots":10,"max_snapshot_bytes":10485760,"snapshot_retention_days":30,"audit_retention_days":7}},{"id":"pro","quotas":{"max_devices":12,"max_snapshots":60,"max_snapshot_bytes":5368709120,"snapshot_retention_days":120,"audit_retention_days":90}}]}`)
+		return true
+	})
+	routeP3Cloud(t, srv.URL)
+	c, posted := p3Controller(t)
+	c.SyncSettings.LastSyncRecord = LastSyncRecord{AtMS: time.Now().UnixMilli(), Backend: "webdav",
+		ServerRev: 91, Outcome: "error", PushedCount: 3, PulledCount: 4, SnapshotID: "private-snapshot-id"}
+	c.OpenSyncSettingsPage()
+	tt := newDualWorkspaceTester(c, 1200, 810)
+	for _, label := range []string{"最近同步记录", "同步失败", "永久保留", "Free", "即将开放", "查看套餐方案"} {
+		if !tt.HasText(label) {
+			t.Errorf("missing disabled-backend content: %s", label)
+		}
+	}
+	if content := strings.Join(tt.Texts(), "\n"); !strings.Contains(content, "#91") || !strings.Contains(content, "推送 3 项，拉取 4 项") {
+		t.Fatal("permanent record is missing its summary or previous revision")
+	}
+	assertSettingsHiddenText(t, tt, "private-snapshot-id")
+	clickSettingsControl(t, tt, "查看套餐方案")
+	p3Apply(t, posted)
+	tt.Frame()
+	for _, label := range []string{"暂未开放售卖", "免费", "¥18 / 月", "¥168 / 年", "12 台设备", "120 天", "前往官网查看完整方案"} {
+		if !strings.Contains(strings.Join(tt.Texts(), "\n"), label) {
+			t.Fatalf("missing plan data: %q", label)
+		}
+	}
+	for _, size := range [][2]int{{1200, 810}, {420, 640}, {390, 520}} {
+		tt.SetSize(size[0], size[1])
+		tt.Frame()
+		panel, ok := tt.AccessByRole(ui.RoleDialog, "MewoCloud Pro")
+		if !ok || panel.Bounds.X < 0 || panel.Bounds.Y < 0 || panel.Bounds.W > float32(size[0]) || panel.Bounds.H > float32(size[1]) {
+			t.Fatalf("plan comparison overflows the workspace at %v: %+v", size, panel)
+		}
+		for _, label := range []string{"关闭", "前往官网查看完整方案"} {
+			button, ok := tt.AccessByRole(ui.RoleButton, label)
+			if !ok || button.Offscreen || button.Bounds.Y+button.Bounds.H > panel.Bounds.Y+panel.Bounds.H {
+				t.Fatalf("plan action %q not visible at %v: %+v", label, size, button)
+			}
+		}
+	}
+	tt.Key(0, ui.KeyEscape)
+	if c.ProPlanModal.Open || !c.SettingsOpen {
+		t.Fatal("Escape should dismiss only the plan preview")
+	}
+	tt.SetSize(1200, 810)
+	c.OpenAboutSettingsPage()
+	tt.Frame()
+	p3Must(t, tt.Click("MewoCloud Pro"))
+	if !c.ProPlanModal.Open {
+		t.Fatal("About did not open the native preview")
+	}
+	p3Must(t, tt.Click("关闭"))
+	if c.ProPlanModal.Open {
+		t.Fatal("plan close did not return to About")
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"mewossh/internal/ui/theme"
 
@@ -91,6 +92,7 @@ type SyncSettingsState struct {
 	RemoteStatusKnown   bool
 	SnapshotNotice      string
 	LastSyncText        string
+	LastSyncRecord      LastSyncRecord
 	PendingChanges      int
 	ConflictCount       int
 	StatusText          string // Display-safe feedback; keep credentials out of errors.
@@ -108,6 +110,8 @@ type SyncSettingsCallbacks struct {
 	OnOpenAuth       func(register bool)
 	OnLogout         func()
 	OnOpenWebConsole func()
+	OnOpenProPlan    func()
+	CurrentPlan      string
 
 	// An empty replacement secret/password keeps the vault entry when present.
 	OnSaveS3Config     func(endpoint, region, bucket, prefix, accessKey, secretKey string, pathStyle bool)
@@ -200,6 +204,7 @@ func renderSyncSettingsSections(u *ui.Context, sp settingsPalette, st *SyncSetti
 				renderSettingsFlatSegmented(u, sp, "sync-backend", []string{offLabel(), "MewoCloud", "S3 / R2 / OSS", "WebDAV"},
 					active, compactWorkspace(u), selectBackend)
 			})
+			renderLastSyncRecord(u, sp, st.LastSyncRecord)
 			switch backend {
 			case SyncBackendOff, SyncBackendMewoCloud:
 				if backend == SyncBackendMewoCloud || !st.Associated {
@@ -213,13 +218,16 @@ func renderSyncSettingsSections(u *ui.Context, sp settingsPalette, st *SyncSetti
 			renderSyncFeedback(u, sp, st, cb.PrivacyMask)
 			if st.Associated && cb.OnDetach != nil && (st.needsDetach || backend == SyncBackendOff) {
 				renderSettingsRow(u, sp, trUI("同步关联"), "", nil, false, func() {
-					if settingsButton(u, sp, "sync-detach", trUI("解除同步关联…"), settingsDanger, nil, false, busy).Clicked() {
+					if settingsButton(u, sp, "sync-detach", trUI("解除同步关联"), settingsDanger, nil, false, busy).Clicked() {
 						cb.OnDetach()
 					}
 				})
 			}
 			if backend != SyncBackendOff && (configured || st.ConflictCount > 0) {
 				renderSyncActivity(u, sp, st, cb, backend, busy, configured)
+			}
+			if cb.OnOpenProPlan != nil {
+				renderProEntry(u, sp, cb.CurrentPlan, cb.OnOpenProPlan)
 			}
 		})
 	}
@@ -229,6 +237,29 @@ func renderSyncSettingsSections(u *ui.Context, sp settingsPalette, st *SyncSetti
 	if sections.has(3) {
 		renderSyncSnapshots(u, sp, st, cb, busy)
 	}
+}
+
+func renderLastSyncRecord(u *ui.Context, sp settingsPalette, last LastSyncRecord) {
+	if last.AtMS <= 0 {
+		return
+	}
+	backend := map[SyncBackendChoice]string{
+		SyncBackendMewoCloud: "MewoCloud", SyncBackendS3: "S3 / R2 / OSS", SyncBackendWebDAV: "WebDAV",
+	}[SyncBackendChoice(last.Backend)]
+	outcome, ink := trUI("已同步"), sp.Success
+	switch last.Outcome {
+	case "conflict":
+		outcome, ink = trUI("待合并"), sp.Warning
+	case "error":
+		outcome, ink = trUI("同步失败"), sp.Danger
+	}
+	at := time.UnixMilli(last.AtMS).Local().Format("2006-01-02 15:04:05")
+	// Rebuild the display summary in the current language after a locale change.
+	desc := fmt.Sprintf("%s   %s   #%d\n%s", backend, at, last.ServerRev, last.summary())
+	renderSettingsRow(u, sp, trUI("最近同步记录"), desc, func() {
+		renderSettingsPill(u, sp, outcome, ink).FontSize(12)
+		renderSettingsPill(u, sp, trUI("永久保留"), sp.TextMuted).FontSize(12)
+	}, false, nil)
 }
 
 func renderSyncCloudAccount(u *ui.Context, sp settingsPalette, st *SyncSettingsState, cb SyncSettingsCallbacks, busy bool) {
@@ -404,7 +435,7 @@ func renderSyncActivity(u *ui.Context, sp settingsPalette, st *SyncSettingsState
 			cb.OnSyncNow()
 		}
 	})
-	if st.SnapshotNotice != "" {
+	if st.SnapshotNotice != "" && st.LastSyncRecord.AtMS == 0 {
 		renderSettingsStackedRow(u, sp, "", "", false, func() {
 			ui.Text(u, st.SnapshotNotice).FillWidth().MinWidth(0).Padding(7, 10).Radius(6).
 				Background(sp.SidebarBg).FontSize(12).TextColor(sp.TextSecondary)
@@ -550,7 +581,9 @@ func renderSyncSnapshots(u *ui.Context, sp settingsPalette, st *SyncSettingsStat
 
 func renderSyncInventoryRow(u *ui.Context, sp settingsPalette, key, title string, fields []string, icon *ui.SVG, first, privacy bool, action func()) {
 	row := ui.Row(u.Key(key)).FillWidth().MinWidth(0).Gap(12).AlignItems(ui.Center).Padding(11, 16)
-	settingsRowRule(row, sp, first).Children(func() {
+	settingsRowRule(row, sp, first)
+	applyCardPressMicro(u, row, row.Pressed(), sp.Accent)
+	row.Children(func() {
 		if icon != nil {
 			ui.Box(u).Size(32, 32).Shrink(0).Radius(7).Center().Background(sp.SidebarBg).Border(1, sp.BorderDefault).
 				Children(func() { ui.Icon(u, icon).FontSize(16).TextColor(sp.TextSecondary) })

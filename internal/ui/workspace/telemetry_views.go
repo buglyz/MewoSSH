@@ -156,7 +156,7 @@ func (c *Controller) renderSessionBottomLeftDock(u *ui.Context, p theme.Palette,
 					ui.Row(u).Padding(2).Gap(1).Radius(theme.RadiusGroup).Background(p.SubSheet).Children(func() {
 						for idx, label := range []string{trUI("核心"), trUI("存储"), trUI("网络")} {
 							active := c.PerfPanelTab == idx
-							seg := applyPressMicro(ui.ButtonBase(u.Key(fmt.Sprintf("perf-seg-%d", idx))).
+							seg := applyPressMicro(u, ui.ButtonBase(u.Key(fmt.Sprintf("perf-seg-%d", idx))).
 								Label(label).Selected(active).MinWidth(controlSize(u, 0)).Height(controlSize(u, 21)).Padding(0, 5).Radius(5).AlignItems(ui.Center))
 							col := p.TextSecondary
 							switch {
@@ -234,7 +234,7 @@ func (c *Controller) renderSessionBottomLeftDock(u *ui.Context, p theme.Palette,
 				})
 			})
 
-		btn := applyPressMicro(ui.ButtonBase(u.Key("sess-server-info-btn")).Label(trUI("服务器信息")).MinHeight(controlSize(u, 0)).FillWidth().Padding(8, 10).Radius(theme.RadiusSurface).
+		btn := applyPressMicro(u, ui.ButtonBase(u.Key("sess-server-info-btn")).Label(trUI("服务器信息")).MinHeight(controlSize(u, 0)).FillWidth().Padding(8, 10).Radius(theme.RadiusSurface).
 			Background(p.Island).Border(1, p.BorderSubtle).Gap(8).AlignItems(ui.Center))
 		if btn.Hovered() || btn.Pressed() {
 			btn.Background(p.Hover).Border(1, p.BorderStrong)
@@ -278,7 +278,7 @@ func (c *Controller) renderServerInfoButton(u *ui.Context, p theme.Palette, key 
 		}
 		return
 	}
-	btn := applyPressMicro(ui.ButtonBase(u.Key(key)).Height(controlSize(u, 27)).Padding(0, 8).
+	btn := applyPressMicro(u, ui.ButtonBase(u.Key(key)).Height(controlSize(u, 27)).Padding(0, 8).
 		Shrink(0).Gap(5).Radius(7).AlignItems(ui.Center).Label(trUI("服务器信息")).HasPopup(ui.PopupDialog))
 	ink := p.TextSecondary
 	if btn.Pressed() {
@@ -835,7 +835,7 @@ func renderServerMetricCard(u *ui.Context, p theme.Palette, icon *ui.SVG, title,
 }
 
 func renderServerAction(u *ui.Context, p theme.Palette, key, label string, icon *ui.SVG, disabled, spinning bool) ui.Element {
-	btn := applyPressMicro(ui.ButtonBase(u.Key(key)).Height(controlSize(u, 34)).MinWidth(controlSize(u, 0)).
+	btn := applyPressMicro(u, ui.ButtonBase(u.Key(key)).Height(controlSize(u, 34)).MinWidth(controlSize(u, 0)).
 		Padding(0, 10).Gap(5).Radius(theme.RadiusGroup).AlignItems(ui.Center).Justify(ui.Center).
 		Border(1, p.BorderStrong).Label(label).Disabled(disabled))
 	col := p.TextPrimary
@@ -1015,7 +1015,7 @@ func (c *Controller) renderServerInfoTabs(u *ui.Context, p theme.Palette) {
 		for idx, label := range serverTabs {
 			label = trUI(label)
 			active := c.ServerInfoPanel == idx
-			btn := applyPressMicro(ui.ButtonBase(u.Key(idx)).Label(label).Selected(active).Shrink(0).
+			btn := applyPressMicro(u, ui.ButtonBase(u.Key(idx)).Label(label).Selected(active).Shrink(0).
 				Height(controlSize(u, 28)).Padding(0, 11).Radius(theme.RadiusGroup).AlignItems(ui.Center))
 			ink := p.TextSecondary
 			switch {

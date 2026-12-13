@@ -55,8 +55,10 @@ const (
 )
 
 type HTTPError struct {
-	StatusCode int
-	operation  string
+	StatusCode    int
+	Code          string
+	ServerMessage string // untrusted; never include in Error() or display it verbatim
+	operation     string
 }
 
 func (e *HTTPError) Error() string {

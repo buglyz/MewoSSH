@@ -41,7 +41,7 @@ func renderAssetSelect(u *ui.Context, p theme.Palette, key, label, fallback stri
 				break
 			}
 		}
-		btn := applyPressMicro(selectBox.Trigger.Label(label).Height(36).Padding(0, 11).Radius(8).
+		btn := applyPressMicro(u, selectBox.Trigger.Label(label).Height(36).Padding(0, 11).Radius(8).
 			Background(p.SubSheet).Border(1, p.BorderStrong).FillWidth().AlignItems(ui.Center).
 			Disabled(disabled || len(choices) == 0))
 		fg := p.TextPrimary
@@ -84,7 +84,7 @@ func assetAction(u *ui.Context, p theme.Palette, key, label string, primary, dan
 	} else if danger {
 		fg = p.Vermilion
 	}
-	btn := applyPressMicro(ui.ButtonBase(u.Key(key)).Label(label).Height(controlSize(u, 30)).Padding(0, 11).Gap(6).
+	btn := applyPressMicro(u, ui.ButtonBase(u.Key(key)).Label(label).Height(controlSize(u, 30)).Padding(0, 11).Gap(6).
 		Radius(7).Background(bg).Border(1, p.BorderSubtle).AlignItems(ui.Center).Disabled(busy))
 	if busy {
 		btn.Opacity(0.58)
@@ -180,7 +180,7 @@ func (c *Controller) renderSidebarKeyGroups(u *ui.Context, p theme.Palette, done
 	ui.Column(u.Key("sidebar-key-groups")).FillWidth().Gap(2).Transition(theme.TransCollapseVertical()).Children(func() {
 		ui.Row(u).Padding(0, 8, 4, 8).AlignItems(ui.Center).Children(func() {
 			ui.Text(u, trUI("密钥分组")).FontSize(11).FontWeight(500).TextColor(p.TextMuted).Grow(1)
-			add := applyPressMicro(ui.ButtonBase(u.Key("sidebar-key-group-add")).
+			add := applyPressMicro(u, ui.ButtonBase(u.Key("sidebar-key-group-add")).
 				MinWidth(controlSize(u, 20)).MinHeight(controlSize(u, 20)).
 				Padding(2, 4).Radius(4).Label(trUI("新建密钥分组")).Tooltip(trUI("新建密钥分组")))
 			if add.Pressed() || add.Hovered() || add.FocusVisible() {

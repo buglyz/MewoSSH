@@ -173,15 +173,16 @@ func TestP3SyncConfigVaultOnly(t *testing.T) {
 	})
 	c, posted := p3Controller(t)
 	objects := p3WebDAV(t)
-	detach := func() {
+	switchTo := func(choice SyncBackendChoice) {
 		t.Helper()
-		c.requestDetachSync()
-		if c.PendingCloseGuard == nil {
-			t.Fatal("changing an initialized destination must first offer detachment")
+		c.SetSyncBackend(choice)
+		if c.PendingCloseGuard != nil || c.SyncSettings.Backend != choice {
+			t.Fatal("switch should select the requested backend immediately")
 		}
-		c.PendingCloseGuard.OnConfirm()
-		c.PendingCloseGuard = nil
 		p3Wait(t, c, posted)
+		if c.SyncSettings.Associated || c.syncCfg.Backend != mewosync.BackendMode(choice) {
+			t.Fatal("new destination inherited the old cursor")
+		}
 	}
 	c.SyncSettings.S3SecretInput = s3Secret
 	c.SaveS3SyncConfigAsync(objects.URL, "us-east-1", "fixture", "p3", "fixture-access-id", s3Secret, true)
@@ -196,14 +197,14 @@ func TestP3SyncConfigVaultOnly(t *testing.T) {
 		t.Fatal("saving an empty S3 password did not retain the Vault reference")
 	}
 
-	detach()
+	switchTo(SyncBackendWebDAV)
 	c.SyncSettings.WebDAVPassInput = davPass
 	c.SaveWebDAVSyncConfigAsync(objects.URL+"/dav", "fixture-user", davPass)
 	if c.SyncSettings.WebDAVPassInput != "" {
 		t.Fatal("WebDAV save retained the write-only input")
 	}
 	p3Wait(t, c, posted)
-	detach()
+	switchTo(SyncBackendMewoCloud)
 	c.DirectMewoCloudRegisterAsync(srv.URL, p3Email, loginPass, "P3 Fixture")
 	p3Wait(t, c, posted)
 	if !c.SyncSettings.SignedIn || !c.SyncSettings.SyncUnlocked || !c.SyncSettings.WebDAVHasPass || len(c.SyncSettings.Devices) != 2 {
@@ -296,6 +297,8 @@ func TestP3SyncDirectAuthFromOff(t *testing.T) {
 			} else {
 				p3Must(t, tt.Click("登录账号"))
 			}
+			p3Apply(t, posted) // account capabilities
+			tt.Frame()
 			fillAuthTestField(t, tt, "邮箱", " "+p3Email+" ")
 			if test.name == "register" {
 				fillAuthTestField(t, tt, "显示名称（可选）", " "+displayName+" ")
@@ -402,6 +405,7 @@ func TestP3SyncDirectAuthHTTPFeedback(t *testing.T) {
 			c, posted := p3Controller(t)
 			c.OpenSyncSettingsPage()
 			c.OpenAuthModal(test.route == "register")
+			p3Apply(t, posted)
 			tt := ui.NewTesterWith(c.View, 920, 620, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 			fillAuthTestField(t, tt, "邮箱", p3Email)
 			fillAuthTestField(t, tt, "密码", password)
@@ -475,11 +479,9 @@ func TestP3SyncVaultWrappingKeySurvivesDetachment(t *testing.T) {
 		t.Fatal("the wrapping key is not protected by the vault")
 	}
 	c.requestDetachSync()
-	if c.PendingCloseGuard == nil {
-		t.Fatal("detaching must require confirmation")
+	if c.PendingCloseGuard != nil {
+		t.Fatal("detachment should execute without confirmation")
 	}
-	c.PendingCloseGuard.OnConfirm()
-	c.PendingCloseGuard = nil
 	p3Wait(t, c, posted)
 	if c.SyncSettings.Associated || c.SyncSettings.SyncUnlocked || c.SyncSettings.Backend != SyncBackendOff {
 		t.Fatal("detaching did not stop and disassociate the original target")
@@ -490,6 +492,50 @@ func TestP3SyncVaultWrappingKeySurvivesDetachment(t *testing.T) {
 	p3Must(t, err)
 	if reopened != env || !c.SyncSettings.SyncUnlocked || !c.SyncSettings.Associated {
 		t.Fatal("reconnecting this profile did not reopen the original remote data")
+	}
+}
+
+func TestP3LastSyncSurvivesRestartAndBackendChange(t *testing.T) {
+	ctx := t.Context()
+	dav := p3WebDAV(t)
+	c, posted := p3Controller(t)
+	c.SaveWebDAVSyncConfigAsync(dav.URL, "fixture-user", "fixture-password")
+	p3Wait(t, c, posted)
+	c.SyncNowAsync()
+	p3Wait(t, c, posted)
+	first := c.SyncSettings.LastSyncRecord
+	if first.AtMS == 0 || first.Outcome != "success" || first.Backend != "webdav" || !first.SnapshotCreated || first.SnapshotID == "" {
+		t.Fatalf("missing manual sync record: %+v", first)
+	}
+	c.RefreshSyncStateAsync()
+	p3Wait(t, c, posted)
+	if c.SyncSettings.LastSyncRecord != first {
+		t.Fatal("refresh changed the record")
+	}
+	dav.Close()
+	c.SyncNowAsync()
+	p3WaitForJob(t, c, posted)
+	last := c.SyncSettings.LastSyncRecord
+	if last.Outcome != "error" || last.AtMS < first.AtMS || strings.Contains(last.Summary, dav.URL) {
+		t.Fatalf("missing or unsafe failure record: %+v", last)
+	}
+	c.SetSyncBackend(SyncBackendOff)
+	if c.SyncSettings.Backend != SyncBackendOff || c.PendingCloseGuard != nil {
+		t.Fatal("switching off should be immediate")
+	}
+	p3Wait(t, c, posted)
+	c.SetSyncBackend(SyncBackendMewoCloud)
+	p3Wait(t, c, posted)
+	c.syncVaultLocked()
+	if c.SyncSettings.LastSyncRecord != last {
+		t.Fatal("lost last sync on backend change or vault lock")
+	}
+	c.Close()
+	reopened, err := NewController(ctx, c.DataDir)
+	p3Must(t, err)
+	defer reopened.Close()
+	if reopened.SyncSettings.LastSyncRecord != last || reopened.SyncSettings.Backend != SyncBackendMewoCloud {
+		t.Fatal("profile hydration did not restore the last sync independently of backend")
 	}
 }
 
@@ -987,7 +1033,13 @@ func TestP3SyncSSEAutoSync(t *testing.T) {
 		t.Fatal("SSE should refresh the remote badge without pulling when auto-sync is off")
 	}
 	c.SetSyncAutoSync(true)
+	if !c.SyncSettings.AutoSync || c.PendingCloseGuard != nil {
+		t.Fatal("auto-sync should switch on immediately")
+	}
 	p3Wait(t, c, posted)
+	if last := c.SyncSettings.LastSyncRecord; last.Outcome != "success" || !last.SnapshotCreated || last.ServerRev != head.Load() {
+		t.Fatalf("missing automatic sync record: %+v", last)
+	}
 	if c.syncSSECancel == nil || !c.SyncSettings.AutoSync || !c.SyncSettings.SyncUnlocked {
 		t.Fatal("auto sync did not start after normal login and opt-in")
 	}
@@ -1086,6 +1138,16 @@ func TestP3SyncControllerBatchStrategies(t *testing.T) {
 	}
 
 	makeConflicts(2022, 2222, 16, 18)
+	last := a.SyncSettings.LastSyncRecord
+	if last.Outcome != "conflict" || last.ConflictCount != 2 {
+		t.Fatalf("missing conflict result: %+v", last)
+	}
+	a.SetSyncBackend(SyncBackendS3)
+	p3WaitForJob(t, a, aPosted)
+	if !a.SyncSettings.StatusIsError || a.SyncSettings.Backend != SyncBackendWebDAV ||
+		a.PendingCloseGuard != nil || a.SyncSettings.LastSyncRecord != last || a.SyncSettings.ConflictCount != 2 {
+		t.Fatal("switch failed to protect unmerged records or changed the latest sync result")
+	}
 	a.requestResolveAllSyncConflicts("use_remote")
 	if a.PendingCloseGuard == nil || a.SyncSettings.Syncing || p3Connection(t, a.Store, host.ID).Port != 2022 {
 		t.Fatal("batch cloud overwrite was not gated on confirmation")
@@ -1123,6 +1185,11 @@ func TestP3SyncControllerBatchStrategies(t *testing.T) {
 	// The history entry still restores its local copy if the server goes
 	// offline right before the user confirms the rollback.
 	dav.Close()
+	a.SetSyncBackend(SyncBackendS3)
+	p3Wait(t, a, aPosted)
+	if len(st.LocalSnapshots) == 0 || st.LocalSnapshots[0].CloudMirrorID != protectionID {
+		t.Fatal("switch pruned the latest local protection snapshot")
+	}
 	a.requestRestoreSyncSnapshot(protectionID)
 	a.PendingCloseGuard.OnConfirm()
 	a.PendingCloseGuard = nil

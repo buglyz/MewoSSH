@@ -317,7 +317,7 @@ func renderSnippetCategories(u *ui.Context, st *SnippetDrawerState, cb SnippetPa
 }
 
 func renderSnippetCategory(u *ui.Context, p theme.Palette, key, label string, active bool) bool {
-	pill := applyPressMicro(ui.ButtonBase(u.Key(key)).Label(label).Selected(active).
+	pill := applyPressMicro(u, ui.ButtonBase(u.Key(key)).Label(label).Selected(active).
 		MinWidth(controlSize(u, 0)).Height(controlSize(u, 26)).Padding(0, 10).Radius(7).AlignItems(ui.Center))
 	ink := p.TextSecondary
 	if active {
@@ -387,7 +387,7 @@ func renderSnippetFavoriteButton(u *ui.Context, p theme.Palette, sn core.Snippet
 		label, star, ink = trUI("取消收藏"), "★", p.Accent
 	}
 	size := controlSize(u, 30)
-	button := applyPressMicro(ui.ButtonBase(u.Key("snippet-fav-"+sn.ID)).Label(label).Tooltip(label).Selected(sn.Favorite).
+	button := applyPressMicro(u, ui.ButtonBase(u.Key("snippet-fav-"+sn.ID)).Label(label).Tooltip(label).Selected(sn.Favorite).
 		Size(size, size).Shrink(0).Radius(7).AlignItems(ui.Center).Justify(ui.Center).
 		Disabled(busy || sn.ID == "" || toggle == nil))
 	if button.Pressed() || sn.Favorite {
@@ -566,7 +566,7 @@ func renderSnippetTargets(u *ui.Context, st *SnippetDrawerState, cb SnippetPanel
 		for _, target := range cb.Targets {
 			// Session IDs are unique. Endpoint and title are already display-safe.
 			checked := target.Connected && st.TargetSessionIDs[target.ID]
-			row := applyPressMicro(ui.ButtonBase(u.Key("target:"+target.ID)).Role(ui.RoleCheckBox).
+			row := applyPressMicro(u, ui.ButtonBase(u.Key("target:"+target.ID)).Role(ui.RoleCheckBox).
 				Label(target.Title).Checked(checked).Disabled(!target.Connected || target.ID == "").DimDisabled(false).
 				MinHeight(controlSize(u, 40)).Padding(5, 10).Gap(8).AlignItems(ui.Center).FillWidth().Radius(7))
 			if checked {
@@ -615,7 +615,7 @@ const snippetDangerHeight float32 = 48
 func renderSnippetDangerAck(u *ui.Context, p theme.Palette, st *SnippetDrawerState, dangerous bool) {
 	label := trUI("我已核对命令和目标会话")
 	ui.Column(u).Padding(0, 16, 8, 16).FillWidth().Children(func() {
-		ack := applyPressMicro(ui.ButtonBase(u.Key("snippet-danger-ack")).Role(ui.RoleCheckBox).
+		ack := applyPressMicro(u, ui.ButtonBase(u.Key("snippet-danger-ack")).Role(ui.RoleCheckBox).
 			Checked(st.DangerAck).Label(label).Disabled(st.Busy).Height(snippetDangerHeight).
 			Padding(0, 10).Gap(8).AlignItems(ui.Center).FillWidth().Radius(8).
 			Background(p.VermilionSoft).Border(1, p.Vermilion).FocusRingColor(p.Vermilion))

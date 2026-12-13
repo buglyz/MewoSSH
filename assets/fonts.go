@@ -25,17 +25,25 @@ var jbMonoRegularTTF []byte
 //go:embed fonts/JetBrainsMonoNerdFontMono-Regular.ttf
 var jbNerdMonoRegularTTF []byte
 
-var registerOnce sync.Once
+var desktopOnce, scAliasOnce sync.Once
 
-// RegisterFonts registers embedded interface, editor, and terminal faces globally.
-func RegisterFonts() {
-	registerOnce.Do(func() {
-		// mygo lists each registered family only under the name it was given.
-		for _, fam := range []string{"HarmonyOS Sans", "HarmonyOS Sans SC"} {
-			_ = ui.RegisterFont(harmonyRegularTTF, fam)
-			_ = ui.RegisterFont(harmonyBoldTTF, fam)
-		}
+// RegisterDesktopFonts loads each embedded face once. All desktop stacks use
+// HarmonyOS Sans first; the SC name remains a system fallback in those stacks.
+func RegisterDesktopFonts() {
+	desktopOnce.Do(func() {
+		_ = ui.RegisterFont(harmonyRegularTTF, "HarmonyOS Sans")
+		_ = ui.RegisterFont(harmonyBoldTTF, "HarmonyOS Sans")
 		_ = ui.RegisterFont(jbMonoRegularTTF, "JetBrains Mono")
 		_ = ui.RegisterFont(jbNerdMonoRegularTTF, TerminalFontName)
+	})
+}
+
+// RegisterFonts also exposes the legacy named alias for family pickers and
+// gallery callers. MyGo lists only names explicitly passed to RegisterFont.
+func RegisterFonts() {
+	RegisterDesktopFonts()
+	scAliasOnce.Do(func() {
+		_ = ui.RegisterFont(harmonyRegularTTF, "HarmonyOS Sans SC")
+		_ = ui.RegisterFont(harmonyBoldTTF, "HarmonyOS Sans SC")
 	})
 }

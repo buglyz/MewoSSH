@@ -40,8 +40,11 @@ var (
 		Oklab:  true,
 	}
 	AnimSettingsControl = ui.Animation{
-		Spring: ui.SpringOptions{Duration: 220 * time.Millisecond, Bounce: 0.12},
+		Spring: ui.SpringOptions{Duration: 210 * time.Millisecond, Bounce: 0.16},
 		Oklab:  true,
+	}
+	AnimPress = ui.Animation{
+		Spring: ui.SpringOptions{Duration: DurMicro, Bounce: 0.02},
 	}
 )
 

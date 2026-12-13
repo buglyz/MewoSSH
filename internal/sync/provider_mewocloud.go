@@ -6,12 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+
+	"mewossh/internal/vault"
 )
 
 type MewoCloudProvider struct {
@@ -125,14 +128,76 @@ func (p *MewoCloudProvider) json(ctx context.Context, method, route, op string, 
 		return err
 	}
 	if res.StatusCode != status {
-		res.Body.Close()
-		return &HTTPError{res.StatusCode, op}
+		return cloudHTTPError(res, op)
 	}
 	limit := int64(maxResponseBytes)
 	if method == http.MethodGet && strings.HasPrefix(route, "snapshots/") {
 		limit = maxSnapshotJSONBytes
 	}
 	return readJSON(ctx, res, op, out, limit)
+}
+
+func cloudHTTPError(res *http.Response, op string) *HTTPError {
+	defer res.Body.Close()
+	err := &HTTPError{StatusCode: res.StatusCode, operation: op}
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.NewDecoder(io.LimitReader(res.Body, 16<<10)).Decode(&body) == nil {
+		err.Code = body.Error.Code
+		err.ServerMessage = vault.SanitizeLogText(body.Error.Message)
+	}
+	return err
+}
+
+func (p *MewoCloudProvider) GetAuthConfig(ctx context.Context) (AuthConfig, error) {
+	var out AuthConfig
+	err := p.json(ctx, http.MethodGet, "auth/config", "MewoCloud 登录配置", false, http.StatusOK, nil, &out)
+	return out, err
+}
+
+func (p *MewoCloudProvider) SendEmailCode(ctx context.Context, email, purpose string, captcha *CaptchaPayload) (EmailCodeResponse, error) {
+	var out EmailCodeResponse
+	body := struct {
+		Email   string          `json:"email"`
+		Purpose string          `json:"purpose"`
+		Captcha *CaptchaPayload `json:"captcha,omitempty"`
+	}{email, purpose, captcha}
+	err := p.json(ctx, http.MethodPost, "auth/email/send-code", "MewoCloud 发送验证码", false, http.StatusOK, body, &out)
+	return out, err
+}
+
+func (p *MewoCloudProvider) VerifyEmailCode(ctx context.Context, email, code, purpose string) (EmailVerifyResponse, error) {
+	var out EmailVerifyResponse
+	body := map[string]string{"email": email, "code": code, "purpose": purpose}
+	err := p.json(ctx, http.MethodPost, "auth/email/verify", "MewoCloud 验证邮箱", false, http.StatusOK, body, &out)
+	return out, err
+}
+
+func (p *MewoCloudProvider) CreateCaptchaChallenge(ctx context.Context, purpose string) (CaptchaChallenge, error) {
+	var out CaptchaChallenge
+	err := p.json(ctx, http.MethodPost, "auth/captcha/challenge", "MewoCloud 创建安全验证", false, http.StatusCreated,
+		map[string]string{"purpose": purpose}, &out)
+	if err == nil && !safeSegment(out.ChallengeID) {
+		return CaptchaChallenge{}, ErrInvalidRemote
+	}
+	return out, err
+}
+
+func (p *MewoCloudProvider) GetCaptchaStatus(ctx context.Context, challengeID string) (CaptchaStatus, error) {
+	var out CaptchaStatus
+	err := p.json(ctx, http.MethodGet, "auth/captcha/status", "MewoCloud 安全验证", false, http.StatusOK, nil, &out,
+		url.Values{"challenge": {challengeID}})
+	return out, err
+}
+
+func (p *MewoCloudProvider) GetBillingPlan(ctx context.Context) (BillingPlanInfo, error) {
+	var out BillingPlanInfo
+	err := p.json(ctx, http.MethodGet, "billing/plan", "MewoCloud 套餐", true, http.StatusOK, nil, &out)
+	return out, err
 }
 
 type deviceRequest struct {
@@ -145,19 +210,28 @@ type loginRequest struct {
 	Password   string `json:"password"`
 	RememberMe bool   `json:"remember_me"`
 	deviceRequest
+	AuthOptions
 }
 
 func (p *MewoCloudProvider) Register(ctx context.Context, email, password, displayName, deviceName, os string) (AuthSession, error) {
+	return p.RegisterWithOptions(ctx, email, password, displayName, deviceName, os, AuthOptions{})
+}
+
+func (p *MewoCloudProvider) RegisterWithOptions(ctx context.Context, email, password, displayName, deviceName, os string, opts AuthOptions) (AuthSession, error) {
 	body := struct {
 		loginRequest
 		DisplayName string `json:"display_name"`
-	}{loginRequest{email, password, true, deviceRequest{deviceName, os}}, displayName}
+	}{loginRequest{email, password, true, deviceRequest{deviceName, os}, opts}, displayName}
 	return p.startSession(ctx, "auth/register", "MewoCloud 注册", http.StatusCreated, body)
 }
 
 func (p *MewoCloudProvider) Login(ctx context.Context, email, password, deviceName, os string) (AuthSession, error) {
+	return p.LoginWithOptions(ctx, email, password, deviceName, os, AuthOptions{})
+}
+
+func (p *MewoCloudProvider) LoginWithOptions(ctx context.Context, email, password, deviceName, os string, opts AuthOptions) (AuthSession, error) {
 	return p.startSession(ctx, "auth/login", "MewoCloud 登录", http.StatusOK,
-		loginRequest{email, password, true, deviceRequest{deviceName, os}})
+		loginRequest{email, password, true, deviceRequest{deviceName, os}, opts})
 }
 
 func (p *MewoCloudProvider) ExchangeDesktopCode(ctx context.Context, code, verifier, deviceName, os string) (AuthSession, error) {
@@ -356,7 +430,7 @@ func (p *MewoCloudProvider) SubscribeEvents(ctx context.Context) (<-chan SyncEve
 	}
 	if res.StatusCode != http.StatusOK {
 		res.Body.Close()
-		return nil, &HTTPError{res.StatusCode, op}
+		return nil, &HTTPError{StatusCode: res.StatusCode, operation: op}
 	}
 	mediaType, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	if mediaType != "text/event-stream" {

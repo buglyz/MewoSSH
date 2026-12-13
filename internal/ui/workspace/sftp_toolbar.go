@@ -17,7 +17,7 @@ func sftpToolButton(u *ui.Context, p theme.Palette, key, label string, icon *ui.
 }
 
 func sizedSFTPButton(u *ui.Context, p theme.Palette, key, label string, icon *ui.SVG, size float32, text, active, disabled bool) ui.Element {
-	btn := applyPressMicro(ui.ButtonBase(u.Key(key)).MinWidth(size).Height(size).Padding(0, 6).
+	btn := applyPressMicro(u, ui.ButtonBase(u.Key(key)).MinWidth(size).Height(size).Padding(0, 6).
 		Gap(5).Radius(6).Justify(ui.Center).AlignItems(ui.Center).Label(label).Tooltip(label).Disabled(disabled).Selected(active))
 	col := p.TextSecondary
 	switch {
@@ -128,7 +128,7 @@ func (c *Controller) renderSFTPToolbar(u *ui.Context, p theme.Palette, tab *Sess
 				if display == "" {
 					display = placeholder
 				}
-				btn := applyPressMicro(ui.ButtonBase(u.Key(key+"path")).Grow(1).MinWidth(0).Height(size).
+				btn := applyPressMicro(u, ui.ButtonBase(u.Key(key+"path")).Grow(1).MinWidth(0).Height(size).
 					Padding(0, 8).Gap(6).Radius(6).AlignItems(ui.Center).Clip().
 					Background(p.SubSheet).Border(1, p.BorderSubtle).
 					Label(trUI("编辑路径")).Tooltip(display).Disabled(unavailable))

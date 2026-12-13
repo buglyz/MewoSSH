@@ -142,6 +142,7 @@ func TestAuthModalNetworkErrorRetainsEmailForRetry(t *testing.T) {
 	c, posted := p3Controller(t)
 	c.OpenSyncSettingsPage()
 	c.OpenAuthModal(false)
+	p3Apply(t, posted)
 	tt := ui.NewTesterWith(c.View, 920, 620, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	fillAuthTestField(t, tt, "邮箱", p3Email)
 	fillAuthTestField(t, tt, "密码", "local-only-password-fixture")

@@ -89,7 +89,7 @@ func (c *Controller) canDockFilesRight(u *ui.Context, tab *SessionTab) bool {
 // These buttons keep the same visual vocabulary as the desktop chrome but
 // get a complete finger target and a name independent of the icon.
 func compactIconButton(u *ui.Context, p theme.Palette, key, label string, icon *ui.SVG, selected bool) ui.Element {
-	b := applyPressMicro(ui.ButtonBase(u.Key(key)).Size(compactControlSize, compactControlSize).
+	b := applyPressMicro(u, ui.ButtonBase(u.Key(key)).Size(compactControlSize, compactControlSize).
 		Shrink(0).Radius(8).Label(label).Tooltip(label).Selected(selected))
 	fg := p.TextSecondary
 	if b.Pressed() || selected {
@@ -312,8 +312,10 @@ func (c *Controller) renderCompactHostRow(u *ui.Context, p theme.Palette, bg ui.
 		connect := ui.ButtonBase(u.Key("compact-connect-"+cn.ID)).Label(trUI("连接主机 ")+name).Background(ui.Transparent).
 			AccessSelected(selected).Grow(1).MinWidth(0).MinHeight(compactControlSize).Padding(5, 8).
 			Gap(8).Radius(7).AlignItems(ui.Center).FocusRingColor(p.Accent)
+		pressed := connect.Pressed() || card.Pressed()
+		applyCardPressMicro(u, card, pressed, p.Accent)
 		switch {
-		case connect.Pressed() || card.Pressed():
+		case pressed:
 			card.Background(p.RowSelect.Mix(p.Accent, 0.08))
 		case selected:
 			card.Background(p.RowSelect)
@@ -338,7 +340,7 @@ func (c *Controller) renderCompactHostRow(u *ui.Context, p theme.Palette, bg ui.
 		size := controlSize(u, 34)
 		c.renderHostNewConnectionButton(u, p, cn, idx, name, size, size)
 		menu := ui.MenuBase(u.Key("compact-host-menu-"+cn.ID), open)
-		trigger := applyPressMicro(menu.Trigger.Size(compactControlSize, compactControlSize).Shrink(0).
+		trigger := applyPressMicro(u, menu.Trigger.Size(compactControlSize, compactControlSize).Shrink(0).
 			Label(trUI("主机操作 ") + name).Radius(7).AlignItems(ui.Center).Justify(ui.Center))
 		if trigger.Hovered() || trigger.Pressed() || *open {
 			trigger.Background(p.Hover)

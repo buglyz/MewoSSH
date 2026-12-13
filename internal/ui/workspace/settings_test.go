@@ -18,6 +18,7 @@ import (
 )
 
 func TestSettingsModalFixedSizeAcrossAllPages(t *testing.T) {
+	routeP3Cloud(t, p3Cloud(t, nil).URL)
 	assets.RegisterFonts()
 	for _, size := range []struct {
 		w, h int
@@ -389,6 +390,52 @@ func TestSettingsModalOpenSpringAndInternalAnimations(t *testing.T) {
 	for _, label := range []string{"展开侧栏", "精简图标栏"} {
 		if style, ok := compact.AccessByRole(ui.RoleButton, label); !ok || style.Offscreen || style.Bounds.W < 60 {
 			t.Fatalf("compact navigation style %q is clipped: %+v", label, style)
+		}
+	}
+}
+
+func TestPressFeedbackAndReducedMotion(t *testing.T) {
+	for _, card := range []bool{false, true} {
+		tt := ui.NewTester(func(u *ui.Context) {
+			ui.Box(u).Fill().Center().Background(ui.Hex("#111111")).Children(func() {
+				b := ui.ButtonBase(u.Key("press-target")).Label("Target").Size(300, 44).Background(ui.Hex("#FFFFFF"))
+				if card {
+					applyCardPressMicro(u, b, b.Pressed(), ui.Hex("#FFFFFF"))
+				} else {
+					applyPressMicro(u, b)
+				}
+			})
+		}, 340, 80)
+		width := func() int {
+			img, n := tt.Image(), 0
+			for x := 0; x < 340; x++ {
+				if img.RGBAAt(x, 40).R > 120 {
+					n++
+				}
+			}
+			return n
+		}
+		rest := width()
+		tt.Press(170, 40)
+		tt.Advance(155 * time.Millisecond)
+		pressed := width()
+		scale := 0.965
+		if card {
+			scale = 0.988
+		}
+		if rest != 300 || math.Abs(float64(pressed)-scale*float64(rest)) > 1.5 {
+			t.Fatalf("card=%t, resting/pressed painted widths: %d/%d", card, rest, pressed)
+		}
+		tt.Release(170, 40)
+		tt.Advance(300 * time.Millisecond)
+		if width() != rest {
+			t.Fatal("release did not spring back to the original width")
+		}
+		tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+		tt.Press(170, 40)
+		tt.Advance(155 * time.Millisecond)
+		if width() != rest {
+			t.Fatal("reduced motion should retain the pressed color without scaling")
 		}
 	}
 }

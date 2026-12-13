@@ -141,7 +141,7 @@ func renderMultiImportSource(u *ui.Context, st *MultiImportModalState, cb MultiI
 			for _, source := range multiImportSources {
 				label := multiImportSourceBadge(source)
 				selected := active == source
-				chip := applyPressMicro(ui.ButtonBase(u.Key(source)).Label(label).Selected(selected).
+				chip := applyPressMicro(u, ui.ButtonBase(u.Key(source)).Label(label).Selected(selected).
 					Height(controlSize(u, 28)).MinWidth(controlSize(u, 0)).Padding(0, 7).
 					Radius(6).AlignItems(ui.Center).Justify(ui.Center))
 				ink := p.TextSecondary
@@ -218,7 +218,7 @@ func renderMultiImportWarnings(u *ui.Context, st *MultiImportModalState, cb Mult
 	p := cb.Palette
 	label := fmt.Sprintf(trUI("%d 条导入提示"), len(st.Warnings))
 	ui.Column(u).FillWidth().Radius(8).Background(p.SubSheet).Children(func() {
-		disclosure := applyPressMicro(ui.ButtonBase(u.Key("multi-import-warnings")).Role(ui.RoleDisclosure).
+		disclosure := applyPressMicro(u, ui.ButtonBase(u.Key("multi-import-warnings")).Role(ui.RoleDisclosure).
 			Label(label).Expanded(st.warningsExpanded).Height(controlSize(u, 33)).
 			Padding(0, 10).Radius(8).Gap(7).FillWidth().AlignItems(ui.Center))
 		if disclosure.Hovered() {
@@ -284,7 +284,7 @@ func renderMultiImportCandidates(u *ui.Context, st *MultiImportModalState, cb Mu
 		FillWidth().Height(min(322, float32(len(st.Candidates))*(rowHeight+4))).Rows(func(item ui.ListRow) {
 		candidate := &st.Candidates[item.Index]
 		name, group, endpoint := multiImportDisplay(candidate.Session, cb.PrivacyMask)
-		row := applyPressMicro(ui.ButtonBase(u.Key("multi-import-candidate")).Role(ui.RoleCheckBox).
+		row := applyPressMicro(u, ui.ButtonBase(u.Key("multi-import-candidate")).Role(ui.RoleCheckBox).
 			Label(name).Checked(candidate.Selected).Disabled(busy).Height(rowHeight).MarginBottom(4).
 			FillWidth().Padding(0, 10).Gap(8).Radius(8).AlignItems(ui.Center))
 		switch {

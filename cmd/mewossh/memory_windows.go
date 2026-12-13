@@ -21,7 +21,7 @@ const (
 
 // A zero budget lets Windows manage residency during memory-intensive work.
 func desktopBudget(c *workspace.Controller) (terminals int, budget uintptr) {
-	unrestricted := c.Splash.Active || c.VaultBusy || c.BackupModal.Busy ||
+	unrestricted := c.VaultBusy || c.BackupModal.Busy ||
 		c.ImportingKeyBusy || c.KeyModal.Busy || c.SyncSettings.BusyUnlock || c.SyncSettings.Syncing
 	for _, tab := range c.Sessions {
 		if tab.State == workspace.SessionConnected {
@@ -80,6 +80,10 @@ func desktopContent(c *workspace.Controller) *ui.Content {
 	}
 	var ws workingSet
 	windows.GetProcessWorkingSetSizeEx(windows.CurrentProcess(), &ws.minimum, &ws.maximum, &ws.flags)
+	// Hidden launches may not paint a frame until the window is shown.
+	// Apply the normal hub budget before allocating the native surface.
+	_, initialBudget := desktopBudget(c)
+	ws.update(initialBudget)
 
 	// Observe pane lifetimes on the main thread, including reconnects. A burst
 	// of closes gets one collection after the old view has been unmounted.
