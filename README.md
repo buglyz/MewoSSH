@@ -9,12 +9,8 @@
 <h4 align="center">纯 Go 原生 GPU 渲染的桌面 SSH、SFTP 与主机监控工作台。</h4>
 
 <p align="center">
-  <a href="https://github.com/znc15/MewoSSH/releases">
-    <img src="https://img.shields.io/badge/release-v2.0.12-10b981?style=flat-square" alt="Release v2.0.12">
-  </a>
-  <a href="https://ssh.mewoo.us/#download">
-    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-27272a?style=flat-square" alt="Windows macOS Linux">
-  </a>
+  <a href="https://github.com/znc15/MewoSSH/releases"><img src="https://img.shields.io/badge/release-v2.0.12-10b981?style=flat-square" alt="Release v2.0.12"></a>
+  <a href="https://ssh.mewoo.us/#download"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-27272a?style=flat-square" alt="Windows macOS Linux"></a>
   <img src="https://img.shields.io/badge/Go-1.27%2B-00add8?style=flat-square" alt="Go 1.27+">
   <img src="https://img.shields.io/badge/runtime-Zero%20Electron-059669?style=flat-square" alt="Zero Electron">
 </p>
