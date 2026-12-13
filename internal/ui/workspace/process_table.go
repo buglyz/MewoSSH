@@ -267,7 +267,7 @@ func (c *Controller) renderProcessTable(u *ui.Context, p theme.Palette, tab *Ses
 		end := min(start+perPage, n)
 		renderServerTable(u, p, "srv-procs", cols, s.rows[start:end], &s.order, func(proc *monitor.Process) {
 			enabled := target.CanEnd(*proc) && s.cancel == nil && s.list != nil
-			b := ui.ButtonBase(u.Key(proc.PID)).Height(min(controlSize(u, 26), 38)).FillWidth().Radius(6).Justify(ui.Start).AlignItems(ui.Center).Label(fmt.Sprintf(trUI("结束进程 %d"), proc.PID)).Disabled(!enabled)
+			b := applyPressMicro(u, ui.ButtonBase(u.Key(proc.PID)).Height(min(controlSize(u, 26), 38)).FillWidth().Radius(6).Center().Label(fmt.Sprintf(trUI("结束进程 %d"), proc.PID)).Disabled(!enabled))
 			ink := p.TextMuted
 			if enabled {
 				ink = p.TextSecondary

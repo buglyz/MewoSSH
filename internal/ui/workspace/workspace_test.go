@@ -1334,8 +1334,48 @@ func TestServerTablesSortAndFill(t *testing.T) {
 			t.Fatalf("%s and %s should share the left edge: %+v / %+v", title, value, header, cell)
 		}
 	}
-	for _, pair := range [][2]string{{"PID", "1101"}, {"用户", "alice"}, {"CPU %", "9.1%"}, {"内存 %", "28.0%"}, {"进程名", "alpha"}, {"操作", "结束"}} {
+	for _, pair := range [][2]string{{"PID", "1101"}, {"用户", "alice"}, {"CPU %", "9.1%"}, {"内存 %", "28.0%"}, {"进程名", "alpha"}} {
 		leftAligned(pair[0], pair[1])
+	}
+	if opHead, ok := tt.Find("操作"); !ok {
+		t.Fatal("action column header not found")
+	} else if endTxt, ok := tt.Find("结束"); !ok {
+		t.Fatal("process end label not found")
+	} else if endBtn, ok := tt.AccessByRole(ui.RoleButton, "结束进程 1101"); !ok {
+		t.Fatal("process end button not found")
+	} else {
+		if math.Abs(float64((endTxt.X+endTxt.W/2)-(endBtn.Bounds.X+endBtn.Bounds.W/2))) > 1.0 {
+			t.Fatalf("end label %+v not horizontally centered inside button %+v", endTxt, endBtn.Bounds)
+		}
+		if math.Abs(float64((opHead.X+opHead.W/2)-(endBtn.Bounds.X+endBtn.Bounds.W/2))) > 1.0 {
+			t.Fatalf("action header %+v not centered over action button %+v", opHead, endBtn.Bounds)
+		}
+	}
+	// Verify the active sorted column header ("按 CPU") keeps dark surface contrast (no solid accent fill covering text).
+	clickTaskDialogControl(t, tt, "按 CPU")
+	if cpuHead, ok := tt.AccessByRole(ui.RoleButton, "按 CPU"); !ok {
+		t.Fatal("CPU sort header button not found")
+	} else {
+		if !cpuHead.Checked && !cpuHead.Selected {
+			t.Fatalf("CPU sort header should expose active selected state: %+v", cpuHead)
+		}
+		img := tt.Image()
+		b := cpuHead.Bounds
+		darkBg, accentInk := 0, 0
+		for y := int(b.Y) + 2; y < int(b.Y+b.H)-2; y++ {
+			for x := int(b.X) + 2; x < int(b.X+b.W)-2; x++ {
+				px := img.RGBAAt(x, y)
+				if px.R < 60 && px.G < 60 && px.B < 70 {
+					darkBg++
+				}
+				if px.G > 130 || px.B > 150 {
+					accentInk++
+				}
+			}
+		}
+		if darkBg < 200 || accentInk < 15 {
+			t.Fatalf("sorted CPU header lost background/text contrast (darkBg=%d, accentInk=%d, bounds=%+v)", darkBg, accentInk, b)
+		}
 	}
 	if r, ok := tt.Find("操作"); !ok || r.X < 850 || r.X+r.W > 922 {
 		t.Fatalf("process table did not fill the section: %+v", r)

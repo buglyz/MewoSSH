@@ -165,10 +165,12 @@ func renderServerTable(u *ui.Context, p theme.Palette, key string, cols []server
 							cell = ui.Row(u.Key(i))
 						}
 						cell.Width(col.width).Height(rowH-2).Shrink(0).Padding(0, 8).Gap(4).AlignItems(ui.Center)
-						if col.kind != serverAction {
+						if col.kind == serverAction {
+							cell.Justify(ui.Center)
+						} else {
 							cell.Grow(col.width)
+							cell.Justify(ui.Start)
 						}
-						cell.Justify(ui.Start)
 						cell.Children(func() {
 							if !header {
 								if col.kind == serverAction {
