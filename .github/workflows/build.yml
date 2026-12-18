@@ -43,9 +43,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows, arch: amd64, runner: windows-latest, ldflags: '-s -w -H=windowsgui' }
-          - { os: darwin,  arch: arm64, runner: macos-latest,   ldflags: '-s -w' }
-          - { os: linux,   arch: amd64, runner: ubuntu-latest,  ldflags: '-s -w' }
+          - { os: windows, arch: amd64, runner: windows-latest, ldflags: '-s -w -H=windowsgui', ext: '.exe' }
+          - { os: darwin,  arch: arm64, runner: macos-latest,   ldflags: '-s -w', ext: '' }
+          - { os: linux,   arch: amd64, runner: ubuntu-latest,  ldflags: '-s -w', ext: '' }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,7 +68,7 @@ jobs:
           mkdir -p dist
           go build -tags=mygo_nowebview \
             -ldflags="$LDFLAGS" \
-            -o "dist/mewossh-${VERSION}-${{ matrix.os }}-${{ matrix.arch }}" \
+            -o "dist/mewossh-${VERSION}-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}" \
             ./cmd/mewossh
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
@@ -100,7 +100,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           VER="${TAG#v}"
-          mv dist-raw/mewossh-*-"$TAG"-windows-amd64 "dist/mewossh.exe"
+          mv dist-raw/mewossh-*-"$TAG"-windows-amd64.exe "dist/mewossh.exe"
           mv dist-raw/mewossh-*-"$TAG"-darwin-arm64  "dist/mewossh-darwin-arm64"
           mv dist-raw/mewossh-*-"$TAG"-linux-amd64   "dist/mewossh-linux-amd64"
           chmod +x dist/mewossh-darwin-arm64 dist/mewossh-linux-amd64
