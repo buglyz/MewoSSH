@@ -13,7 +13,8 @@ permissions:
 jobs:
   test:
     name: vet & test
-    runs-on: ubuntu-latest
+    # UI 几何断言依赖平台字体度量与 DPI，项目测试平台是 Windows（见 AGENTS.md）。
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -24,11 +25,13 @@ jobs:
       - name: go vet
         env:
           CGO_ENABLED: '0'
+        shell: bash
         run: go vet ./...
 
       - name: go test
         env:
           CGO_ENABLED: '0'
+        shell: bash
         # AGENTS.md: ./... 会把 bin/ 卷进测试，只跑 internal 与 cmd。
         run: go test ./internal/... ./cmd/...
 
