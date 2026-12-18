@@ -1,0 +1,124 @@
+name: build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: vet & test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+
+      - name: go vet
+        env:
+          CGO_ENABLED: '0'
+        run: go vet ./...
+
+      - name: go test
+        env:
+          CGO_ENABLED: '0'
+        # AGENTS.md: ./... 会把 bin/ 卷进测试，只跑 internal 与 cmd。
+        run: go test ./internal/... ./cmd/...
+
+  build:
+    name: build ${{ matrix.os }}-${{ matrix.arch }}
+    needs: test
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows, arch: amd64, runner: windows-latest, ldflags: '-s -w -H=windowsgui' }
+          - { os: darwin,  arch: arm64, runner: macos-latest,   ldflags: '-s -w' }
+          - { os: linux,   arch: amd64, runner: ubuntu-latest,  ldflags: '-s -w' }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+
+      - name: Build
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          LDFLAGS: ${{ matrix.ldflags }}
+        shell: bash
+        # 注意：不要加 -trimpath，mygo 的 sqlitecore_native.go 依赖 runtime.Caller(0) 解析原生预编译路径。
+        run: |
+          VERSION="$(git describe --tags --always --dirty)"
+          mkdir -p dist
+          go build -tags=mygo_nowebview \
+            -ldflags="$LDFLAGS" \
+            -o "dist/mewossh-${VERSION}-${{ matrix.os }}-${{ matrix.arch }}" \
+            ./cmd/mewossh
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mewossh-${{ env.VERSION }}-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: release archives
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-raw
+          merge-multiple: true
+
+      - name: Assemble archives and checksums
+        env:
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VER="${TAG#v}"
+          mv dist-raw/mewossh-*-"$TAG"-windows-amd64 "dist/mewossh.exe"
+          mv dist-raw/mewossh-*-"$TAG"-darwin-arm64  "dist/mewossh-darwin-arm64"
+          mv dist-raw/mewossh-*-"$TAG"-linux-amd64   "dist/mewossh-linux-amd64"
+          chmod +x dist/mewossh-darwin-arm64 dist/mewossh-linux-amd64
+
+          # 便携包：Windows 带 portable.flag 启用 ./data 便携模式
+          mkdir -p pack/windows
+          cp dist/mewossh.exe pack/windows/MewoSSH.exe
+          touch pack/windows/portable.flag
+          (cd pack/windows && zip -q -r "$OLDPWD/MewoSSH-${VER}-windows-amd64-portable.zip" .)
+          (cd dist && zip -q "$OLDPWD/MewoSSH-${VER}-darwin-arm64.zip" mewossh-darwin-arm64)
+          tar -czf "MewoSSH-${VER}-linux-amd64.tar.gz" -C dist mewossh-linux-amd64
+
+          sha256sum MewoSSH-*.zip MewoSSH-*.tar.gz > SHA256SUMS.txt
+          ls -l
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" \
+            --title "MewoSSH $TAG (fork build)" \
+            --generate-notes \
+            MewoSSH-*.zip MewoSSH-*.tar.gz SHA256SUMS.txt
